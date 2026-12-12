@@ -16,10 +16,17 @@
  *   secret export P/C NAME --to <vendor>     publish via a reference key (repo config `doppler.export`)
  *   secret set NAME --from-clipboard         clipboard → Doppler (stdin), prints SET + len + fingerprint
  *   secret create NAME --generate kek|token  set, but only when Doppler read the config and NAME is absent
- *   secret login [--paste | --status]        this folder's read-only Doppler service token (login.mjs)
+ *   secret delete NAME                       remove one secret, checks it is gone
+ *   secret create-project NAME [--configs dev,prd]   a new Doppler project (temporary login)
+ *   secret login [--paste | --status]        this folder's Doppler service tokens (login.mjs)
+ *
+ * Writes (set, create, delete) use, in order: on a prod/platform config locally, a temporary user login the
+ * person approves in the browser (lib/doppler-session.mjs, revoked before exit; nothing persists); on a dev
+ * config, this checkout's read/write token from `secret login` (its write scope); else the folder's own
+ * token. The agent guard asks the person before every write.
  *
  * Defaults come from the repo's fleet.config.json `doppler` block: `project` (else $DOPPLER_PROJECT, else
- * the folder's own Doppler setup) and `devConfig` (default `dev`).
+ * the folder's own Doppler setup), `devConfig` (default `dev`) and `workplace` (for the temporary login).
  *
  * The one rule this file must never break: a secret value may live in memory, may be handed to a child
  * process, and may be hashed, but it is never written to stdout, stderr, a file, an argv, or an env var of
@@ -30,6 +37,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { dopplerShape, tempLogin, tokenScopedExactlyTo, writeScope } from './lib/doppler-session.mjs'
 import { agentEnvVar, dopplerSettings, firstError, forbiddenConfig, isCI, isInteractiveHuman, repoSettings } from './lib/env.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -89,8 +97,10 @@ const label = (project, config) => (project || config ? `${project ?? '(folder)'
  * network, wrong token) is not "missing": treating it as missing is how a create-if-absent overwrites a live secret.
  */
 const NOT_FOUND = /Could not find requested secret/i
-function getValue(name, project, config) {
-  const r = spawnSync('doppler', ['secrets', 'get', name, '--plain', ...where(project, config)], { encoding: 'utf8' })
+/** Which Doppler credential a call uses: extra args (`--scope …`) and env (a temp DOPPLER_CONFIG_DIR). */
+const AMBIENT = { args: [], env: process.env, hint: '' }
+function getValue(name, project, config, session = AMBIENT) {
+  const r = spawnSync('doppler', ['secrets', 'get', name, '--plain', ...where(project, config), ...session.args], { encoding: 'utf8', env: session.env })
   if (r.error) return { ok: false, missing: false, error: `doppler did not run (${r.error.code ?? r.error.message})` }
   if (r.status !== 0) {
     const stderr = (r.stderr || '').trim()
@@ -133,11 +143,44 @@ function defaultConfig(project) {
   return project ? DOPPLER.devConfig : null
 }
 
-function target() {
+/**
+ * `{ project, config }` from the flags. Reads of a prod/platform config are refused locally (refuseLocalProd);
+ * a write (`{ write: true }`) to one is allowed and marked `prod`, because it goes through a temporary login
+ * the person approves in the browser (writeSession), after the agent guard's yes/no.
+ */
+function target({ write = false } = {}) {
   const project = flag('project', process.env.DOPPLER_PROJECT || DOPPLER.project) || null
   const config = flag('config', defaultConfig(project)) || null
+  const prod = Boolean(config && FORBIDDEN.test(config)) && !isCI()
+  if (write && prod) {
+    if (!project) die(`secret: a write to ${config} needs --project (the temporary login has no folder setup to fall back on).`)
+    return { project, config, prod }
+  }
   refuseLocalProd(project, config)
-  return { project, config }
+  return { project, config, prod: false }
+}
+
+/**
+ * The credential for a write to project/config:
+ *   prod (locally): a temporary user login, approved in the browser, revoked on exit. `approve` names the write.
+ *   dev: this checkout's read/write token at its write scope, when `secret login` installed one;
+ *   else the folder's own token (read-only after `secret login`, so the write fails with a hint).
+ */
+function writeSession(project, config, prod, approve) {
+  if (prod) {
+    try {
+      const s = tempLogin({ workplace: process.env.DOPPLER_WORKPLACE?.trim() || DOPPLER.workplace, approve })
+      return { ...s, hint: '' }
+    } catch (error) {
+      die(`secret: ${error instanceof Error ? error.message : String(error)} Nothing was written.`)
+    }
+  }
+  const scope = writeScope(project, config)
+  if (scope && tokenScopedExactlyTo(scope)) return { args: ['--scope', scope], env: process.env, hint: '' }
+  return {
+    ...AMBIENT,
+    hint: `This checkout has no read/write token for ${label(project, config)}: the person runs \`secret login\` once in their own terminal to install one.`,
+  }
 }
 
 function runDoppler(args, { quiet = false } = {}) {
@@ -164,12 +207,21 @@ function namesIn(project, config) {
 // there. It can also generate the value itself (--generate kek|token), so a new key never passes through
 // the clipboard, a pipe or the screen.
 
-/** The clipboard as a value (trailing newline dropped), plus notes on its shape. Dies when empty. */
-function readClipboard(verb) {
+/**
+ * The clipboard as a value (trailing newline dropped), plus notes on its shape. Dies when empty, and when it
+ * holds a Doppler login code or user token (a login once put its code there and it got stored as the secret);
+ * a Doppler service token only with `--doppler-token`. Always read BEFORE any temporary login starts.
+ */
+function readClipboard(verb, { allowDopplerToken = false } = {}) {
   const clip = spawnSync('pbpaste', [], { stdio: ['ignore', 'pipe', 'ignore'] })
   if (clip.error || clip.status !== 0) die(`secret ${verb}: could not read the clipboard (pbpaste failed; macOS only). Nothing was written.`)
   const value = clip.stdout.toString('utf8').replace(/\r?\n$/, '')
   if (value.trim() === '') die(`secret ${verb}: the clipboard is empty. Copy the value, then run this again. Nothing was written.`)
+  const shape = dopplerShape(value)
+  if (shape && !(shape.kind === 'token' && allowDopplerToken)) {
+    const way = shape.kind === 'token' ? ' If you really mean to store a Doppler service token, add --doppler-token.' : ''
+    die(`secret ${verb}: the clipboard holds ${shape.why}, not the secret you meant to copy. Copy the secret again, then rerun.${way} Nothing was written.`)
+  }
   const notes = []
   if (/[\r\n]/.test(value)) notes.push('multi-line')
   else if (/\s/.test(value)) notes.push('contains spaces: check you copied only the token')
@@ -177,9 +229,10 @@ function readClipboard(verb) {
 }
 
 /** Writes value to Doppler on stdin, reads it back, compares fingerprints, prints SET + len + fingerprint. */
-function storeValue(verb, name, project, config, value, { source, from = 'clipboard', notes = [], retryNote = '' }) {
-  const w = spawnSync('doppler', ['secrets', 'set', name, ...where(project, config), '--silent'], {
+function storeValue(verb, name, project, config, value, { source, from = 'clipboard', notes = [], retryNote = '', session = AMBIENT }) {
+  const w = spawnSync('doppler', ['secrets', 'set', name, ...where(project, config), '--silent', ...session.args], {
     input: value,
+    env: session.env,
     stdio: ['pipe', 'ignore', 'pipe'],
   })
   if (w.error || w.status !== 0) {
@@ -190,10 +243,11 @@ function storeValue(verb, name, project, config, value, { source, from = 'clipbo
     const filtered = spawnSync('node', [REDACTOR], { input: err, encoding: 'utf8' })
     console.error(`secret ${verb}: doppler secrets set failed for ${name} in ${label(project, config)}.`)
     if ((filtered.stdout || '').trim()) console.error(filtered.stdout.trimEnd())
+    if (session.hint) console.error(session.hint)
     die(retryNote || 'Nothing was confirmed written.')
   }
   const want = describe(value)
-  const got = getValue(name, project, config)
+  const got = getValue(name, project, config, session)
   const back = got.ok ? describe(got.value) : null
   if (!back || back.state !== 'SET') die(`secret ${verb}: ${name} did not read back as SET in ${label(project, config)}. ${retryNote}`.trimEnd())
   if (back.fingerprint !== want.fingerprint) {
@@ -222,54 +276,137 @@ const GENERATORS = {
 }
 
 if (cmd === 'set') {
-  const USAGE = 'usage: secret set NAME [--project P] [--config C] --from-clipboard [--keep-clipboard]'
+  const USAGE = 'usage: secret set NAME [--project P] [--config C] --from-clipboard [--keep-clipboard] [--doppler-token]'
   const fromClipboard = takeBool('from-clipboard')
   const keepClipboard = takeBool('keep-clipboard')
+  const allowDopplerToken = takeBool('doppler-token')
   if (argv.some((a) => /^--(?:project|config)$/.test(a) && (argv[argv.indexOf(a) + 1] ?? '-').startsWith('-'))) die(USAGE)
-  const { project, config } = target()
+  const { project, config, prod } = target({ write: true })
   const names = argv.filter((a) => !a.startsWith('-'))
   if (names.length !== 1 || argv.some((a) => a.startsWith('-'))) die(USAGE)
   if (!fromClipboard) die(`${USAGE}\n--from-clipboard is the only value source: a value never goes on the command line.`)
   const name = secretName('set', names[0])
-  const { value, notes } = readClipboard('set')
+  // The clipboard first, the login after: nothing a login does can end up as the value.
+  const { value, notes } = readClipboard('set', { allowDopplerToken })
+  const session = writeSession(project, config, prod, `set ${name} in ${label(project, config)}`)
   const retryNote = 'The clipboard was left as is so you can retry; clear it with: pbcopy < /dev/null'
-  storeValue('set', name, project, config, value, { source: 'from the clipboard', notes, retryNote })
+  try {
+    storeValue('set', name, project, config, value, { source: 'from the clipboard', notes, retryNote, session })
+  } finally {
+    session.close?.()
+  }
   clearClipboard(keepClipboard)
   process.exit(0)
 }
 
+if (cmd === 'delete' || cmd === 'rm') {
+  const USAGE = 'usage: secret delete NAME [--project P] [--config C]'
+  if (argv.some((a) => /^--(?:project|config)$/.test(a) && (argv[argv.indexOf(a) + 1] ?? '-').startsWith('-'))) die(USAGE)
+  const { project, config, prod } = target({ write: true })
+  const names = argv.filter((a) => !a.startsWith('-'))
+  if (names.length !== 1 || argv.some((a) => a.startsWith('-'))) die(USAGE)
+  const name = secretName('delete', names[0])
+  const session = writeSession(project, config, prod, `delete ${name} from ${label(project, config)}`)
+  try {
+    const before = getValue(name, project, config, session)
+    if (!before.ok) die(readFailure(name, project, config, before), before.missing ? 1 : 2)
+    // stdout (Doppler prints the remaining secrets) is discarded, never printed.
+    const r = spawnSync('doppler', ['secrets', 'delete', name, ...where(project, config), '--yes', ...session.args], {
+      encoding: 'utf8',
+      env: session.env,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    if (r.status !== 0) die(`secret delete: doppler secrets delete failed for ${name} in ${label(project, config)}: ${firstError(r.stderr)}${session.hint ? `\n${session.hint}` : ''}`)
+    const after = getValue(name, project, config, session)
+    if (!after.missing) die(`secret delete: ${name} still reads in ${label(project, config)} (${after.ok ? 'present' : after.error}).`)
+    console.log(`${name}: DELETED  (${label(project, config)})`)
+  } finally {
+    session.close?.()
+  }
+  process.exit(0)
+}
+
+if (cmd === 'create-project') {
+  // A new project needs a user login (a service token belongs to one config). Same temporary login as prod
+  // writes: approved in the browser, revoked before exit. Configs: Doppler makes dev/stg/prd; --configs adds any
+  // missing root config (one environment each), nothing is removed.
+  const USAGE = 'usage: secret create-project NAME [--configs dev,prd]'
+  const configsArg = flag('configs', '')
+  const names = argv.filter((a) => !a.startsWith('-'))
+  if (names.length !== 1 || argv.some((a) => a.startsWith('-'))) die(USAGE)
+  const project = names[0]
+  if (!/^[a-z0-9][a-z0-9_-]{0,59}$/.test(project)) die(`secret create-project: "${project}" is not a project name (a-z, 0-9, _ and -). Nothing was created.`)
+  const wanted = configsArg ? configsArg.split(',').map((c) => c.trim()).filter(Boolean) : []
+  if (wanted.some((c) => !/^[a-z0-9][a-z0-9_-]{0,59}$/.test(c))) die(`${USAGE}\n--configs takes config names (a-z, 0-9, _ and -), comma-separated.`)
+  if (isCI()) die('secret create-project: not from CI; it needs the person to approve a Doppler login in the browser.')
+  const session = writeSession(null, null, true, `create the Doppler project ${project}`)
+  const dop = (args) => spawnSync('doppler', [...args, ...session.args], { encoding: 'utf8', env: session.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  try {
+    if (dop(['projects', 'get', project, '--json']).status === 0) die(`secret create-project: ${project} already exists. Nothing was created.`)
+    const made = dop(['projects', 'create', project, '--json'])
+    if (made.status !== 0) die(`secret create-project: doppler projects create failed: ${firstError(made.stderr)}`)
+    const configNames = () => {
+      const r = dop(['configs', '--project', project, '--json'])
+      try {
+        return r.status === 0 ? JSON.parse(r.stdout).map((c) => String(c.name)) : []
+      } catch {
+        return []
+      }
+    }
+    for (const c of wanted.filter((w) => !configNames().includes(w))) {
+      const env = dop(['environments', 'create', c, c, '--project', project])
+      if (env.status !== 0) die(`secret create-project: created ${project}, but adding config ${c} failed: ${firstError(env.stderr)}`)
+    }
+    const have = configNames()
+    console.log(`created Doppler project ${project}; configs: ${have.join(', ') || '(could not list)'}`)
+    const missing = wanted.filter((w) => !have.includes(w))
+    if (missing.length) die(`secret create-project: configs not there after creating: ${missing.join(', ')}`)
+    console.log('Next: `secret set NAME --project ' + project + ' --config <c> --from-clipboard`; for agent reads, add it to fleet.config.json doppler.appTokens and rerun `secret login`.')
+  } finally {
+    session.close?.()
+  }
+  process.exit(0)
+}
+
 if (cmd === 'create') {
-  const USAGE = 'usage: secret create NAME [--project P] [--config C] (--generate kek|token | --from-clipboard [--keep-clipboard])'
+  const USAGE = 'usage: secret create NAME [--project P] [--config C] (--generate kek|token | --from-clipboard [--keep-clipboard] [--doppler-token])'
   const fromClipboard = takeBool('from-clipboard')
   const keepClipboard = takeBool('keep-clipboard')
+  const allowDopplerToken = takeBool('doppler-token')
   const gi = argv.indexOf('--generate')
   const generate = gi === -1 ? undefined : (argv.splice(gi, 2)[1] ?? '')
   if (argv.some((a) => /^--(?:project|config)$/.test(a) && (argv[argv.indexOf(a) + 1] ?? '-').startsWith('-'))) die(USAGE)
-  const { project, config } = target()
+  const { project, config, prod } = target({ write: true })
   const names = argv.filter((a) => !a.startsWith('-'))
   if (names.length !== 1 || argv.some((a) => a.startsWith('-'))) die(USAGE)
   if (fromClipboard === (generate !== undefined)) die(`${USAGE}\nGive exactly one value source: --generate kek|token, or --from-clipboard.`)
   if (generate !== undefined && !Object.hasOwn(GENERATORS, generate)) die(`secret create: --generate takes kek or token (got "${generate}"). Nothing was written.`)
   const name = secretName('create', names[0])
 
-  // Absent only when Doppler read the config and says so. Anything else stops before a value exists.
-  const before = getValue(name, project, config)
-  if (before.ok) {
-    const d = describe(before.value)
-    const state = d.state === 'SET' ? `SET  len=${d.length}  ${d.fingerprint}` : d.state
-    die(`secret create: ${name} already exists in ${label(project, config)} (${state}): not overwriting. Nothing was written.`)
-  }
-  if (!before.missing) {
-    die(`secret create: could not read ${label(project, config)} (${before.error || 'doppler failed'}), so it can't tell whether ${name} exists. Nothing was written.`, 2)
-  }
+  // The clipboard first, the login after: nothing a login does can end up as the value.
+  const clip = fromClipboard ? readClipboard('create', { allowDopplerToken }) : null
+  const session = writeSession(project, config, prod, `create ${name} in ${label(project, config)}`)
+  try {
+    // Absent only when Doppler read the config and says so. Anything else stops before a value exists.
+    const before = getValue(name, project, config, session)
+    if (before.ok) {
+      const d = describe(before.value)
+      const state = d.state === 'SET' ? `SET  len=${d.length}  ${d.fingerprint}` : d.state
+      die(`secret create: ${name} already exists in ${label(project, config)} (${state}): not overwriting. Nothing was written.`)
+    }
+    if (!before.missing) {
+      die(`secret create: could not read ${label(project, config)} (${before.error || 'doppler failed'}), so it can't tell whether ${name} exists. Nothing was written.`, 2)
+    }
 
-  if (generate !== undefined) {
-    storeValue('create', name, project, config, GENERATORS[generate](), { source: `generated ${generate}`, from: 'generated' })
-  } else {
-    const { value, notes } = readClipboard('create')
-    const retryNote = 'The clipboard was left as is; clear it with: pbcopy < /dev/null'
-    storeValue('create', name, project, config, value, { source: 'from the clipboard', notes, retryNote })
-    clearClipboard(keepClipboard)
+    if (generate !== undefined) {
+      storeValue('create', name, project, config, GENERATORS[generate](), { source: `generated ${generate}`, from: 'generated', session })
+    } else {
+      const retryNote = 'The clipboard was left as is; clear it with: pbcopy < /dev/null'
+      storeValue('create', name, project, config, clip.value, { source: 'from the clipboard', notes: clip.notes, retryNote, session })
+      clearClipboard(keepClipboard)
+    }
+  } finally {
+    session.close?.()
   }
   process.exit(0)
 }
@@ -504,11 +641,15 @@ if (cmd === 'run') {
       '                                              checks the stored fingerprint, clears the clipboard',
       '  secret create NAME [--project P] [--config C] (--generate kek|token | --from-clipboard)',
       '                                              never overwrites: writes only when the read worked and NAME is absent',
-      '  secret login [--paste | --status]           (human) this folder\'s read-only dev service token',
+      '  secret delete NAME [--project P] [--config C]',
+      '  secret create-project NAME [--configs dev,prd]   temporary login; adds missing configs, removes none',
+      '  secret login [--paste | --status]           (human) this folder\'s read-only token + dev read/write tokens',
       '',
       'Defaults: --project $DOPPLER_PROJECT, else fleet.config.json doppler.project, else the folder\'s Doppler setup;',
       '--config $DOPPLER_CONFIG, else doppler.devConfig ("dev").',
-      'Locally, prod and platform configs are refused unless a human runs this at a terminal.',
+      'Locally, prod and platform configs: reads are refused unless a human runs this at a terminal; set, create and',
+      'delete run a temporary Doppler login the person approves in the browser (revoked before exit).',
+      'The clipboard is refused when it holds a Doppler login code or token (--doppler-token allows a service token).',
     ].join('\n'),
   )
   process.exit(cmd ? 1 : 0)

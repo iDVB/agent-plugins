@@ -47,7 +47,8 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
 
 - Agents use **dev configs only** (`devConfigs`). Prod configs (`prodConfigs`) are the person's: never name one in a
   `doppler` or helper command, never set `DOPPLER_CONFIG` to one, never set `STAGE=prod`. The guard denies these.
-  Need something from prod? Ask the person.
+  Need something from prod? Ask the person. The one exception is a **write through this plugin's `secret`** (below):
+  the person says yes to the guard's prompt, then approves a temporary login in the browser.
 - Dev holds dev-grade values only: nothing copied from prod, and no references to a prod config
   (`${project.prd.NAME}`).
 
@@ -56,7 +57,8 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
 - **Never run `doppler login`** or `doppler setup` at the root: a user login can read prod, and the global login may
   belong to a different account. The guard denies `doppler login`.
 - Each checkout or worktree gets **read-only service tokens** from the person, once: they run `loginCommand` (or make
-  a service token in the dashboard) in their own terminal.
+  a service token in the dashboard) in their own terminal. This plugin's `secret login` also installs a **read/write**
+  token per dev config at a scope inside the checkout's git dir; only `secret set|create|delete` use it.
 - **Two accounts on one machine** (say, personal and work): Doppler logins are scoped per folder. Before any Doppler
   command, `doppler me` shows which workplace this folder talks to. Wrong workplace, or `Unauthorized`: stop and tell
   the person; don't log in yourself.
@@ -68,6 +70,19 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
   on. Then save it from the clipboard without printing it: the helper's `set NAME --from-clipboard` if it has one.
   Without a helper, ask the person to paste it into the Doppler dashboard themselves. Never run `pbpaste` and never
   hand them a `pbpaste | doppler …` command.
+- **Writes with this plugin's `secret`** (`set NAME --from-clipboard`, `create NAME --generate kek|token`,
+  `delete NAME`, `create-project NAME [--configs dev,prd]`): the guard asks the person once per write; run it
+  yourself after that, don't hand it over.
+  - A dev config writes with the checkout's read/write token. "No read/write token": the person runs `secret login`.
+  - A prod/platform config (`--project P --config prd`) and `create-project` run a **temporary Doppler login**: the
+    browser opens, the person approves it, the write happens, the login is revoked (also on error or Ctrl-C). Nothing
+    stays on disk. Give the Bash call a long timeout (5–10 min): it waits for that approval.
+  - The clipboard is read **before** the login starts, and the login runs with `--no-copy`: a `doppler login` used to
+    put its auth code on the clipboard, and a flow that read the clipboard after logging in stored the code as the
+    secret. `secret` refuses a value shaped like an auth code (lowercase words joined by `_`/`-`) or a Doppler token
+    (`dp.*`); the person copies the secret again. A Doppler service token on purpose: add `--doppler-token`.
+- Never put a value on a command line (`doppler secrets set NAME value`, `NAME=value`): the guard refuses it. Plain
+  `doppler secrets set NAME --silent` with the value on stdin asks first, like the helper.
 - **References:** a value like `${other_project.config.NAME}` is a reference, not a copy; it follows the source when
   that rotates. Before deleting, renaming or moving a secret, check whether anything references it (the dashboard
   shows referrers); a copy would go stale on the next rotation, so publish with a reference instead.

@@ -7,14 +7,18 @@
  *   - merge or approve a PR (`gh pr merge` incl. `--auto`/`--admin`, `gh pr review --approve`, the
  *     REST/GraphQL/Octokit equivalents);
  *   - dispatch, re-run or cancel a workflow (`gh workflow run`, `gh run rerun|cancel`, REST
- *     `…/dispatches`, `…/rerun*`, `…/cancel`); plan-only / dry-run dispatches pass without a prompt.
+ *     `…/dispatches`, `…/rerun*`, `…/cancel`); plan-only / dry-run dispatches pass without a prompt;
+ *   - write a Doppler secret or project through the secret helper (`secret set|create|delete|import|
+ *     create-project`; a prod config there runs a temporary login the human also approves in the browser)
+ *     or plain `doppler secrets set|delete|upload` with the value on stdin (dev configs only).
  *
  * Deny:
  *   - change repo settings, rulesets, branch protection, environments, Actions secrets/variables,
  *     enable/disable workflows, approve deployments, post statuses/check runs;
  *   - touch the human's GitHub login (gh auth subcommands that print or change it), credential
  *     helpers, keychain and credential-store reads, the clipboard (it may hold a token just copied);
- *   - use a prod Doppler config (`prd`), the prod Cloudflare account, a prod Pulumi stack/backend, or
+ *   - put a secret value on a command line (`doppler secrets set NAME value`, `NAME=value`);
+ *   - use a prod Doppler config (`prd`) other than through the secret helper's writes, the prod Cloudflare account, a prod Pulumi stack/backend, or
  *     `STAGE=prod|main`; fake the CI context; write Claude settings files, guard config
  *     or the repo-mode switch.
  *
@@ -204,7 +208,7 @@ const deny = (id, why) => {
  * An outward step the agent may take for the human once the human says yes (a merge or approval, a
  * workflow dispatch, re-run or cancel): recorded, and the walk goes on, so a deny later in the same
  * command still wins. The hook turns the list into one `permissionDecision: "ask"` prompt.
- * @typedef {{ id: string, why: string, kind: 'pr' | 'workflow' | 'run' | 'dispatch' | 'graphql', [k: string]: unknown }} Ask
+ * @typedef {{ id: string, why: string, kind: 'pr' | 'workflow' | 'run' | 'dispatch' | 'graphql' | 'secret', [k: string]: unknown }} Ask
  */
 const ask = (state, item) => {
   if (!state.asks.some((x) => JSON.stringify(x) === JSON.stringify(item))) state.asks.push(item)
@@ -464,7 +468,7 @@ const EXPORTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly', 
 /** @param {string} name program basename @param {Arg[]} a its arguments */
 function execProgram(name, a, env, allEnv, state, depth, stdin) {
   if (CONFIG.secretCommands.includes(name)) {
-    checkSecretCommand(name, a, allEnv)
+    checkSecretCommand(name, a, allEnv, state)
     if (a[0]?.text === 'run') return execAfterDashDash(a, env, state, depth, stdin)
     return
   }
@@ -602,7 +606,7 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       return
     }
     case 'doppler':
-      checkDoppler(a, allEnv)
+      checkDoppler(a, allEnv, state)
       if (a[0]?.text === 'run') {
         const c = flagValue(a, ['--command'])
         if (c) return walkText(c, state, depth)
@@ -1967,12 +1971,28 @@ function configOf(a, env) {
   return fromEnv ? { text: fromEnv, known: true } : null
 }
 
-function checkDoppler(a, env) {
-  const pos = positionals(a, ['-c', '--config', '-p', '--project', '--scope', '--command', '--token', '--name', '--access', '--max-age', '--config-dir'])
+function checkDoppler(a, env, state) {
+  const pos = positionals(a, ['-c', '--config', '-p', '--project', '--scope', '--command', '--token', '--name', '--access', '--max-age', '--config-dir', '--type', '--visibility'])
   if (pos[0]?.text === 'login') deny('doppler-user-login', '`doppler login` creates a Doppler user token that can read prd; the human runs `' + (CONFIG.secretCommands[0] ?? 'secret') + ' login` themselves')
   const config = configOf(a, env)
   if (config && (!config.known || PRD_CONFIG.test(config.text))) deny('doppler-prd', `Doppler config ${config.text} is prod (prd), dev-platform or unreadable; agents use dev configs only`)
   checkAgentProject(a, env)
+  if (pos[0]?.text === 'secrets' && ['set', 'delete', 'upload'].includes(pos[1]?.text)) {
+    const sub = pos[1].text
+    const rest = pos.slice(2)
+    if (rest.some((x) => !x.known)) deny('doppler-secrets-hidden', `\`doppler secrets ${sub}\` with a name or value from a variable or substitution; the guard can't see what it writes`)
+    if (sub === 'set' && (rest.length !== 1 || rest[0].text.includes('='))) {
+      deny('doppler-secret-argv', '`doppler secrets set` with the value on the command line (argv shows in `ps` and the transcript); use `' + SECRET + ' set NAME --from-clipboard`')
+    }
+    const where = `${flagValue(a, ['--project', '-p'])?.text ?? env.get('DOPPLER_PROJECT') ?? '(folder)'}/${config?.text ?? '(folder)'}`
+    ask(state, {
+      id: 'doppler-secrets-write',
+      kind: 'secret',
+      verb: sub,
+      target: where,
+      why: `\`doppler secrets ${sub}\` ${rest.map((x) => x.text).join(' ')} in ${where} changes Doppler secrets`.replace(/ {2,}/g, ' '),
+    })
+  }
   if (pos[0]?.text === 'configure' && ['set', 'unset'].includes(pos[1]?.text)) {
     // `configure set config=prd` and `configure set config prd`; also an agent-only project / token=…
     const kv = pos.slice(2)
@@ -1998,15 +2018,64 @@ function checkAgentProject(a, env) {
   }
 }
 
-function checkSecretCommand(name, a, env) {
+/** Secret-helper subcommands that write Doppler: each asks first. */
+const SECRET_WRITES = new Set(['set', 'create', 'delete', 'rm', 'import', 'create-project'])
+
+function checkSecretCommand(name, a, env, state) {
   if (a.find((x) => !x.text.startsWith('-'))?.text === 'login' && a.some((x) => ['--human', '--user', '--human-login'].includes(x.text))) {
     deny('secret-login-human', `\`${name} login --human\` would install the human's Doppler user login (it can read prd configs); only the human runs \`${name} login\`, in their own terminal`)
   }
+  const pos = positionals(a, ['--project', '-p', '--config', '-c', '--generate', '--configs', '--to', '--as', '--key-id', '--bucket', '--account-id'])
+  if (pos[0] && !pos[0].known) deny('secret-hidden', `the ${name} subcommand comes from a variable or substitution, so the guard cannot see whether it writes`)
+  if (pos[0] && SECRET_WRITES.has(pos[0].text)) return checkSecretWrite(name, pos, a, env, state)
   const config = configOf(a, env)
   if (config && (!config.known || PRD_CONFIG.test(config.text))) deny('doppler-prd', `${name} on Doppler config ${config.text} (prod or dev-platform); agents use dev configs only`)
   checkAgentProject(a, env)
   const ref = a.find((x) => /^[a-z0-9][\w-]*\/[\w-]+$/i.test(x.text) && PRD_CONFIG.test(x.text.split('/')[1]))
   if (ref) deny('doppler-prd', `${name} on ${ref.text} (a prod config); the human runs this`)
+}
+
+/**
+ * `secret set|create|delete|import|create-project`: one yes/no each. A prod/platform config is fine here: the
+ * helper writes it through a temporary Doppler login the human approves in the browser (a second gate), and the
+ * checkout keeps no prod credential. Unreadable targets and values on the command line are refused.
+ */
+function checkSecretWrite(name, pos, a, env, state) {
+  const verb = pos[0].text
+  const rest = pos.slice(1)
+  if (rest.some((x) => !x.known)) deny('secret-hidden', `\`${name} ${verb}\` with a name from a variable or substitution; the guard can't show what it writes`)
+  if (rest.some((x) => x.text.includes('='))) deny('secret-value-argv', `\`${name} ${verb}\` with NAME=value: a value never goes on the command line; use --from-clipboard or --generate`)
+  checkAgentProject(a, env)
+  if (verb === 'create-project') {
+    const configs = flagValue(a, ['--configs'])
+    if (configs && !configs.known) deny('secret-hidden', `\`${name} create-project --configs\` from a variable`)
+    const project = rest[0]?.text ?? '(none given)'
+    if (AGENT_ONLY_PROJECT.test(project)) deny('doppler-agent-app', `${project} is an agent-only Doppler project (a wrapper's own credentials)`)
+    ask(state, {
+      id: 'secret-create-project',
+      kind: 'secret',
+      verb,
+      target: project,
+      why: `create the Doppler project ${project}${configs ? ` (configs ${configs.text})` : ''}: a temporary Doppler login you also approve in the browser, revoked when it ends`,
+    })
+    return
+  }
+  const config = configOf(a, env)
+  if (config && !config.known) deny('doppler-prd', `${name} ${verb} on a Doppler config the guard can't read`)
+  const project = flagValue(a, ['--project', '-p'])
+  if (project && !project.known) deny('secret-hidden', `${name} ${verb} on a Doppler project the guard can't read`)
+  const where = `${project?.text ?? env.get('DOPPLER_PROJECT') ?? '(repo default)'}/${config?.text ?? '(dev)'}`
+  const prod = Boolean(config && PRD_CONFIG.test(config.text))
+  const source = a.some((x) => x.text === '--from-clipboard') ? ' from the clipboard' : (flagValue(a, ['--generate'])?.text ? ` (generated ${flagValue(a, ['--generate']).text})` : '')
+  const what = { set: 'set', create: 'create', delete: 'delete', rm: 'delete', import: 'import' }[verb]
+  ask(state, {
+    id: prod ? 'secret-write-prod' : 'secret-write',
+    kind: 'secret',
+    verb: what,
+    target: where,
+    prod,
+    why: `${what} ${rest.map((x) => x.text).join(' ') || 'secrets'} in Doppler ${where}${source}${prod ? '. PROD: a temporary Doppler login you also approve in the browser, revoked when it ends' : ''}`,
+  })
 }
 
 // ------------------------------------------------------------------------------- cloudflare & pulumi

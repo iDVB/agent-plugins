@@ -86,12 +86,12 @@ describe('secret set --from-clipboard', () => {
     assert.ok(!r.stderr.includes(VALUE))
     assert.match(r.stderr, /REDACTED:CLIPBOARD/)
   })
-  test('refuses an empty clipboard, a missing flag, a NAME=value, prd', () => {
+  test('refuses an empty clipboard, a missing flag, a NAME=value; prd needs a workplace for its temporary login', () => {
     assert.match(setup({ clipboard: '\n' }).run('X_TOKEN', '--from-clipboard').stderr, /clipboard is empty/)
     assert.match(setup().run('X_TOKEN').stderr, /--from-clipboard is the only value source/)
     assert.match(setup().run('X_TOKEN=abc', '--from-clipboard').stderr, /not a secret name/)
     const prd = setup().run('X_TOKEN', '--config', 'prd', '--from-clipboard')
     assert.equal(prd.status, 1)
-    assert.match(prd.stderr, /refusing global\/prd/)
+    assert.match(prd.stderr, /no Doppler workplace configured/)
   })
 })
