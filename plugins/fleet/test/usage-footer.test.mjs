@@ -4,7 +4,16 @@ import { existsSync, readFileSync, readdirSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { HERDR_TIMEOUT_MS, acctFile, lastLineFile, publishLimits, tokensFile, writeJson, writeSession } from '../usage/lib.mjs'
+import {
+  HERDR_TIMEOUT_MS,
+  acctFile,
+  lastLineFile,
+  publishLimits,
+  tokensFile,
+  writeJson,
+  writeSession,
+} from '../usage/lib.mjs'
+
 import { HOUR, MIN, USAGE_DIR, sandbox } from './usage-fixtures.mjs'
 
 const FOOTER = join(USAGE_DIR, 'footer.mjs')
@@ -15,7 +24,11 @@ const FOOTER = join(USAGE_DIR, 'footer.mjs')
  */
 function footer(box, { args = [], env = box.pinned } = {}) {
   const started = Date.now()
-  const res = spawnSync(process.execPath, [FOOTER, ...args], { encoding: 'utf8', env })
+  // a long Herdr lookup timeout: under heavy load the 1 s default fell back to the default account (#165)
+  const res = spawnSync(process.execPath, [FOOTER, ...args], {
+    encoding: 'utf8',
+    env: { FLEET_HERDR_TIMEOUT_MS: '10000', ...env },
+  })
   return { out: res.stdout, err: res.stderr, code: res.status, ms: Date.now() - started }
 }
 
@@ -37,9 +50,34 @@ function machine({ show } = {}) {
   })
   const now = Date.now()
   const live = (pct, inMs) => ({ used_percentage: pct, resets_at: Math.round((now + inMs) / 1000) })
-  publishLimits({ state: box.state, key: personal.key, configDir: personal.dir, rateLimits: { five_hour: live(27, HOUR), seven_day: live(14, 60 * HOUR) }, now })
-  publishLimits({ state: box.state, key: work.key, configDir: work.dir, rateLimits: { five_hour: live(81, 2 * HOUR), seven_day: live(45, 30 * HOUR) }, now })
-  for (const [id, a] of [['sess-p', personal], ['sess-w', work], ['sess-e', ent]]) writeSession({ state: box.state, id, key: a.key, configDir: a.dir, pane: `pane-${id}`, cwd: join(box.home, 'code'), now })
+  publishLimits({
+    state: box.state,
+    key: personal.key,
+    configDir: personal.dir,
+    rateLimits: { five_hour: live(27, HOUR), seven_day: live(14, 60 * HOUR) },
+    now,
+  })
+  publishLimits({
+    state: box.state,
+    key: work.key,
+    configDir: work.dir,
+    rateLimits: { five_hour: live(81, 2 * HOUR), seven_day: live(45, 30 * HOUR) },
+    now,
+  })
+  for (const [id, a] of [
+    ['sess-p', personal],
+    ['sess-w', work],
+    ['sess-e', ent],
+  ])
+    writeSession({
+      state: box.state,
+      id,
+      key: a.key,
+      configDir: a.dir,
+      pane: `pane-${id}`,
+      cwd: join(box.home, 'code'),
+      now,
+    })
   const focus = (pane) => box.writeManifest({ herdr: box.herdr({ pane }) })
   return { box, personal, work, ent, focus, now }
 }
@@ -47,12 +85,22 @@ function machine({ show } = {}) {
 describe('usage footer', () => {
   it("shows the focused pane's account, with no PATH, HOME or pane id in the environment", () => {
     const { box, focus } = machine()
-    focus({ pane_id: 'pane-sess-w', agent: 'claude', agent_session: { value: 'sess-w' }, cwd: box.home })
+    focus({
+      pane_id: 'pane-sess-w',
+      agent: 'claude',
+      agent_session: { value: 'sess-w' },
+      cwd: box.home,
+    })
     const res = footer(box, { args: ['--why'] })
     assert.equal(res.out, 'W 5h 81% · wk 45%')
     assert.equal(res.err, 'via=session account=work\n')
     assert.equal(res.code, 0)
-    focus({ pane_id: 'pane-sess-p', agent: 'claude', agent_session: { value: 'sess-p' }, cwd: box.home })
+    focus({
+      pane_id: 'pane-sess-p',
+      agent: 'claude',
+      agent_session: { value: 'sess-p' },
+      cwd: box.home,
+    })
     assert.equal(footer(box).out, 'P 5h 27% · wk 14%')
     assert.equal(readFileSync(lastLineFile(box.state), 'utf8'), 'P 5h 27% · wk 14%\n')
   })
@@ -60,7 +108,15 @@ describe('usage footer', () => {
   it('asks Herdr for the focused pane even when run from inside a pane', () => {
     const { box, focus } = machine()
     focus({ pane_id: 'pane-sess-w', agent: 'claude', agent_session: { value: 'sess-w' } })
-    const res = footer(box, { env: { ...box.pinned, HOME: box.home, HERDR_PANE_ID: 'pane-sess-p', HERDR_TAB_ID: 't', HERDR_WORKSPACE_ID: 'w' } })
+    const res = footer(box, {
+      env: {
+        ...box.pinned,
+        HOME: box.home,
+        HERDR_PANE_ID: 'pane-sess-p',
+        HERDR_TAB_ID: 't',
+        HERDR_WORKSPACE_ID: 'w',
+      },
+    })
     assert.equal(res.out, 'W 5h 81% · wk 45%')
   })
 
@@ -71,7 +127,12 @@ describe('usage footer', () => {
     assert.equal(existsSync(acctFile(box.state, ent.key)), false)
     assert.equal(readdirSync(join(box.state, 'acct')).length, 2)
     // once it has token counts of its own, those are shown
-    writeJson(tokensFile(box.state, ent.key), { v: 1, day: 15_200_000, week: 293_000_000, at: Date.now() })
+    writeJson(tokensFile(box.state, ent.key), {
+      v: 1,
+      day: 15_200_000,
+      week: 293_000_000,
+      at: Date.now(),
+    })
     assert.equal(footer(box).out, 'WE day 15M · wk 293M')
   })
 
@@ -112,7 +173,10 @@ describe('usage footer', () => {
     // it gave up on Herdr (the stand-in sleeps 20 s) instead of waiting it out; how long it may wait is a
     // constant, checked as one, because the clock here also counts how busy the machine is
     assert.ok(hung.ms < 15_000, `took ${hung.ms} ms`)
-    assert.ok(HERDR_TIMEOUT_MS <= 1500, 'the wait for Herdr must stay well inside a 5 s segment timeout')
+    assert.ok(
+      HERDR_TIMEOUT_MS <= 1500,
+      'the wait for Herdr must stay well inside a 5 s segment timeout',
+    )
 
     // a last line too old to trust gives way to the default account
     const old = (Date.now() - 20 * MIN) / 1000

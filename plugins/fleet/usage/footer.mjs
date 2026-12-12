@@ -14,7 +14,20 @@
 import { readFileSync, statSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-import { HERDR_TIMEOUT_MS, accountLine, allAccountsLine, findHerdr, focusedPane, lastLineFile, loadConfig, manifestFile, paths, readJson, resolveAccount, writeText } from './lib.mjs'
+import {
+  HERDR_TIMEOUT_MS,
+  accountLine,
+  allAccountsLine,
+  findHerdr,
+  focusedPane,
+  lastLineFile,
+  loadConfig,
+  manifestFile,
+  paths,
+  readJson,
+  resolveAccount,
+  writeText,
+} from './lib.mjs'
 
 /** How long the last printed line may stand in for a pane lookup that failed. */
 const LAST_LINE_MAX_AGE_MS = 10 * 60_000
@@ -49,11 +62,17 @@ function remember(state, line, now) {
 }
 
 /** @returns {{ line: string, via: string, account?: string }} */
-export function render({ env = process.env, now = Date.now(), all = false, herdrTimeoutMs = HERDR_TIMEOUT_MS } = {}) {
+export function render({
+  env = process.env,
+  now = Date.now(),
+  all = false,
+  herdrTimeoutMs = HERDR_TIMEOUT_MS,
+} = {}) {
   const p = paths(env)
   const config = loadConfig(env)
   const opts = { state: p.state, now, staleMs: config.footer.staleAfterMinutes * 60_000 }
-  if (all || config.footer.show === 'all') return { line: allAccountsLine(config, opts), via: 'all' }
+  if (all || config.footer.show === 'all')
+    return { line: allAccountsLine(config, opts), via: 'all' }
 
   const herdr = findHerdr(env, readJson(manifestFile(p.runtime)))
   const pane = herdr ? focusedPane(herdr, env, herdrTimeoutMs) : null
@@ -70,7 +89,9 @@ export function render({ env = process.env, now = Date.now(), all = false, herdr
 export function main(argv = process.argv.slice(2), env = process.env) {
   let out
   try {
-    out = render({ env, all: argv.includes('--all') })
+    // FLEET_HERDR_TIMEOUT_MS: tests raise it so a busy machine doesn't time out the stub lookup (#165)
+    const ms = Number(env.FLEET_HERDR_TIMEOUT_MS)
+    out = render({ env, all: argv.includes('--all'), ...(ms > 0 ? { herdrTimeoutMs: ms } : {}) })
   } catch {
     let line = null
     try {
@@ -81,7 +102,8 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     out = { line: line ?? '', via: 'error' }
   }
   process.stdout.write(out.line)
-  if (argv.includes('--why')) process.stderr.write(`via=${out.via}${out.account ? ` account=${out.account}` : ''}\n`)
+  if (argv.includes('--why'))
+    process.stderr.write(`via=${out.via}${out.account ? ` account=${out.account}` : ''}\n`)
   return 0
 }
 

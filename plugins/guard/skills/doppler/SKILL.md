@@ -58,7 +58,7 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
   belong to a different account. The guard denies `doppler login`.
 - Each checkout or worktree gets **read-only service tokens** from the person, once: they run `loginCommand` (or make
   a service token in the dashboard) in their own terminal. This plugin's `secret login` also installs a **read/write**
-  token per dev config at a scope inside the checkout's git dir; only `secret set|create|delete` use it.
+  token per dev config at a scope inside the checkout's git dir; only `secret set|create|delete|import` use it.
 - **Two accounts on one machine** (say, personal and work): Doppler logins are scoped per folder. Before any Doppler
   command, `doppler me` shows which workplace this folder talks to. Wrong workplace, or `Unauthorized`: stop and tell
   the person; don't log in yourself.
@@ -81,6 +81,11 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
     put its auth code on the clipboard, and a flow that read the clipboard after logging in stored the code as the
     secret. `secret` refuses a value shaped like an auth code (lowercase words joined by `_`/`-`) or a Doppler token
     (`dp.*`); the person copies the secret again. A Doppler service token on purpose: add `--doppler-token`.
+- **Several values from a `.env` file** (a vendor's sample, an app's local env moving into Doppler):
+  `secret import FILE --project P --config dev` (or `secret import - < FILE`). One write per name with the value on
+  stdin, each read back and fingerprint-checked; it prints only NAME, length and fingerprint. Existing names are
+  skipped (`--overwrite` replaces them); `--dry-run` shows what it would set. Dev configs only: prod is refused (use
+  `set` per name). Don't `cat` the file first: the import is how you move it without seeing it.
 - Never put a value on a command line (`doppler secrets set NAME value`, `NAME=value`): the guard refuses it. Plain
   `doppler secrets set NAME --silent` with the value on stdin asks first, like the helper.
 - **References:** a value like `${other_project.config.NAME}` is a reference, not a copy; it follows the source when

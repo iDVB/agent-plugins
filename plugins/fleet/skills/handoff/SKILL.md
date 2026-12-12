@@ -1,7 +1,7 @@
 ---
 name: handoff
 description: Hand this session off to a fresh agent in a sibling Herdr pane — write docs/handoffs/<branch>.md (state, in-flight work, decisions, next steps), commit and push it, start the successor on that file, and have the successor close this pane. Use when the user says "handoff", "hand off this session", "context is getting full", "rotate the pane", "start a fresh session with this context", or invokes /handoff.
-argument-hint: "[notes for the successor] [-- <agent args, e.g. --model claude-sonnet-5>]"
+argument-hint: '[notes for the successor] [-- <agent args, e.g. --model claude-sonnet-5>]'
 ---
 
 > **Paths:** `${CLAUDE_PLUGIN_ROOT}` is the **fleet** plugin root. Claude Code expands it. If you see it unexpanded (Codex or another agent reading this through `.agents/skills/`), it is the folder two levels above this `SKILL.md`.
@@ -103,9 +103,17 @@ me="$HERDR_PANE_ID"
 name=$(herdr agent get "$me" | jq -r '.result.agent.name // "agent"')
 # terminal cells are ~2:1, so "wide" means width > 2 × height
 dir=$(herdr pane layout --pane "$me" | jq -r --arg me "$me" '.result.layout.panes[] | select(.pane_id==$me) | .rect | if .width > 2 * .height then "right" else "down" end')
-new=$(herdr pane split --current --direction "$dir" --cwd "$PWD" --no-focus | jq -r '.result.pane.pane_id')
-herdr pane run "$new" "claude --name $name <agent args from /handoff, e.g. --model claude-sonnet-5> [--remote-control $name] 'Read docs/handoffs/<branch>.md and confirm to the user in this pane what you own and what is next. Then run: herdr pane close $me ; herdr agent rename $new $name'"
-herdr agent rename "$new" "${name}-next"
+herdr pane split --current --direction "$dir" --cwd "$PWD" --no-focus | jq -r '.result.pane.pane_id'
+echo "me=$me name=$name"
+```
+
+Then, as separate calls with the **literal** values printed above (`<new>` = the new pane id, `<me>` =
+this pane, `<name>` = the agent name). The `herdr-input-guard` hook denies `pane run` with a `$new`
+target, since it can't check whether that pane has focus:
+
+```bash
+herdr pane run <new> "claude --name <name> <agent args from /handoff, e.g. --model claude-sonnet-5> [--remote-control <name>] 'Read docs/handoffs/<branch>.md and confirm to the user in this pane what you own and what is next. Then run: herdr pane close <me> ; herdr agent rename <new> <name>'"
+herdr agent rename <new> <name>-next   # retry after a few seconds on "agent_not_found"
 ```
 
 The successor takes the **final Claude name at once** (`--name $name`, which `SendMessage`

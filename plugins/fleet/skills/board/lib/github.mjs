@@ -1,0 +1,282 @@
+import { spawnSync } from 'node:child_process'
+
+export class GitHubError extends Error {
+  constructor(message, { status = null, body = null, code = null } = {}) {
+    super(message)
+    this.name = 'GitHubError'
+    this.status = status
+    this.body = body
+    this.code = code
+  }
+}
+
+/** Exit code agent-gh uses for "the App is not set up on this machine". */
+export const AGENT_NOT_SET_UP = 3
+
+/** Runs a command; `{ code, stdout, stderr }`. A missing binary is code 127. */
+export function runCommand(bin, args, input) {
+  const r = spawnSync(bin, args, { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (r.error?.code === 'ENOENT') return { code: 127, stdout: '', stderr: `${bin}: not found` }
+  if (r.error) throw r.error
+  return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
+}
+
+const parse = (text) => {
+  if (!text?.trim()) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+/**
+ * `gh api` as a transport: `rest(method, path, body)` and `graphql(query, variables)`. `bin` is `gh`, or
+ * `agent-gh` to run the same call as the repo's GitHub App. `run` is injectable for tests.
+ */
+export function ghTransport({ bin = 'gh', run = runCommand } = {}) {
+  function call(args, body, what) {
+    const r = run(
+      bin,
+      ['api', ...args, ...(body === undefined ? [] : ['--input', '-'])],
+      body === undefined ? undefined : JSON.stringify(body),
+    )
+    if (r.code === 0) return parse(r.stdout)
+    const status = Number(/HTTP (\d{3})/.exec(r.stderr)?.[1]) || null
+    const detail = (r.stderr || r.stdout || '').trim().split('\n')[0]
+    throw new GitHubError(`${bin} ${what}: ${detail || `exit ${r.code}`}`, {
+      status,
+      body: parse(r.stdout),
+      code: r.code,
+    })
+  }
+  return {
+    bin,
+    rest(method, path, body) {
+      return call(
+        [
+          '-X',
+          method.toUpperCase(),
+          '-H',
+          'Accept: application/vnd.github+json',
+          path.replace(/^\/+/, ''),
+        ],
+        body,
+        `${method.toUpperCase()} ${path}`,
+      )
+    },
+    graphql(query, variables = {}) {
+      const out = call(['graphql'], { query, variables }, 'graphql')
+      if (out?.errors?.length)
+        throw new GitHubError(out.errors.map((e) => e.message).join('; '), {
+          status: 200,
+          body: out,
+        })
+      return out?.data
+    },
+  }
+}
+
+/**
+ * Writes as the repo's GitHub App through `agent`, else as the person through `person`. The first call that
+ * finds the App not set up (agent-gh exit 3, or no agent-gh on PATH) switches to the person for the rest
+ * of the run; `onFallback(reason)` is told once. `BOARD_AS_PERSON=1` skips the App.
+ */
+export function writerTransport({ agent, person, env = process.env, onFallback = () => {} }) {
+  let useAgent = Boolean(agent) && env.BOARD_AS_PERSON !== '1'
+  const via = (fn) => {
+    if (useAgent) {
+      try {
+        return fn(agent)
+      } catch (err) {
+        if (!(err instanceof GitHubError) || (err.code !== AGENT_NOT_SET_UP && err.code !== 127))
+          throw err
+        useAgent = false
+        onFallback(
+          err.code === 127
+            ? 'agent-gh is not on PATH'
+            : 'the agent App is not set up on this machine',
+        )
+      }
+    }
+    return fn(person)
+  }
+  return {
+    get as() {
+      return useAgent ? 'agent' : 'person'
+    },
+    rest: (...a) => via((t) => t.rest(...a)),
+    graphql: (...a) => via((t) => t.graphql(...a)),
+  }
+}
+
+const PROJECT_FIELDS =
+  'id title url field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}'
+const PROJECT_QUERY = `query($o:String!,$n:Int!){repositoryOwner(login:$o){__typename ... on User{projectV2(number:$n){${PROJECT_FIELDS}}} ... on Organization{projectV2(number:$n){${PROJECT_FIELDS}}}}}`
+
+const ISSUE_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){
+  id number url title state body author{login __typename} labels(first:30){nodes{name}} assignees(first:10){nodes{login}}
+  projectItems(first:50){nodes{id project{id}}}
+}}}`
+
+const ITEMS_QUERY = `query($p:ID!,$c:String){node(id:$p){... on ProjectV2{items(first:100,after:$c){
+  pageInfo{hasNextPage endCursor}
+  nodes{id status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    content{__typename ... on Issue{number title url state updatedAt repository{nameWithOwner} labels(first:20){nodes{name}}}
+      ... on PullRequest{number title url state updatedAt repository{nameWithOwner} labels(first:20){nodes{name}}}}}
+}}}}`
+
+const ADD_ITEM = `mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}`
+const SET_STATUS = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}`
+
+/**
+ * Board and issue calls. `read` is the person's transport (reads, trust checks); `write` writes issues
+ * (the App when set up); `projectWrite` writes the board itself (a GitHub App can't write a user-owned
+ * project, so pass the person's transport there).
+ */
+export function createClient({ read, write = read, projectWrite = write }) {
+  return {
+    read,
+    write,
+    projectWrite,
+
+    async login() {
+      return (await read.rest('GET', '/user')).login
+    },
+
+    /** The project: { id, title, url, ownerType, status: { fieldId, options } }. */
+    async project(owner, number) {
+      const data = await read.graphql(PROJECT_QUERY, { o: owner, n: Number(number) })
+      const p = data?.repositoryOwner?.projectV2
+      if (!p) throw new Error(`no project ${owner}#${number} (or no access to it)`)
+      if (!p.field?.options)
+        throw new Error(`project ${owner}#${number} has no single-select Status field`)
+      return {
+        id: p.id,
+        title: p.title,
+        url: p.url,
+        ownerType: data.repositoryOwner.__typename,
+        status: { fieldId: p.field.id, options: p.field.options },
+      }
+    },
+
+    async issue(repo, number, projectId) {
+      const [owner, name] = repo.split('/')
+      const data = await read.graphql(ISSUE_QUERY, { owner, name, n: Number(number) })
+      const i = data?.repository?.issue
+      if (!i) throw new Error(`#${number} is not an issue in ${repo}`)
+      return {
+        id: i.id,
+        number: i.number,
+        url: i.url,
+        title: i.title,
+        open: i.state === 'OPEN',
+        body: i.body || '',
+        author: i.author?.login || null,
+        authorIsBot: i.author?.__typename === 'Bot',
+        labels: i.labels.nodes.map((l) => l.name),
+        assignees: i.assignees.nodes.map((a) => a.login),
+        itemId: i.projectItems.nodes.find((n) => n.project.id === projectId)?.id ?? null,
+      }
+    },
+
+    /** The issue's board item, adding it to the board when missing. */
+    async ensureItem(project, issue) {
+      if (issue.itemId) return issue.itemId
+      const data = await projectWrite.graphql(ADD_ITEM, { p: project.id, c: issue.id })
+      return data.addProjectV2ItemById.item.id
+    },
+
+    async setStatus(project, itemId, optionId) {
+      await projectWrite.graphql(SET_STATUS, {
+        p: project.id,
+        i: itemId,
+        f: project.status.fieldId,
+        o: optionId,
+      })
+    },
+
+    async listItems(project, { maxPages = 20 } = {}) {
+      const items = []
+      let cursor = null
+      for (let page = 0; page < maxPages; page++) {
+        const data = await read.graphql(ITEMS_QUERY, { p: project.id, c: cursor })
+        const conn = data.node.items
+        for (const n of conn.nodes) {
+          if (!n.content?.number) continue
+          items.push({
+            itemId: n.id,
+            kind: n.content.__typename,
+            repo: n.content.repository?.nameWithOwner ?? null,
+            number: n.content.number,
+            title: n.content.title,
+            url: n.content.url,
+            open: n.content.state === 'OPEN',
+            updatedAt: n.content.updatedAt,
+            labels: (n.content.labels?.nodes ?? []).map((l) => l.name),
+            statusName: n.status?.name ?? 'No status',
+          })
+        }
+        if (!conn.pageInfo.hasNextPage) break
+        cursor = conn.pageInfo.endCursor
+      }
+      return items
+    },
+
+    /** Open issues in `repo` whose titles share words with `query`. */
+    async findDuplicates(repo, query) {
+      if (!query) return []
+      const q = `repo:${repo} is:issue is:open ${query} in:title`
+      const out = await read.rest('GET', `/search/issues?q=${encodeURIComponent(q)}&per_page=10`)
+      return (out?.items ?? []).map((i) => ({ number: i.number, title: i.title, url: i.html_url }))
+    },
+
+    async createIssue(repo, { title, body, labels }) {
+      const out = await write.rest('POST', `/repos/${repo}/issues`, { title, body, labels })
+      return { number: out.number, url: out.html_url, id: out.node_id }
+    },
+
+    async comment(repo, number, body) {
+      const out = await write.rest('POST', `/repos/${repo}/issues/${Number(number)}/comments`, {
+        body,
+      })
+      return { url: out.html_url }
+    },
+
+    async ensureLabel(repo, name, description) {
+      try {
+        await write.rest('POST', `/repos/${repo}/labels`, {
+          name,
+          ...(description ? { description } : {}),
+        })
+        return true
+      } catch (err) {
+        if (err instanceof GitHubError && err.status === 422) return false
+        throw err
+      }
+    },
+
+    async addLabels(repo, number, labels) {
+      await write.rest('POST', `/repos/${repo}/issues/${Number(number)}/labels`, { labels })
+    },
+
+    async close(repo, number) {
+      await write.rest('PATCH', `/repos/${repo}/issues/${Number(number)}`, {
+        state: 'closed',
+        state_reason: 'completed',
+      })
+    },
+
+    async assign(repo, number, logins) {
+      await write.rest('POST', `/repos/${repo}/issues/${Number(number)}/assignees`, {
+        assignees: logins,
+      })
+    },
+
+    async unassign(repo, number, logins) {
+      await write.rest('DELETE', `/repos/${repo}/issues/${Number(number)}/assignees`, {
+        assignees: logins,
+      })
+    },
+  }
+}

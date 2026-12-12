@@ -95,11 +95,16 @@ silently passes a bad agent name). The first prompt is Claude's positional argum
 typed into the pane:
 
 ```bash
-p=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label <name> --no-focus | jq -r '.result.root_pane.pane_id')
-herdr pane run "$p" "FLEET_ROLE=worker claude --name <name> --model <model-id> --autocompact 250000 'Start: read <shared brief>, then .fleet/briefs/<name>.md, and do that brief. Report to the coordinator with SendMessage to <your session name>, never herdr prompt.'"
-herdr agent rename "$p" <name>
-herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~10 s ("unknown" until Herdr detects it)
+herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label <name> --no-focus | jq -r '.result.root_pane.pane_id'
+# → prints the new pane id, e.g. w4S:p4. Use that literal id below (separate calls).
+herdr pane run <pane-id> "FLEET_ROLE=worker claude --name <name> --model <model-id> --autocompact 250000 'Start: read <shared brief>, then .fleet/briefs/<name>.md, and do that brief. Report to the coordinator with SendMessage to <your session name>, never herdr prompt.'"
+herdr agent rename <pane-id> <name>   # "agent_not_found" for the first few seconds: retry once Herdr detects it
+herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~10 s
 ```
+
+**Literal pane ids, one step per call.** The `herdr-input-guard` hook denies `pane run` / `agent prompt` /
+`send-keys` / `send-text` whose target is a shell variable or `$(…)`, because it can't check whether that
+pane has focus. Create the tab, read the id it prints, then pass that id as written.
 
 - **`FLEET_ROLE=worker` and `--autocompact 250000`:** a worker compacts in place at 250k tokens and
   the context-handoff Stop hook leaves it alone; it keeps its `.fleet/park/<name>.md` checkpoint

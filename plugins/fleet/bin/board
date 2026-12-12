@@ -1,0 +1,3 @@
+#!/bin/sh
+# board: card commands for the project board. See ../skills/board/board.mjs.
+exec node "$(dirname "$0")/../skills/board/board.mjs" "$@"

@@ -17,10 +17,11 @@
  *   secret set NAME --from-clipboard         clipboard → Doppler (stdin), prints SET + len + fingerprint
  *   secret create NAME --generate kek|token  set, but only when Doppler read the config and NAME is absent
  *   secret delete NAME                       remove one secret, checks it is gone
+ *   secret import FILE|-                     a .env file → a dev config; NAME + len + fingerprint per line
  *   secret create-project NAME [--configs dev,prd]   a new Doppler project (temporary login)
  *   secret login [--paste | --status]        this folder's Doppler service tokens (login.mjs)
  *
- * Writes (set, create, delete) use, in order: on a prod/platform config locally, a temporary user login the
+ * Writes (set, create, delete; import, which refuses prod) use, in order: on a prod/platform config locally, a temporary user login the
  * person approves in the browser (lib/doppler-session.mjs, revoked before exit; nothing persists); on a dev
  * config, this checkout's read/write token from `secret login` (its write scope); else the folder's own
  * token. The agent guard asks the person before every write.
@@ -34,6 +35,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -251,7 +253,8 @@ function storeValue(verb, name, project, config, value, { source, from = 'clipbo
   const back = got.ok ? describe(got.value) : null
   if (!back || back.state !== 'SET') die(`secret ${verb}: ${name} did not read back as SET in ${label(project, config)}. ${retryNote}`.trimEnd())
   if (back.fingerprint !== want.fingerprint) {
-    die(`secret ${verb}: ${name} read back as ${back.fingerprint}, not the ${from === 'clipboard' ? "clipboard's" : "generated value's"} ${want.fingerprint}. ${retryNote}`.trimEnd())
+    const whose = { clipboard: "clipboard's", file: "file's" }[from] ?? "generated value's"
+    die(`secret ${verb}: ${name} read back as ${back.fingerprint}, not the ${whose} ${want.fingerprint}. ${retryNote}`.trimEnd())
   }
   console.log(`${name}: SET  len=${back.length}  ${back.fingerprint}  (${label(project, config)}, ${source}${notes.length ? `; ${notes.join(', ')}` : ''})`)
 }
@@ -296,6 +299,203 @@ if (cmd === 'set') {
     session.close?.()
   }
   clearClipboard(keepClipboard)
+  process.exit(0)
+}
+
+// ------------------------------------------------------------------------ import
+// A .env-style file (or stdin) → a dev config, one `doppler secrets set` per name with the value on stdin, each
+// read back and fingerprint-checked. Values are never printed: only NAME, length and fingerprint. Existing names
+// are skipped unless --overwrite. Prod and platform configs are refused: a bulk write there is `secret set` one
+// name at a time, through the temporary login.
+
+/**
+ * `NAME=value` lines: `export ` prefix, `#` comments, blank lines; 'single' (literal), "double" (\n \t \" \\
+ * escapes, may span lines) or bare values (trailing ` # comment` dropped). No `$VAR` expansion.
+ * @returns {{ entries: { name: string, value: string, line: number }[], errors: string[] }}
+ */
+function parseDotenv(text) {
+  const entries = []
+  const errors = []
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (/^\s*(?:#.*)?$/.test(line)) continue
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s?(.*)$/.exec(line)
+    if (!m) {
+      errors.push(`line ${i + 1}: not NAME=value`)
+      continue
+    }
+    const [, name, raw] = m
+    const start = i + 1
+    let value
+    if (raw.startsWith("'")) {
+      const end = raw.indexOf("'", 1)
+      if (end === -1) {
+        errors.push(`line ${start}: ${name} has no closing '`)
+        continue
+      }
+      value = raw.slice(1, end)
+    } else if (raw.startsWith('"')) {
+      let body = raw.slice(1)
+      let close = -1
+      for (let j = 0; ; j++) {
+        if (j >= body.length) {
+          if (i + 1 >= lines.length) break
+          body += `\n${lines[++i]}`
+        }
+        if (body[j] === '\\') j++
+        else if (body[j] === '"') {
+          close = j
+          break
+        }
+      }
+      if (close === -1) {
+        errors.push(`line ${start}: ${name} has no closing "`)
+        continue
+      }
+      value = body
+        .slice(0, close)
+        .replace(
+          /\\([nrt"\\])/g,
+          (_, c) => ({ n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\' })[c],
+        )
+    } else {
+      value = raw.replace(/\s+#.*$/, '').trim()
+    }
+    entries.push({ name, value, line: start })
+  }
+  return { entries, errors }
+}
+
+if (cmd === 'import') {
+  const USAGE =
+    'usage: secret import (FILE | -) [--project P] [--config C] [--overwrite] [--dry-run] [--doppler-token]'
+  const overwrite = takeBool('overwrite')
+  const dryRun = takeBool('dry-run')
+  const allowDopplerToken = takeBool('doppler-token')
+  if (
+    argv.some(
+      (a) => /^--(?:project|config)$/.test(a) && (argv[argv.indexOf(a) + 1] ?? '-').startsWith('-'),
+    )
+  )
+    die(USAGE)
+  const { project, config, prod } = target({ write: true })
+  if (prod || (config && FORBIDDEN.test(config))) {
+    die(
+      `secret import: refusing ${label(project, config)}: import writes dev configs only. For prod, \`secret set NAME --project ${project ?? 'P'} --config ${config} --from-clipboard\` one name at a time. Nothing was written.`,
+    )
+  }
+  const sources = argv.filter((a) => a === '-' || !a.startsWith('-'))
+  if (sources.length !== 1 || argv.some((a) => a !== '-' && a.startsWith('-'))) die(USAGE)
+  const source = sources[0]
+  let text
+  try {
+    if (source === '-') {
+      if (process.stdin.isTTY)
+        die(
+          `secret import: stdin is a terminal; pipe the file in (secret import - < FILE) or name it. Nothing was written.`,
+        )
+      text = readFileSync(0, 'utf8')
+    } else {
+      text = readFileSync(source, 'utf8')
+    }
+  } catch (error) {
+    die(
+      `secret import: could not read ${source === '-' ? 'stdin' : source} (${error?.code ?? 'error'}). Nothing was written.`,
+    )
+  }
+  const { entries, errors } = parseDotenv(text)
+  // Line numbers and names only: never the text of a bad line, which may hold a value.
+  if (errors.length)
+    die(
+      `secret import: ${source === '-' ? 'stdin' : source} is not a .env file:\n  ${errors.join('\n  ')}\nNothing was written.`,
+    )
+  if (entries.length === 0)
+    die(
+      `secret import: no NAME=value lines in ${source === '-' ? 'stdin' : source}. Nothing was written.`,
+    )
+  const seen = new Map()
+  for (const e of entries) {
+    secretName('import', e.name)
+    if (seen.has(e.name))
+      die(
+        `secret import: ${e.name} is on lines ${seen.get(e.name)} and ${e.line}; keep one. Nothing was written.`,
+      )
+    seen.set(e.name, e.line)
+    const shape = dopplerShape(e.value)
+    if (shape && !(shape.kind === 'token' && allowDopplerToken)) {
+      die(
+        `secret import: ${e.name} (line ${e.line}) holds ${shape.why}.${shape.kind === 'token' ? ' Add --doppler-token if you really mean to store a Doppler service token.' : ''} Nothing was written.`,
+      )
+    }
+  }
+
+  const session = dryRun
+    ? AMBIENT
+    : writeSession(
+        project,
+        config,
+        false,
+        `import ${entries.length} secrets into ${label(project, config)}`,
+      )
+  try {
+    let existing = new Set()
+    if (!overwrite) {
+      const r = spawnSync(
+        'doppler',
+        ['secrets', '--only-names', ...where(project, config), ...session.args],
+        { encoding: 'utf8', env: session.env },
+      )
+      if (r.error || r.status !== 0) {
+        die(
+          `secret import: could not list ${label(project, config)} (${r.error ? 'doppler did not run' : firstError(r.stderr)}), so it can't tell which names exist. Nothing was written. (--overwrite skips this check.)${session.hint ? `\n${session.hint}` : ''}`,
+          2,
+        )
+      }
+      existing = new Set(
+        r.stdout
+          .split('\n')
+          .map((l) => l.replace(/[│|]/g, ' ').trim())
+          .filter((l) => /^[A-Z_][A-Z0-9_]*$/.test(l)),
+      )
+    }
+    const counts = { set: 0, exists: 0, empty: 0 }
+    for (const e of entries) {
+      const d = describe(e.value)
+      if (d.state === 'EMPTY') {
+        console.log(
+          `${e.name}: EMPTY  (line ${e.line}; skipped, Doppler keeps no empty value from here)`,
+        )
+        counts.empty += 1
+      } else if (existing.has(e.name)) {
+        console.log(
+          `${e.name}: EXISTS  (${label(project, config)}; skipped, --overwrite to replace)`,
+        )
+        counts.exists += 1
+      } else if (dryRun) {
+        console.log(`${e.name}: would set  len=${d.length}  ${d.fingerprint}`)
+        counts.set += 1
+      } else {
+        const done = Object.values(counts).reduce((n, c) => n + c, 0)
+        const retryNote = done
+          ? `The names above it were written; rerun to continue (existing names are skipped).`
+          : 'Nothing was written.'
+        storeValue('import', e.name, project, config, e.value, {
+          source: `from ${source === '-' ? 'stdin' : source}`,
+          from: 'file',
+          retryNote,
+          session,
+        })
+        counts.set += 1
+      }
+    }
+    const verb = dryRun ? 'would set' : 'set'
+    console.log(
+      `${verb} ${counts.set}, skipped ${counts.exists} existing and ${counts.empty} empty  (${label(project, config)})${dryRun ? '  [dry run: nothing written]' : ''}`,
+    )
+  } finally {
+    session.close?.()
+  }
   process.exit(0)
 }
 
@@ -642,6 +842,9 @@ if (cmd === 'run') {
       '  secret create NAME [--project P] [--config C] (--generate kek|token | --from-clipboard)',
       '                                              never overwrites: writes only when the read worked and NAME is absent',
       '  secret delete NAME [--project P] [--config C]',
+      '  secret import (FILE | -) [--project P] [--config C] [--overwrite] [--dry-run]',
+      '                                              a .env file → a dev config, one set per name (read back,',
+      '                                              fingerprint-checked); existing names skipped; prod refused',
       '  secret create-project NAME [--configs dev,prd]   temporary login; adds missing configs, removes none',
       '  secret login [--paste | --status]           (human) this folder\'s read-only token + dev read/write tokens',
       '',

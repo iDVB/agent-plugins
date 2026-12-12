@@ -2066,6 +2066,8 @@ function checkSecretWrite(name, pos, a, env, state) {
   if (project && !project.known) deny('secret-hidden', `${name} ${verb} on a Doppler project the guard can't read`)
   const where = `${project?.text ?? env.get('DOPPLER_PROJECT') ?? '(repo default)'}/${config?.text ?? '(dev)'}`
   const prod = Boolean(config && PRD_CONFIG.test(config.text))
+  if (verb === 'import' && prod) deny('secret-import-prod', `\`${name} import\` writes dev configs only (the helper refuses ${config.text}); for prod, \`${name} set NAME --from-clipboard\` one name at a time`)
+  if (verb === 'import') rest.splice(0, rest.length, ...rest.map((x) => (x.text === '-' ? { ...x, text: 'from stdin' } : { ...x, text: `from ${x.text}` })))
   const source = a.some((x) => x.text === '--from-clipboard') ? ' from the clipboard' : (flagValue(a, ['--generate'])?.text ? ` (generated ${flagValue(a, ['--generate']).text})` : '')
   const what = { set: 'set', create: 'create', delete: 'delete', rm: 'delete', import: 'import' }[verb]
   ask(state, {

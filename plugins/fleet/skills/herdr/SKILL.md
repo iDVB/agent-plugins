@@ -1,6 +1,6 @@
 ---
 name: herdr
-description: "The fleet rules for Herdr (CLI reference: `herdr --skill`) for where agents and commands run. Load whenever you are inside Herdr (HERDR_ENV=1) and about to start another agent (research, review, a worker, any side task), run a command in another pane, or open a tab, pane, workspace or worktree — and whenever the user mentions Herdr panes, tabs or workspaces."
+description: 'The fleet rules for Herdr (CLI reference: `herdr --skill`) for where agents and commands run. Load whenever you are inside Herdr (HERDR_ENV=1) and about to start another agent (research, review, a worker, any side task), run a command in another pane, or open a tab, pane, workspace or worktree — and whenever the user mentions Herdr panes, tabs or workspaces.'
 ---
 
 > The fleet rules for Herdr. The CLI reference is not copied here: run `herdr --skill`, which prints
@@ -15,20 +15,21 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
 - **Every side or parallel agent is a visible, named Herdr tab** in the current workspace —
   research, review, a worker, any one-off side task. Never a hidden `Agent`-tool subagent: the human
   must be able to see and read it. Spawn it as in the `coordinate` skill §5 (`herdr tab create
-  --label <name> --no-focus`, `herdr pane run "$p" "claude --name <name> … '<first prompt>'"`,
-  `herdr agent rename "$p" <name>`, then `SendMessage`). A
+--label <name> --no-focus`, then `herdr pane run <pane-id> "claude --name <name> … '<first prompt>'"` and
+  `herdr agent rename <pane-id> <name>` with the literal pane id it printed (the input guard denies a
+  `$p` target), then `SendMessage`). A
   hook denies the `Agent` tool inside Herdr; `FLEET_ALLOW_SUBAGENTS=1` in the session's env lifts it.
   Exception: read-only lookup helpers (`Explore`, `web-fetch`, `claude-code-guide`) may run as subagents in the foreground: they don't edit and end with the turn (not `run_in_background`).
 - **Workers never spawn agents** (no `Agent` tool, no `herdr tab create` / `agent start`). A worker
   that needs parallel help asks its coordinator with `SendMessage`; the coordinator opens the tab.
 - Outside Herdr, the `Agent` tool is fine: give it a kebab-case `name` and a one-line `description`.
 
-| Need | Where |
-| --- | --- |
-| Side or parallel agent | New named **tab**, same workspace (`coordinate` §5) |
-| Ordinary command, dev server, test watch | Sibling **pane** (`pane split --current --no-focus`, below) |
-| Handoff successor | Sibling **pane** (`handoff` §3) |
-| New branch work | **Worktree** via `/tree new <x>` (own workspace) — never by hand, never in a repo with `FLEET_REPO_MODE=autosync` (those work in place on their main branch and never commit by hand) |
+| Need                                     | Where                                                                                                                                                                                 |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Side or parallel agent                   | New named **tab**, same workspace (`coordinate` §5)                                                                                                                                   |
+| Ordinary command, dev server, test watch | Sibling **pane** (`pane split --current --no-focus`, below)                                                                                                                           |
+| Handoff successor                        | Sibling **pane** (`handoff` §3)                                                                                                                                                       |
+| New branch work                          | **Worktree** via `/tree new <x>` (own workspace) — never by hand, never in a repo with `FLEET_REPO_MODE=autosync` (those work in place on their main branch and never commit by hand) |
 
 ## Fleet notes on top of the CLI
 

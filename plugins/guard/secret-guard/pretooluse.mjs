@@ -12,10 +12,13 @@
  *  2. DENY the handful of command shapes whose whole purpose is to surface a value, and
  *     name the sanctioned alternative in the denial reason so the agent re-routes rather
  *     than reaching for a creative equivalent.
- *  3. Otherwise ALLOW, but rewrite the command via `updatedInput` so both stdout and
- *     stderr pass through the redactor. This is the part that is shape-independent: it
- *     works the same whether the value came from doppler, curl -v, a python script, a
- *     heredoc or a stack trace.
+ *  3. Otherwise no objection. A command that can print a secret (lib/filter.mjs: anything
+ *     not on its short pass-through list — doppler/secret, env dumps, credential paths,
+ *     scripts and interpreters, unknown programs) is rewritten via `updatedInput` so both
+ *     stdout and stderr pass through the redactor, whether the value came from doppler,
+ *     curl -v, a python script, a heredoc or a stack trace. Plain commands (git, gh, ls,
+ *     tests) run as typed: a rewrite makes auto mode ask for the call again (#172), and the
+ *     PostToolUse hook still redacts their output before the model sees it.
  *
  * Fails CLOSED on its own errors: if this hook cannot decide, it denies.
  */
@@ -30,6 +33,7 @@ import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
 import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
 import { ALLOW_LINE, findStructural, findStructuralBlocking } from './lib/patterns.mjs'
+import { wrapReason } from './lib/filter.mjs'
 import { REVEAL_SHAPES, UNWRAPPABLE, WRITE_FIELDS, WRITE_TOOLS, commandSegments } from './lib/rules.mjs'
 import { buildWrapper, unwrap } from './lib/wrap.mjs'
 
@@ -116,7 +120,8 @@ function rewrite(toolInput, command) {
 
 /**
  * Ask the human first (agent guard: merge, approve, workflow dispatch/re-run/cancel). Claude Code
- * shows a yes/no prompt with `reason`, also in auto mode; the command still runs output-filtered.
+ * shows a yes/no prompt with `reason`, also in auto mode; a command that can print a secret still
+ * runs output-filtered (`command` is the wrapper then, null to run it as typed).
  */
 function askFirst(toolInput, command, reason) {
   respond({
@@ -124,7 +129,7 @@ function askFirst(toolInput, command, reason) {
       hookEventName: 'PreToolUse',
       permissionDecision: 'ask',
       permissionDecisionReason: reason,
-      updatedInput: { ...toolInput, command },
+      ...(command ? { updatedInput: { ...toolInput, command } } : {}),
     },
   })
 }
@@ -284,14 +289,16 @@ try {
   }
 
   // ------------------------------------------------------------------ 3. wrap the output
-  // Content-based, so it does not care how the command was phrased: pipes, subshells,
-  // heredocs, a python one-liner, curl -v and stack traces are all filtered alike.
-  const wrapped = buildWrapper(command, { node: process.execPath, runner: RUNNER })
+  // Only a command that can print a secret (lib/filter.mjs). The filter is content-based, so
+  // pipes, subshells, heredocs, a python one-liner, curl -v and stack traces are filtered alike.
+  // A call that arrives already wrapped (re-sent verbatim) runs as sent.
+  const wrapped = inner === null && wrapReason(command, { cwd }) ? buildWrapper(command, { node: process.execPath, runner: RUNNER }) : null
   if (verdict?.decision === 'ask') {
     const prompt = askPrompt(verdict.asks, { run: ghRead, cwd, gates: loadGates(process.env.CLAUDE_PROJECT_DIR || cwd) })
     if (prompt) askFirst(toolInput, wrapped, prompt)
   }
-  rewrite(toolInput, wrapped)
+  if (wrapped) rewrite(toolInput, wrapped)
+  pass()
 } catch (err) {
   deny(
     `secret-guard: the guard hit an internal error and therefore denied this call ` +

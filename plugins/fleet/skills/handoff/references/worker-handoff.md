@@ -23,12 +23,13 @@ the coordinator; parallel worker handoffs would overwrite each other.
    name `${name}-next`; same model), as a worker that compacts in place:
 
    ```bash
-   herdr pane run "$new" "FLEET_ROLE=worker claude --name $name --model <model> --autocompact 250000 'You are $name. Read <fleet>/skills/coordinate/references/worker-rules.md, .fleet/briefs/_shared.md if present, your brief, then .fleet/park/$name.md. Then run: herdr pane close $me ; herdr agent rename $new $name'"
-   herdr agent rename "$new" "${name}-next"
+   herdr pane run <new> "FLEET_ROLE=worker claude --name <name> --model <model> --autocompact 250000 'You are <name>. Read <fleet>/skills/coordinate/references/worker-rules.md, .fleet/briefs/_shared.md if present, your brief, then .fleet/park/<name>.md. Then run: herdr pane close <me> ; herdr agent rename <new> <name>'"
+   herdr agent rename <new> <name>-next   # literal ids: the input guard denies $new
    ```
 
-   Verify it took (`herdr agent get "${name}-next"` shows `working`), same recovery steps as
+   Verify it took (`herdr agent get <name>-next` shows `working`), same recovery steps as
    `SKILL.md` step 3.
+
 5. **Reply and stop:** SendMessage the coordinator `handed off <name> → pane <new> ·
-   .fleet/park/<name>.md`. Never `herdr agent prompt` / `send-keys` toward the coordinator's pane.
+.fleet/park/<name>.md`. Never `herdr agent prompt` / `send-keys` toward the coordinator's pane.
    Do not close your own pane — the successor does.

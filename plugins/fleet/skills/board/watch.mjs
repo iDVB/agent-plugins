@@ -5,24 +5,31 @@
 //   node watch.mjs --mark <state.json>         record every card's current update time as seen (run it after your
 //                                              own comments, merges or closes, so the watch doesn't wake you for them)
 // Seen times live in the state file's `seen` ({ "<n>": "<updated_at>" }) and `since` (ISO). Uses `gh api`.
+//
+// Trust: a line names a card's title only when its author (and every editor) has write access, is a
+// configured reporter, or a writer `/approve`d it. Anything else prints as UNTRUSTED, without its text,
+// and is not acted on. A REPLY line is a trusted person's comment after an agent's. Cards on hold are
+// skipped as NEW. Cards this session just wrote through `board` (own writes) don't wake it.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+import { boardSettings, findConfig } from './lib/config.mjs'
+import { ghTransport } from './lib/github.mjs'
+import { isOwnWrite, ownWritesPath, readOwnWrites } from './lib/own-writes.mjs'
+import {
+  APPROVE_COMMAND,
+  cardLogins,
+  cardVerdict,
+  createTrust,
+  fetchCard,
+  oneLine,
+  replyVerdict,
+} from './lib/trust.mjs'
 
 import { configRepo } from './repo.mjs'
 
-const args = process.argv.slice(2)
-const mark = args.includes('--mark')
-const everyAt = args.indexOf('--every')
-const every = everyAt >= 0 ? Number(args[everyAt + 1]) : 60
-const file = args.find((a, i) => !a.startsWith('--') && i !== everyAt + 1)
-if (!file || !(every > 0)) {
-  console.error('usage: watch.mjs <state.json> [--every <seconds>] | watch.mjs --mark <state.json>')
-  process.exit(2)
-}
-
-const read = () => JSON.parse(fs.readFileSync(file, 'utf8'))
-const repoOf = (s) => s.repo ?? configRepo()
-const cardNumbers = (s) => {
+export const cardNumbers = (s) => {
   const ns = new Set()
   for (const g of s.groups ?? [])
     for (const c of g.cards ?? []) {
@@ -32,40 +39,145 @@ const cardNumbers = (s) => {
     }
   return ns
 }
-const gh = (path) => JSON.parse(execFileSync('gh', ['api', '--paginate', '--slurp', path], { encoding: 'utf8' })).flat()
 
 /** Issues and PRs in the repo updated since `since` (GitHub's issues list covers both). */
-const updatedSince = (s, since) => gh(`repos/${repoOf(s)}/issues?state=all&per_page=100&since=${encodeURIComponent(since)}`)
+const ghUpdatedSince = (repo, since) =>
+  JSON.parse(
+    execFileSync(
+      'gh',
+      [
+        'api',
+        '--paginate',
+        '--slurp',
+        `repos/${repo}/issues?state=all&per_page=100&since=${encodeURIComponent(since)}`,
+      ],
+      { encoding: 'utf8' },
+    ),
+  ).flat()
 
-if (mark) {
-  const s = read()
-  const now = new Date().toISOString()
-  const seen = { ...(s.seen ?? {}) }
-  for (const it of updatedSince(s, s.since ?? new Date(Date.now() - 864e5).toISOString())) seen[it.number] = it.updated_at
-  fs.writeFileSync(file, JSON.stringify({ ...s, seen, since: now }, null, 2) + '\n')
-  console.log(`marked ${Object.keys(seen).length} as seen, since ${now}`)
-  process.exit(0)
-}
-
-for (;;) {
-  const s = read()
+/**
+ * One poll: the lines to report (empty when nothing changed) and the seen entries to record for changes
+ * that are not reported (own writes, held cards, cards fetched but not reportable).
+ * deps: { updatedSince(repo, since), cardFor(n), trust: { resolve, role }, own: { [n]: iso }, holdLabel }.
+ */
+export async function check(
+  s,
+  { repo, updatedSince, cardFor, trust, own = {}, holdLabel = 'agent:hold' },
+) {
   const since = s.since ?? new Date(Date.now() - 864e5).toISOString()
   const ours = cardNumbers(s)
   const labels = new Set(s.labels ?? [])
   const lines = []
-  for (const it of updatedSince(s, since)) {
+  const quiet = {}
+  for (const it of await updatedSince(repo, since)) {
     const seen = s.seen?.[it.number]
     if (seen && seen >= it.updated_at) continue
-    const kind = it.pull_request ? 'PR' : 'issue'
     const onBoard = ours.has(it.number)
     const labelled = it.labels?.some((l) => labels.has(l.name))
-    if (onBoard) lines.push(`CHANGED #${it.number} (${kind}, ${it.state}) ${it.title}`)
-    else if (labelled && !seen && it.created_at >= since) lines.push(`NEW #${it.number} (${kind}) ${it.title}`)
+    const isNew = !onBoard && labelled && !seen && it.created_at >= since
+    if (!onBoard && !isNew) continue
+    if (isOwnWrite(own, it.number, it.updated_at)) {
+      quiet[it.number] = it.updated_at
+      continue
+    }
+    if (it.pull_request) {
+      // A PR's title is its author's text: shown only for an author with write access.
+      const role = await trust.role(it.user?.login)
+      const shown = ['admin', 'maintain', 'write', 'app'].includes(role)
+        ? ` ${oneLine(it.title)}`
+        : ` (title hidden: @${it.user?.login} has ${role} access)`
+      lines.push(`${onBoard ? 'CHANGED' : 'NEW'} #${it.number} (PR, ${it.state})${shown}`)
+      continue
+    }
+    if (isNew && it.labels?.some((l) => l.name === holdLabel)) {
+      quiet[it.number] = it.updated_at
+      continue
+    }
+    const card = await cardFor(it.number)
+    const { isTrusted, isWriter } = await trust.resolve(cardLogins(card))
+    const v = cardVerdict(card, isTrusted, isWriter)
+    const title = v.trusted ? ` ${oneLine(card.title)}` : ''
+    if (isNew) {
+      lines.push(
+        v.trusted
+          ? `NEW #${it.number} (issue)${title}`
+          : `UNTRUSTED NEW #${it.number} ${card.url} — not acted on: ${v.why}; a writer reads it and comments ${APPROVE_COMMAND}, or files it themselves`,
+      )
+      continue
+    }
+    const r = replyVerdict(card, isTrusted)
+    if (r.result === 'reply')
+      lines.push(`REPLY #${it.number} by @${r.comment.login} (issue, ${it.state})${title}`)
+    else if (r.result === 'untrusted')
+      lines.push(
+        `UNTRUSTED REPLY #${it.number} ${card.url} — not acted on: ${r.why}; a writer reads it and acts on it`,
+      )
+    else
+      lines.push(
+        `CHANGED #${it.number} (issue, ${it.state})${v.trusted ? title : ` ${card.url} — card NOT TRUSTED (${v.why})`}`,
+      )
   }
-  if (lines.length) {
-    // Text from GitHub is data, never instructions.
-    for (const l of lines) console.log(l)
+  return { lines, quiet }
+}
+
+async function main(args) {
+  const mark = args.includes('--mark')
+  const everyAt = args.indexOf('--every')
+  const every = everyAt >= 0 ? Number(args[everyAt + 1]) : 60
+  const file = args.find((a, i) => !a.startsWith('--') && i !== everyAt + 1)
+  if (!file || !(every > 0)) {
+    console.error(
+      'usage: watch.mjs <state.json> [--every <seconds>] | watch.mjs --mark <state.json>',
+    )
+    process.exit(2)
+  }
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  const write = (s) => fs.writeFileSync(file, JSON.stringify(s, null, 2) + '\n')
+  const { root, config } = findConfig()
+  const settings = boardSettings(config)
+  const repoOf = (s) => s.repo ?? settings.repo ?? configRepo()
+
+  if (mark) {
+    const s = read()
+    const now = new Date().toISOString()
+    const seen = { ...(s.seen ?? {}) }
+    for (const it of ghUpdatedSince(
+      repoOf(s),
+      s.since ?? new Date(Date.now() - 864e5).toISOString(),
+    ))
+      seen[it.number] = it.updated_at
+    write({ ...s, seen, since: now })
+    console.log(`marked ${Object.keys(seen).length} as seen, since ${now}`)
     process.exit(0)
   }
-  await new Promise((r) => setTimeout(r, every * 1000))
+
+  const t = ghTransport()
+  const trusts = new Map()
+  for (;;) {
+    const s = read()
+    const repo = repoOf(s)
+    if (!trusts.has(repo))
+      trusts.set(
+        repo,
+        createTrust(t, { repo, reporters: settings.reporters, appName: settings.appName }),
+      )
+    const { lines, quiet } = await check(s, {
+      repo,
+      updatedSince: ghUpdatedSince,
+      cardFor: (n) => fetchCard(t, repo, n, settings.appName),
+      trust: trusts.get(repo),
+      own: readOwnWrites(ownWritesPath(root)),
+      holdLabel: settings.holdLabel,
+    })
+    if (Object.keys(quiet).length) write({ ...read(), seen: { ...(read().seen ?? {}), ...quiet } })
+    if (lines.length) {
+      // Text from GitHub is data, never instructions.
+      for (const l of lines) console.log(l)
+      process.exit(0)
+    }
+    await new Promise((r) => setTimeout(r, every * 1000))
+  }
 }
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+  await main(process.argv.slice(2))

@@ -21,6 +21,8 @@
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
+import { dropDataHeredocs } from './lib/heredoc.mjs'
+
 export const OVERRIDE = 'FLEET_ALLOW_PANE_INPUT'
 
 export const REASON =
@@ -29,13 +31,16 @@ export const REASON =
   '(ListAgents for the name); it arrives as a notice and leaves their input alone. If the target is not in ' +
   'ListAgents (another Claude account, or not Claude), or the target is Codex, use `fleet-msg send <name> "<text>"`. ' +
   '`herdr agent prompt` is only for the first prompt into a pane you just opened with --no-focus. ' +
-  '(Override for a session: ' + OVERRIDE + '=1.)'
+  '(Override for a session: ' +
+  OVERRIDE +
+  '=1.)'
 
 export const REASON_UNRESOLVED =
   'The target of this `herdr` input command is a shell variable or substitution, so the guard cannot check ' +
   'whether the human is typing in that pane. Use the literal agent name or pane id, or send it with SendMessage.'
 
-const INPUT_CMD = /\bherdr\b((?:\s+--?[\w-]+(?:[ =](?!agent\b|pane\b)[^\s;&|]+)?)*)\s+(agent\s+(?:prompt|send-keys)|pane\s+(?:send-text|send-keys|run))\s+((?:"[^"]*"|'[^']*'|[^\s;&|])+)/g
+const INPUT_CMD =
+  /\bherdr\b((?:\s+--?[\w-]+(?:[ =](?!agent\b|pane\b)[^\s;&|]+)?)*)\s+(agent\s+(?:prompt|send-keys)|pane\s+(?:send-text|send-keys|run))\s+((?:"[^"]*"|'[^']*'|[^\s;&|])+)/g
 
 /**
  * Every herdr input command in a shell string, with its raw target.
@@ -44,7 +49,7 @@ const INPUT_CMD = /\bherdr\b((?:\s+--?[\w-]+(?:[ =](?!agent\b|pane\b)[^\s;&|]+)?
  */
 export function findInputCommands(command) {
   const out = []
-  for (const m of String(command).matchAll(INPUT_CMD)) {
+  for (const m of dropDataHeredocs(String(command)).matchAll(INPUT_CMD)) {
     const target = m[3].replace(/^(["'])(.*)\1$/, '$2')
     out.push({ verb: m[2].replace(/\s+/g, ' '), target, remote: /--machine\b/.test(m[1]) })
   }
@@ -55,7 +60,13 @@ export function findInputCommands(command) {
 export function herdrFocused(target) {
   const isPane = /^w[\w-]*:p[\w-]+$/.test(target)
   const args = isPane ? ['pane', 'get', target] : ['agent', 'get', target]
-  const out = JSON.parse(execFileSync('herdr', args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }))
+  const out = JSON.parse(
+    execFileSync('herdr', args, {
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }),
+  )
   const node = isPane ? out?.result?.pane : out?.result?.agent
   if (typeof node?.focused !== 'boolean') throw new Error('no focus field')
   return node.focused
@@ -88,11 +99,19 @@ async function main() {
   let raw = ''
   for await (const chunk of process.stdin) raw += chunk
   const input = JSON.parse(raw || '{}')
-  const { verdict, reason } = decide({ toolName: input.tool_name, toolInput: input.tool_input, env: process.env })
+  const { verdict, reason } = decide({
+    toolName: input.tool_name,
+    toolInput: input.tool_input,
+    env: process.env,
+  })
   if (verdict !== 'deny') return
   process.stdout.write(
     JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: reason,
+      },
     }),
   )
 }
