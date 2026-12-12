@@ -1,6 +1,6 @@
 {
   "describe": "add-on: claude-in-chrome",
   "when": "front-end or browser testing",
-  "cost": "+1.1k",
+  "cost": "+2.4k",
   "browser": true
 }

@@ -14,24 +14,25 @@ Worktrees only through `/tree`.
 
 ## 1. Fan out or not
 
-Do it yourself when small or strictly sequential. Fan out for **disjoint path sets**. Inside Herdr every side agent
-is a **visible named tab** (only `Explore`, `web-fetch`, `claude-code-guide` as foreground subagents). Agents never
-spawn agents. At most `maxLiveAgents` (default 3) live. Full model ids (`claude-opus-5-5`, `claude-sonnet-5`).
+Do it yourself when small or sequential. Fan out for **disjoint path sets**. Inside Herdr every side agent is a
+**visible named tab** (only `Explore`, `web-fetch`, `claude-code-guide` as foreground subagents). Agents never
+spawn agents. At most `maxLiveAgents` (default 3) live. Full model ids.
 
 ## 3. Ownership
 
-Exclusive paths plus a "not yours" list per agent; one owner for migrations and shared types; you regenerate
-generated files once; sequential work on the same files goes to one agent.
+Exclusive paths plus a "not yours" list per agent; one owner for migrations and shared types; sequential work on
+the same files goes to one agent.
 
 ## 4. Briefs
 
-`.fleet/briefs/<name>.md` from the template, linking `worker-rules.md`; round-wide rules in `.fleet/briefs/_shared.md`.
+`.fleet/briefs/<name>.md` from the template; round-wide rules in `.fleet/briefs/_shared.md`.
 
 ## 5. Spawn
 
-Read [`references/spawn.md`](references/spawn.md) before the first one. One name everywhere (tab = Herdr name =
-`--name`), one call per agent, literal pane ids, `FLEET_ROLE=worker … --autocompact 200000`, your session name in
-the prompt.
+Read [`references/spawn.md`](references/spawn.md) first. One name everywhere (tab = Herdr name = `--name`), one
+call per agent, literal pane ids, your session name in the prompt. **Loadout:** `loadout list --brief`; pick the
+smallest that covers the brief, add on (`+browser`, `+security`), note it in the brief. Missing
+a capability? Restart it wider; it never widens itself.
 
 ## 6. Messaging
 

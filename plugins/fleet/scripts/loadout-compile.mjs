@@ -1,0 +1,204 @@
+/**
+ * Loadouts: compile a resolved loadout for a harness (plan §6).
+ *
+ * Claude Code gets one inline `--settings` value: `env`, `enabledPlugins`, `skillOverrides`, `allowedMcpServers`,
+ * `disableClaudeAiConnectors`, `permissions.deny`, memory and CLAUDE.md keys; plus `--chrome`/`--no-chrome` and
+ * `--mcp-config` only for portal bundles the loadout adds. It never emits `disableAllHooks`, `--bare`,
+ * `--safe-mode`, `--setting-sources`, `--strict-mcp-config` or a permission mode. Nothing is written to disk.
+ *
+ * Claude Code's switches are on by default, so the loadout (an allowlist) compiles to an off-list against the
+ * inventory: every skill, plugin and tool the loadout did not add is turned off.
+ */
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { itemState, matches } from './loadout-resolve.mjs'
+
+/** Keys and flags a compiled launch must never carry: each would silence guard or widen the session. */
+export const FORBIDDEN_SETTINGS = ['disableAllHooks', 'defaultMode', 'allowManagedHooksOnly', 'apiKeyHelper']
+export const FORBIDDEN_FLAGS = ['--bare', '--safe-mode', '--setting-sources', '--strict-mcp-config', '--dangerously-skip-permissions', '--permission-mode']
+/** Flags the launcher owns; a caller passing them would bypass the loadout. */
+export const OWNED_FLAGS = ['--settings', '--mcp-config', '--chrome', '--no-chrome', '--plugin-dir', ...FORBIDDEN_FLAGS]
+/** A skill that teaches a tool: switching the skill off while the tool stays on makes the tool inline it (+5.6k). */
+export const PAIRS = [{ skill: 'workflow-authoring', tool: 'Workflow' }]
+
+const expandEnv = (s, env) => s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) => (env[k] != null ? env[k] : m))
+const hasVar = (s) => /\$\{[A-Za-z_]/.test(s)
+const home = (p) => (p.startsWith('~/') ? join(homedir(), p.slice(2)) : p)
+
+/** The servers a plugin ships (`.mcp.json` or `mcpServers` in its manifest), as { name: config }. */
+export function pluginServers(path) {
+  if (!path) return {}
+  const out = {}
+  for (const file of [join(path, '.mcp.json'), join(path, '.claude-plugin', 'plugin.json')]) {
+    if (!existsSync(file)) continue
+    try {
+      const j = JSON.parse(readFileSync(file, 'utf8'))
+      const servers = file.endsWith('.mcp.json') ? (j.mcpServers ?? j) : j.mcpServers
+      if (servers && typeof servers === 'object') Object.assign(out, servers)
+    } catch {}
+  }
+  return out
+}
+
+function allowEntry(cfg, env) {
+  if (!cfg || typeof cfg !== 'object') return null
+  if (cfg.url || cfg.serverUrl) {
+    const url = expandEnv(cfg.url ?? cfg.serverUrl, env)
+    return hasVar(url) ? null : { serverUrl: url }
+  }
+  if (cfg.command || cfg.serverCommand) {
+    const cmd = cfg.serverCommand ?? [cfg.command, ...(cfg.args ?? [])]
+    return cmd.some((c) => hasVar(String(c))) ? null : { serverCommand: cmd.map(String) }
+  }
+  return null
+}
+
+/**
+ * @param {object} r resolved loadout (resolveLoadout)
+ * @param {object} inv inventory ({ tools, skills, plugins, mcp, installed }) or null
+ * @param {{ mcpJson?: object, env?: object, agentName?: string, coordinator?: string }} opts
+ * @returns {{ settings: object, args: string[], env: object, warnings: string[], errors: string[] }}
+ */
+export function compileClaude(r, inv, { mcpJson = null, env = process.env, agentName, coordinator } = {}) {
+  const warnings = [...r.warnings]
+  const errors = [...r.errors]
+  inv ??= { tools: [], skills: [], plugins: [], mcp: [], installed: [] }
+  const settings = {}
+
+  // env: the gate variables (#236) and the layers' selectors
+  const hooksOn = r.items.hooks.filter((h) => h.on).map((h) => h.name)
+  const out = { FLEET_LOADOUT: r.name, FLEET_LOADOUT_HOOKS: hooksOn.includes('*') ? '*' : hooksOn.join(',') }
+  if (r.role) out.FLEET_ROLE = r.role
+  if (agentName) out.FLEET_AGENT_NAME = agentName
+  if (coordinator) out.FLEET_COORDINATOR = coordinator
+  for (const [k, v] of Object.entries(r.env)) out[k] = v.value
+  settings.env = out
+
+  // plugins: every installed plugin on or off; built-ins left alone
+  const known = new Map()
+  for (const p of [...(inv.installed ?? []), ...(inv.plugins ?? [])]) if (p.id && !p.id.endsWith('@builtin')) known.set(p.id, p)
+  const idOf = (name) => r.catalog.plugins[name] ?? (name.includes('@') ? name : [...known.values()].find((p) => p.name === name)?.id ?? null)
+  const enabled = {}
+  for (const id of known.keys()) enabled[id] = false
+  const onPlugins = []
+  for (const item of r.items.plugins) {
+    if (item.name.includes('*')) {
+      for (const p of known.values()) if (matches(item.name, p.name) && itemState(r, 'plugins', p.name).on) enabled[p.id] = true
+      continue
+    }
+    const id = idOf(item.name)
+    if (!id) {
+      if (item.on) warnings.push(`plugin "${item.name}" is not installed and in no catalog`)
+      continue
+    }
+    if (item.on && !known.has(id) && known.size) warnings.push(`plugin ${id} is not installed here`)
+    enabled[id] = item.on
+  }
+  for (const [id, on] of Object.entries(enabled)) if (on) onPlugins.push(known.get(id) ?? { id, name: id.split('@')[0] })
+  settings.enabledPlugins = enabled
+
+  // skills: plugin skills can't be switched one by one (only with their plugin)
+  const pluginNames = new Set([...known.values()].map((p) => p.name))
+  const isPluginSkill = (s) => s.includes(':') && pluginNames.has(s.split(':')[0])
+  const overrides = {}
+  for (const s of inv.skills ?? []) {
+    if (isPluginSkill(s)) continue
+    const st = itemState(r, 'skills', s)
+    if (!st.on) overrides[s] = 'off'
+    else if (st.mode && st.mode !== 'on') overrides[s] = st.mode
+  }
+  for (const item of r.items.skills) {
+    if (item.name.includes('*')) continue
+    if (isPluginSkill(item.name)) warnings.push(`skill "${item.name}" belongs to a plugin: switch the plugin, not the skill`)
+    else if (item.on && inv.skills?.length && !inv.skills.includes(item.name)) warnings.push(`skill "${item.name}" matches no skill on this path`)
+    else if (!inv.skills?.includes(item.name)) {
+      // not in the inventory (e.g. none cached): still honour what the loadout said explicitly
+      if (!item.on) overrides[item.name] = 'off'
+      else if (item.mode && item.mode !== 'on') overrides[item.name] = item.mode
+    }
+  }
+
+  // built-in tools: deny what the loadout did not keep
+  const deny = new Set()
+  const toolNames = new Set([...(inv.tools ?? []), ...r.items.tools.map((t) => t.name).filter((n) => !n.includes('*'))])
+  for (const t of toolNames) if (!itemState(r, 'tools', t).on) deny.add(t)
+  for (const { skill, tool } of PAIRS) {
+    if (deny.has(tool)) {
+      if (overrides[skill] !== undefined || inv.skills?.includes(skill)) overrides[skill] = 'off'
+    } else if (overrides[skill] === 'off') {
+      delete overrides[skill]
+      warnings.push(`kept skill ${skill}: the ${tool} tool is on and would inline it`)
+    }
+  }
+  settings.skillOverrides = overrides
+  if (deny.size) settings.permissions = { deny: [...deny] }
+
+  // MCP: an allowlist by URL or command ([] = none)
+  const allow = []
+  const bundles = {}
+  let connector = false
+  const push = (e) => e && !allow.some((a) => JSON.stringify(a) === JSON.stringify(e)) && allow.push(e)
+  for (const item of r.items.mcp) {
+    if (!item.on || item.name.startsWith('plugin:')) continue
+    const entry = r.catalog.mcp[item.name]
+    if (!entry) {
+      warnings.push(`mcp "${item.name}" is in no catalog; left out`)
+      continue
+    }
+    if (entry.connector) connector = true
+    if (entry.match) {
+      const e = allowEntry(entry.match, env)
+      if (e) push(e)
+      else warnings.push(`mcp "${item.name}": match has an unset variable; left out`)
+    } else if (entry.mcpJson) {
+      const cfg = mcpJson?.mcpServers?.[entry.mcpJson]
+      const e = allowEntry(cfg, env)
+      if (e) push(e)
+      else warnings.push(`mcp "${item.name}": .mcp.json has no usable "${entry.mcpJson}"; left out`)
+    } else if (entry.bundle) {
+      if (!r.portal?.url) {
+        errors.push(`mcp "${item.name}" is a portal bundle but no layer sets portal.url`)
+        continue
+      }
+      const url = `${r.portal.url.replace(/\/$/, '')}/${entry.bundle}`
+      bundles[item.name] = { type: 'http', url }
+      const e = allowEntry({ url }, env)
+      if (e) push(e)
+      else warnings.push(`mcp "${item.name}": portal URL variable unset; the bundle is blocked`)
+    }
+  }
+  // a plugin's own servers come with it, unless trimmed by their listed name (plugin:<plugin>:<server>)
+  for (const p of onPlugins)
+    for (const [server, cfg] of Object.entries(pluginServers(p.path))) {
+      const listed = `plugin:${p.name}:${server}`
+      const st = r.ops.mcp.findLast((o) => matches(o.name, listed))
+      if (st && !st.on) continue
+      const e = allowEntry(cfg, env)
+      if (e) push(e)
+      else warnings.push(`mcp ${listed}: no fixed URL or command; it stays blocked`)
+    }
+  settings.allowedMcpServers = allow
+  if (!connector) settings.disableClaudeAiConnectors = true
+
+  // memory and rules
+  if (r.memory.value === 'off') settings.autoMemoryEnabled = false
+  else if (r.memory.value !== 'shared') settings.autoMemoryDirectory = home(r.memory.value)
+  if (r.rulesExclude.length) settings.claudeMdExcludes = r.rulesExclude.map((x) => x.value)
+
+  for (const k of FORBIDDEN_SETTINGS) if (k in settings) throw new Error(`compiler bug: emitted ${k}`)
+  const args = ['--settings', JSON.stringify(settings), r.browser.value ? '--chrome' : '--no-chrome']
+  if (Object.keys(bundles).length) args.push('--mcp-config', JSON.stringify({ mcpServers: bundles }))
+  return { settings, args, env: out, warnings, errors }
+}
+
+/** Codex and Antigravity: env only for now (plan §7); the role line names what was not applied. */
+export function compileEnvOnly(r, harness, opts = {}) {
+  const { env, warnings, errors } = compileClaude(r, null, opts)
+  return { settings: null, args: [], env, warnings: [...warnings, `loadout ${r.name}: not applied on ${harness} (plugins, skills, MCP, tools); env only`], errors }
+}
+
+/** The harness args a caller passed that the launcher owns. */
+export function ownedFlagsIn(args) {
+  return args.filter((a) => OWNED_FLAGS.some((f) => a === f || a.startsWith(`${f}=`)))
+}

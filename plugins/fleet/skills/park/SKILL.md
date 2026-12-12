@@ -14,4 +14,4 @@ panes → save yourself → report → end your own session with `bin/session-en
 - Agents keep `.fleet/park/<name>.md` current; an `idle` agent with one is already parked. Don't archive them.
 - Park orders go by `SendMessage`, never typed into a pane a person may use.
 - Close a pane only after its save file is verified; worktrees and workspaces stay.
-- The handoff doc gets the **Parked fleet** table `/unpark` reads.
+- The handoff doc gets the **Parked fleet** table `/unpark` reads, with each agent's loadout.

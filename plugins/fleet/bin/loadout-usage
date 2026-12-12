@@ -1,0 +1,3 @@
+#!/bin/sh
+# loadout-usage: skills, MCP and plugin tools this repo's Claude sessions called (names and counts only). See ../scripts/loadout-usage.mjs.
+exec node "$(dirname "$0")/../scripts/loadout-usage.mjs" "$@"

@@ -19,6 +19,12 @@ conflict. The repo's `AGENTS.md` (if any) applies throughout.
   the lock.
 - Commit only if your brief says to. Do not push, merge, rebase, or open PRs unless the brief says so.
 
+## Loadout
+
+You start on the loadout your brief names (your first line says which). If you need a skill, MCP server, plugin or
+the browser it doesn't give you, ask the coordinator to restart you on a wider one. Never widen it yourself: no
+`claude --settings`, no edits to `.fleet/loadout.json` or any loadout or settings file.
+
 ## Running things
 
 - **No deploys, no `pulumi up` / `wrangler deploy`, no dev servers, watchers or `nx watch`** unless

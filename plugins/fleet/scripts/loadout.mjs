@@ -5,14 +5,22 @@
  *   loadout show [name] [--role R] [--add kind:x] [--trim kind:x] [--why] [--json]
  *   loadout list [--brief]                 one line per loadout a coordinator can start (≤0.3k tokens)
  *   loadout doctor                         config errors, names that match nothing, unclassified inventory
+ *   loadout compile [name] [--format json|shell|settings] [--name agent] [--coordinator c]
+ *   loadout exec [name] [--role R] [--name agent] [--coordinator c] -- <claude|codex|agy> [args…]
+ *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
+ *   loadout measure [name…] [--real] [--no-log] [--model m]
+ *   loadout setup shell                    print the line that starts hand-started sessions on a loadout
  *
  * `name` is `<loadout>[+<add-on>…]`; `+browser` alone keeps the default loadout and adds browser.
- * Nothing here writes a settings or config file.
+ * Nothing here writes a settings or config file (only the inventory cache and the metrics log under `.fleet/`).
  */
-import { pathToFileURL } from 'node:url'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { catalogLines, KINDS, loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
+import { basename, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { compileClaude, compileEnvOnly, ownedFlagsIn } from './loadout-compile.mjs'
+import { cachedInventory, compositionProbe, inventory, logMetric, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
+import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 
 export const COMMANDS = {}
 
@@ -141,6 +149,179 @@ COMMANDS.doctor = ({ ctx }) => {
   return errors.length + extra.errors.length ? 1 : 0
 }
 
+// ---------- compile / exec ----------
+
+const argValue = (args, flag) => {
+  const i = args.findIndex((a) => a === flag || a.startsWith(`${flag}=`))
+  if (i < 0) return undefined
+  return args[i].includes('=') ? args[i].split('=').slice(1).join('=') : args[i + 1]
+}
+const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`)
+
+/** Resolve + compile for one harness. Claude Code's inventory is probed once, then cached. */
+export function compileFor(ctx, opts, harness = 'claude') {
+  const r = resolveLoadout(loadLayers(ctx), sessionOf(opts))
+  const copts = { mcpJson: ctx.readMcpJson(), agentName: opts.name, coordinator: opts.coordinator ?? process.env.FLEET_COORDINATOR }
+  if (harness !== 'claude') return { r, ...compileEnvOnly(r, harness, copts) }
+  let inv = null
+  try {
+    inv = (ctx.inventory ?? inventory)({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home })
+  } catch (e) {
+    r.warnings.push(`${e.message}; compiled without an inventory, so only named items are switched`)
+  }
+  return { r, ...compileClaude(r, inv, copts) }
+}
+
+COMMANDS.compile = ({ opts, ctx }) => {
+  const c = compileFor(ctx, opts, opts.flags.has('codex') ? 'codex' : 'claude')
+  for (const w of c.warnings) ctx.err(`loadout: ${w}`)
+  for (const e of c.errors) ctx.err(`loadout: error: ${e}`)
+  if (c.errors.length) return 1
+  const fmt = opts.format ?? 'json'
+  if (fmt === 'settings') ctx.out(JSON.stringify(c.settings, null, 2))
+  else if (fmt === 'shell') ctx.out(c.args.map(shellQuote).join(' '))
+  else ctx.out(JSON.stringify(c.args))
+  return 0
+}
+
+COMMANDS.exec = ({ opts, rest, ctx }) => {
+  if (!rest.length) throw new Error('usage: loadout exec [name] [options] -- <claude|codex|agy> [args…]')
+  const harness = basename(rest[0])
+  const owned = ownedFlagsIn(rest.slice(1))
+  if (harness === 'claude' && owned.length) throw new Error(`${owned.join(', ')}: the loadout sets these; change the loadout instead`)
+  opts.name ??= argValue(rest, '--name') ?? argValue(rest, '-n')
+  const c = compileFor(ctx, opts, harness)
+  for (const w of c.warnings) ctx.err(`loadout: ${w}`)
+  if (c.errors.length) {
+    for (const e of c.errors) ctx.err(`loadout: error: ${e}`)
+    return 1
+  }
+  const spawn = ctx.spawn ?? ((cmd, args, env) => spawnSync(cmd, args, { stdio: 'inherit', env }).status ?? 1)
+  return spawn(rest[0], [...c.args, ...rest.slice(1)], { ...process.env, ...c.env })
+}
+
+// ---------- inventory / measure ----------
+
+COMMANDS.inventory = ({ opts, ctx }) => {
+  const inv = (ctx.inventory ?? inventory)({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home, refresh: opts.flags.has('refresh') })
+  if (opts.flags.has('json')) ctx.out(JSON.stringify(inv, null, 2))
+  else
+    ctx.out(
+      [
+        `claude ${inv.version} (${inv.cached ? 'cached' : 'probed'} ${inv.at})`,
+        `plugins: ${inv.plugins.map((p) => p.id).join(', ')}`,
+        `installed: ${(inv.installed ?? []).map((p) => p.id).join(', ') || '—'}`,
+        `skills (${inv.skills.length}): ${inv.skills.join(', ')}`,
+        `mcp: ${inv.mcp.map((m) => `${m.name} [${m.source}/${m.status}]`).join(', ') || '—'}`,
+        `tools (${inv.tools.length}): ${inv.tools.join(', ')}`,
+      ].join('\n'),
+    )
+  return 0
+}
+
+const fmtK = (n) => (n == null ? '?' : `${(n / 1000).toFixed(1)}k`)
+
+COMMANDS.measure = ({ opts, positional, ctx }) => {
+  const names = [opts.loadout, ...positional].filter(Boolean)
+  if (!names.length) names.push('base')
+  const cwd = ctx.cwd ?? process.cwd()
+  const run = ctx.run
+  const lines = []
+  let bad = 0
+  for (const name of names) {
+    const c = compileFor(ctx, { ...opts, loadout: name })
+    if (c.errors.length) {
+      lines.push(`${name}: error: ${c.errors.join('; ')}`)
+      bad++
+      continue
+    }
+    const base = { date: new Date().toISOString(), harness: 'claude', loadout: c.r.name, tree: basename(treeRoot(cwd) ?? cwd) }
+    const comp = compositionProbe(c.args, { cwd, run })
+    const rows = [
+      { ...base, version: comp.version, kind: 'composition', tokens: comp.contextTotal, rows: comp.rows, skills: comp.skills.length, plugins: comp.plugins.length, mcp: comp.mcp.length, tools: comp.tools.length, mcpTools: comp.mcpTools },
+    ]
+    const own = comp.plugins.filter((p) => !p.id?.endsWith('@builtin')).length
+    let text = `${c.r.name}: /context ${fmtK(comp.contextTotal)} · ${comp.skills.length} skills, ${own} plugins, ${comp.mcp.length} servers, ${comp.tools.length} tools`
+    if (opts.flags.has('real')) {
+      const model = opts.model ?? REAL_MODEL
+      const t = realTurn(c.args, { cwd, model, run })
+      rows.push({ ...base, version: comp.version, kind: 'real', model, tokens: t.total, input: t.input, cacheWrite: t.cacheWrite, cacheRead: t.cacheRead, cost: t.cost })
+      text += ` · real ${fmtK(t.total)}`
+      const budget = c.r.main === 'base' && !c.r.addons.length ? c.r.budgets.base : undefined
+      if (budget && t.total > budget) {
+        text += ` (over the base budget ${fmtK(budget)})`
+        bad++
+      }
+    }
+    if (!opts.flags.has('no-log')) for (const row of rows) logMetric(row, { cwd })
+    lines.push(text)
+  }
+  ctx.out(lines.join('\n'))
+  return bad ? 1 : 0
+}
+
+// ---------- setup ----------
+
+COMMANDS.setup = ({ positional, opts, ctx }) => {
+  if ((opts.loadout ?? positional[0]) !== 'shell') throw new Error('usage: loadout setup shell')
+  const bin = resolve(fileURLToPath(import.meta.url), '..', '..', 'bin', 'loadout')
+  ctx.out(
+    [
+      '# Starts hand-started Claude sessions on the resolved loadout. Add it to your shell rc yourself;',
+      '# `command claude` skips it for one session.',
+      `claude() { ${shellQuote(bin)} exec -- claude "$@"; }`,
+    ].join('\n'),
+  )
+  return 0
+}
+
+/** Inventory checks for doctor (cached inventory only; doctor never probes). */
+export function doctorInventory(loaded, inv) {
+  const errors = []
+  const warnings = []
+  const notes = []
+  if (!inv) return { errors, warnings, notes: ['inventory: none cached; run `loadout inventory` for the inventory checks'] }
+  const patterns = { plugins: [], skills: [], mcp: [] }
+  const collect = (patch) => {
+    for (const key of ['add', 'trim', 'never', 'floor'])
+      for (const [kind, items] of Object.entries(patch?.[key] ?? {})) if (patterns[kind] && Array.isArray(items)) for (const x of items) patterns[kind].push(String(x).split('=')[0])
+  }
+  for (const l of Object.values(loaded.layers)) {
+    collect(l)
+    collect(l.always)
+  }
+  for (const { def } of loaded.defs.values()) collect(def)
+  const catalog = { plugins: {}, mcp: {} }
+  for (const l of ['base', 'user', 'repo']) {
+    Object.assign(catalog.plugins, loaded.layers[l].catalog?.plugins ?? {})
+    Object.assign(catalog.mcp, loaded.layers[l].catalog?.mcp ?? {})
+  }
+  const plugins = new Map()
+  for (const p of [...(inv.installed ?? []), ...inv.plugins]) if (p.id && !p.id.endsWith('@builtin')) plugins.set(p.id, p)
+  const pluginNames = new Set([...plugins.values()].map((p) => p.name))
+  const mentioned = (kind, name) => patterns[kind].some((p) => matches(p, name))
+  const own = inv.skills.filter((s) => !(s.includes(':') && pluginNames.has(s.split(':')[0])))
+  const unSkills = own.filter((s) => !mentioned('skills', s))
+  const viaCatalog = (p) => Object.entries(catalog.plugins).some(([n, id]) => id === p.id && mentioned('plugins', n))
+  const unPlugins = [...plugins.values()].filter((p) => !mentioned('plugins', p.name) && !mentioned('plugins', p.id) && !viaCatalog(p))
+  const unServers = inv.mcp.filter((m) => m.source !== 'plugin' && m.status !== 'disabled' && !Object.values(catalog.mcp).some((e) => e?.match?.name === m.name || e?.mcpJson === m.name))
+  if (unSkills.length) notes.push(`unclassified skills (off in every loadout until one adds them): ${unSkills.join(', ')}`)
+  if (unPlugins.length) notes.push(`unclassified plugins (off unless added): ${unPlugins.map((p) => p.id).join(', ')}`)
+  if (unServers.length) notes.push(`unclassified servers (blocked unless a catalog entry matches them): ${unServers.map((m) => m.name).join(', ')}`)
+  for (const s of new Set(patterns.skills)) if (!s.includes('*') && !(s.includes(':') && pluginNames.has(s.split(':')[0])) && !inv.skills.includes(s)) warnings.push(`skill "${s}" matches no skill on this path`)
+  for (const p of new Set(patterns.plugins)) {
+    const id = catalog.plugins[p] ?? (p.includes('@') ? p : null)
+    if (!p.includes('*') && !(id ? plugins.has(id) : pluginNames.has(p))) warnings.push(`plugin "${p}" is not installed`)
+  }
+  for (const [n, e] of Object.entries(catalog.mcp)) {
+    const name = e?.match?.name
+    const server = name && inv.mcp.find((m) => m.name === name)
+    if (server?.status === 'disabled') warnings.push(`mcp "${n}" (${name}) is switched off for this path; a loadout can't turn it back on`)
+  }
+  notes.push(`inventory: claude ${inv.version}, ${inv.at}`)
+  return { errors, warnings, notes }
+}
+
 COMMANDS.help = ({ ctx }) => {
   ctx.out(`usage: loadout <${Object.keys(COMMANDS).filter((c) => c !== 'help').join('|')}> [name] [options] (README § Loadouts)`)
   return 0
@@ -156,6 +337,7 @@ export async function main(argv, ctx = {}) {
     return 2
   }
   if (parsed.opts.cwd) ctx.cwd = parsed.opts.cwd
+  ctx.doctorInventory ??= (loaded) => doctorInventory(loaded, cachedInventory({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home }))
   ctx.readMcpJson ??= () => {
     const root = treeRoot(ctx.cwd ?? process.cwd())
     try {

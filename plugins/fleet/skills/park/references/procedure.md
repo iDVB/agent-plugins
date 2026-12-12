@@ -90,9 +90,16 @@ with these additions to the handoff doc:
 - Title line `# Parked — <branch> — <YYYY-MM-DD HH:MM TZ>`.
 - A **Parked fleet** table, one row per worker, which `/unpark` reads:
 
-  | name      | model           | workspace | worktree   | brief                      | save file                | status                                                | resume            | remote jobs             |
-  | --------- | --------------- | --------- | ---------- | -------------------------- | ------------------------ | ----------------------------------------------------- | ----------------- | ----------------------- |
-  | api-tests | claude-sonnet-5 | w1H       | /…/app-api | .fleet/briefs/api-tests.md | .fleet/park/api-tests.md | parked / parked (checkpoint) / force-saved / finished | session / fresh   | CI run `cloudflare` #42 |
+  | name      | model           | loadout      | workspace | worktree   | brief                      | save file                | status                                                | resume            | remote jobs             |
+  | --------- | --------------- | ------------ | --------- | ---------- | -------------------------- | ------------------------ | ----------------------------------------------------- | ----------------- | ----------------------- |
+  | api-tests | claude-sonnet-5 | base+browser | w1H       | /…/app-api | .fleet/briefs/api-tests.md | .fleet/park/api-tests.md | parked / parked (checkpoint) / force-saved / finished | session / fresh   | CI run `cloudflare` #42 |
+
+  **loadout** (what `/unpark` restarts it on): the brief's `Loadout:` line, else `use` in the worktree's
+  `.fleet/loadout.json`, else blank (a plain `claude` start):
+  ```bash
+  l=$(grep -m1 '^Loadout:' <brief> | sed -nE 's/^Loadout: `?([+a-z0-9-]+).*/\1/p')
+  [ -n "$l" ] || l=$(jq -r '.use // empty' <worktree>/.fleet/loadout.json 2>/dev/null)
+  ```
 
   **resume** (how `/unpark` brings it back): `session` for a Claude agent that was `working` when parked (mid-task)
   and holds under 100k tokens of context; `fresh` otherwise (idle at a checkpoint, a bigger session, not Claude).

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# herdr-wt <name> [--kind claude|codex|...] [--base REF] [--no-agent] [--install] [-- agent-args...]
+# herdr-wt <name> [--kind claude|codex|...] [--base REF] [--loadout L] [--no-agent] [--install] [-- agent-args...]
 # herdr-wt rm <name> [--force] [--keep-branch] [--yes]
 # herdr-wt ls
 # herdr-wt menu
@@ -13,6 +13,9 @@
 #          --install runs `pnpm install` in the root pane before the agent starts; off by
 #          default. --no-install is accepted and does nothing.
 #          Anything after `--` is passed to the agent, e.g. `-- --model claude-sonnet-5`.
+#          --loadout <l> binds the tree to loadout <l> (`.fleet/loadout.json` in the new tree; `a+b`
+#          stacks add-ons). A claude agent in a tree with a binding starts on it (`loadout compile`), and
+#          the pane reports `loadout=<l>` as a Herdr token for the tab bar ($loadout).
 #          The agent is named after the branch (lowercased, max 32 chars), the same as the
 #          workspace label; a claude agent also gets `--name` with it (unless the args set
 #          one), so tab, Herdr name and session name (SendMessage) are one word.
@@ -30,7 +33,7 @@ usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "$script_path" | sed 's/^
 die() { echo "herdr-wt: $*" >&2; exit 1; }
 note() { echo "herdr-wt: $*" >&2; }
 
-mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0
+mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0; loadout=""
 force=0; keep_branch=0; yes=0
 typeset -a agent_args; agent_args=()
 [[ "${1:-}" == "rm" || "${1:-}" == "ls" || "${1:-}" == "menu" ]] && { mode="$1"; shift; }
@@ -38,6 +41,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --kind) kind="$2"; shift 2 ;;
     --base) base="$2"; shift 2 ;;
+    --loadout) loadout="$2"; shift 2 ;;
     --no-agent) start_agent=0; shift ;;
     --install) run_install=1; shift ;;
     --no-install) shift ;;
@@ -51,6 +55,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$mode" != "ls" && "$mode" != "menu" && -z "$name" ]] && usage 2
+lo_re='^[+]?[a-z][a-z0-9-]*([+][a-z][a-z0-9-]*)*$'
+[[ -z "$loadout" || "$loadout" =~ $lo_re ]] || die "--loadout: names are kebab-case, add-ons joined with + (got '$loadout')"
+loadout_bin="${script_path:A:h}/loadout"
 command -v jq >/dev/null || die "jq is required"
 herdr workspace list >/dev/null 2>&1 || die "cannot reach the Herdr server"
 
@@ -221,6 +228,19 @@ else
   fi
 fi
 
+# 1b. Tree binding: the tree layer of its loadout (README § Loadouts). Keeps any add/trim already there.
+bind_file="$wt_path/.fleet/loadout.json"
+if [[ -n "$loadout" ]]; then
+  mkdir -p "$wt_path/.fleet"
+  if [[ -f "$bind_file" ]]; then
+    bound=$(jq --arg l "$loadout" '.use = $l' "$bind_file") || die "cannot read $bind_file"
+  else
+    bound=$(jq -n --arg l "$loadout" '{use: $l}')
+  fi
+  print -r -- "$bound" > "$bind_file"
+  note "tree bound to loadout $loadout ($bind_file)"
+fi
+
 # 2. Herdr workspace: open returns the existing one when it is already open.
 out=$(herdr worktree open --cwd "$main_root" --path "$wt_path" --label "$branch" --focus)
 ws_id=$(jq -r '.result.workspace.workspace_id // empty' <<<"$out")
@@ -284,6 +304,17 @@ if (( start_agent )); then
   if [[ "$kind" == claude ]] && (( ! ${agent_args[(I)(--name|-n|--name=*)]} )); then
     extra=(--name "$agent_name" "${extra[@]}")
   fi
+  # A bound tree starts its claude agent on the loadout: compiled flags go in front of the caller's.
+  lo_name=""
+  if [[ "$kind" == claude && -f "$bind_file" ]]; then
+    for a in "${agent_args[@]}"; do
+      [[ "$a" == (--settings|--mcp-config|--chrome|--no-chrome)(|=*) ]] && die "$a: the tree's loadout sets this; change the loadout instead"
+    done
+    lo_json=$("$loadout_bin" compile --cwd "$wt_path" --name "$agent_name" --format json) || die "loadout compile failed in $wt_path"
+    lo_name=$(jq -r '.[1] | fromjson | .env.FLEET_LOADOUT' <<<"$lo_json")
+    typeset -a lo_args; lo_args=("${(@f)$(jq -r '.[]' <<<"$lo_json")}")
+    extra=("${lo_args[@]}" "${extra[@]}")
+  fi
   (( ${#extra[@]} )) && extra=(-- "${extra[@]}")
   for _ in {1..30}; do
     if res=$(herdr agent start "$agent_name" --kind "$kind" --pane "$pane_id" "${extra[@]}" 2>&1); then break; fi
@@ -291,5 +322,10 @@ if (( start_agent )); then
     die "$res"
   done
   [[ "$res" == *agent_pane_busy* ]] && die "pane $pane_id never became an available shell"
+  if [[ -n "$lo_name" ]]; then
+    herdr pane report-metadata "$pane_id" --source fleet-loadout --token "loadout=$lo_name" >/dev/null 2>&1 \
+      || note "could not report the loadout token to Herdr"
+    note "agent '$agent_name' started on loadout $lo_name"
+  fi
 fi
 echo "$wt_path"

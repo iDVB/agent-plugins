@@ -16,24 +16,46 @@ typed into the pane:
 ```bash
 herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label <name> --no-focus | jq -r '.result.root_pane.pane_id'
 # → prints the new pane id, e.g. w4S:p4. Use that literal id below (separate calls).
-herdr pane run <pane-id> "FLEET_ROLE=worker claude --name <name> --model <model-id> --autocompact 200000 'Start: read <shared brief>, then .fleet/briefs/<name>.md, and do that brief. Report to the coordinator with SendMessage to <your session name>, never herdr prompt.'"
+herdr pane run <pane-id> "<fleet>/bin/loadout exec <loadout> --role worker --coordinator <your session name> -- claude --name <name> --model <model-id> --autocompact 200000 'Start: read <shared brief>, then .fleet/briefs/<name>.md, and do that brief. Your loadout: <loadout>. Report to the coordinator with SendMessage to <your session name>, never herdr prompt.'"
+herdr pane report-metadata <pane-id> --source fleet-loadout --token loadout=<loadout>   # the tab bar's $loadout
 herdr agent rename <pane-id> <name>   # "agent_not_found" for the first few seconds: retry once Herdr detects it
 herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~10 s
 ```
+
+`<fleet>` is the plugin root as an absolute path: the pane's shell doesn't have the plugin's `bin/` on `PATH`.
+
+## Loadouts
+
+You stay on the bare `coordinator` loadout; each agent starts on the smallest loadout its task needs.
+
+- **Catalog:** `loadout list --brief` (one line each, ≤0.3k tokens). `loadout show <l> --why` for the detail,
+  `loadout doctor` when a name doesn't resolve.
+- **Choose:** the smallest loadout that covers the brief; stack add-ons for extras rather than picking a wider
+  one: front-end testing `+browser` (claude-in-chrome), a security review `+security`. Write it in the brief
+  (`Loadout: dev+browser`) so park and unpark can restart the agent on it.
+- **Missing a capability:** the agent asks you (its role line says so). Restart it on a wider loadout with the
+  same name and brief; an agent never widens its own loadout or edits a loadout file.
+- **`exec`** compiles the loadout into one inline `--settings` (nothing written) and starts claude with
+  `FLEET_LOADOUT`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR` set, so the agent's first line names its
+  loadout and coordinator. `--role worker` replaces the old `FLEET_ROLE=worker` prefix. It refuses `--settings`,
+  `--mcp-config`, `--chrome` and `--bare` from you: change the loadout instead.
+- **A worker in its own tree:** `herdr-wt <name> --loadout <l>` binds the tree and starts its agent on it.
+- **Codex and Antigravity** get the env only (the loadout isn't applied there yet): give them the brief's
+  capabilities in text.
 
 **Literal pane ids, one step per call.** The `herdr-input-guard` hook denies `pane run` / `agent prompt` /
 `send-keys` / `send-text` whose target is a shell variable or `$(…)`, because it can't check whether that
 pane has focus. Create the tab, read the id it prints, then pass that id as written.
 
-- **`FLEET_ROLE=worker` and `--autocompact 200000`:** every session compacts in place at 200k tokens, the
-  coordinator too (README § Context). `FLEET_ROLE=worker` points the checkpoint hook at the agent's
+- **`--role worker` and `--autocompact 200000`:** every session compacts in place at 200k tokens, the
+  coordinator too (README § Context). `FLEET_ROLE=worker` (set by `--role worker`) points the checkpoint hook at the agent's
   `.fleet/park/<name>.md` instead of the branch's handoff document; `--autocompact` covers a machine
   without `autoCompactWindow` set.
 - Going through the shell keeps any account shim or `claude` wrapper on `PATH`. The prompt sits in
   single quotes, so keep single quotes out of it (write session names bare or in double quotes).
 - **Fallback** when `pane run` can't be used: `herdr agent start <name> --kind claude --pane "$p"
---timeout 20000 -- --name <name> --model <model-id> --autocompact 200000 --settings
-'{"env":{"FLEET_ROLE":"worker"}}' '<first prompt>'`. It **times out** (it waits for an idle prompt
+--timeout 20000 -- $(loadout compile <loadout> --role worker --name <name> --coordinator <you> --format shell)
+--name <name> --model <model-id> --autocompact 200000 '<first prompt>'` (paste the printed flags literally). It **times out** (it waits for an idle prompt
   and the agent is already working) and leaves the Herdr name unset. Treat it as started when
   `herdr agent list` shows a `working` agent on `$p`, then `herdr agent rename "$p" <name>`. Last
   resort for an agent that takes no positional prompt: `herdr agent prompt <name> "<prompt>" --wait`

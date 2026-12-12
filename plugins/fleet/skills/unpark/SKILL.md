@@ -8,7 +8,7 @@ argument-hint: "[only <name,name>] [skip <name,name>]"
 # Unpark the fleet
 
 You are the coordinator; requires Herdr (`HERDR_ENV=1`). **Read [`references/procedure.md`](references/procedure.md)
-and follow it** (read the Parked fleet table → restart agents → report).
+and follow it** (read the Parked fleet table → restart agents on their recorded loadout → report).
 
 - Skip `finished` rows; apply `only` / `skip`. If `origin/<branch>` moved overnight, stop and tell the user first.
 - Reuse a worker Herdr already restored (`idle` with an `agent_session`): `SendMessage` it, no new tab.

@@ -17,3 +17,4 @@ above this file). The person can also type the command.
 | Hand this session to a fresh pane (only when asked) | `/handoff` | `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md` |
 | The project board, cards, `/board watch` | `/board` | `${CLAUDE_PLUGIN_ROOT}/skills/board/SKILL.md` |
 | Usage footer: set up, read, fix, remove | `/usage` | `${CLAUDE_PLUGIN_ROOT}/skills/usage/SKILL.md` |
+| Context diet: split this repo's skills, MCPs and plugins into loadouts (once per repo) | `/diet` | `${CLAUDE_PLUGIN_ROOT}/skills/diet/SKILL.md` |

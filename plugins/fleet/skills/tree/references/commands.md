@@ -24,11 +24,16 @@ examples below, then stop.
    | `--kind K`   | `--kind K`                                                  |
    | `--install`  | `--install`                                                 |
    | `--no-agent` | `--no-agent`                                                |
+   | `--loadout L`| `--loadout L` (binds the tree; its agent starts on L)       |
    | `--model ID` | `-- --model ID` (Claude) or `-- -m ID` (Codex), always last |
 
    ```bash
-   "$wt" <name> [--base REF] [--kind K] [--install] [--no-agent] [-- --model <full model id>]
+   "$wt" <name> [--base REF] [--kind K] [--install] [--no-agent] [--loadout L] [-- --model <full model id>]
    ```
+
+   `--loadout L` writes `.fleet/loadout.json` (`{"use": "L"}`) in the new tree, starts its Claude agent through the
+   compiled loadout and shows `loadout=L` in the Herdr tab. Pick L as in coordinate `references/spawn.md` § Loadouts (`loadout list
+   --brief`, smallest that fits, add-ons like `+browser`). A bound tree keeps its loadout for every later start.
 
    Use full model ids (`claude-opus-5-5`, `claude-sonnet-5`); some accounts reject the bare
    `sonnet` alias. The script prints progress on stderr and the worktree path on stdout. It focuses
@@ -93,6 +98,7 @@ coordinator; don't remove them from here.
 ```
 /tree new media-fix --base origin/main --model claude-sonnet-5
 /tree new cms-types --install
+/tree new checkout-ui --loadout base+browser
 /tree rm media-fix
 ```
 

@@ -34,12 +34,17 @@ coordinate §5: one name everywhere, first prompt as the positional argument, co
 
 ```bash
 p=$(herdr tab create --workspace <ws> --cwd <worktree> --label <name> --no-focus | jq -r '.result.root_pane.pane_id')
-herdr pane run "$p" "FLEET_ROLE=worker claude --name <name> --model <model> --autocompact 200000 'Resume: read ${CLAUDE_PLUGIN_ROOT}/skills/coordinate/references/worker-rules.md, .fleet/briefs/_shared.md if present, <brief>, then .fleet/park/<name>.md. Continue from Resume here. Report to the coordinator with SendMessage to <coordinator session name>, never herdr prompt.'"
+herdr pane run "$p" "<fleet>/bin/loadout exec <loadout> --role worker --coordinator <coordinator session name> -- claude --name <name> --model <model> --autocompact 200000 'Resume: read ${CLAUDE_PLUGIN_ROOT}/skills/coordinate/references/worker-rules.md, .fleet/briefs/_shared.md if present, <brief>, then .fleet/park/<name>.md. Continue from Resume here. Report to the coordinator with SendMessage to <coordinator session name>, never herdr prompt.'"
+herdr pane report-metadata "$p" --source fleet-loadout --token loadout=<loadout>
 herdr agent rename "$p" <name>
 ```
 
+`<loadout>` is the row's **loadout** column; `<fleet>` is `${CLAUDE_PLUGIN_ROOT}` written out as an absolute path.
+A blank column (or a table without one) starts plain: `FLEET_ROLE=worker claude --name <name> …` and no
+`report-metadata`. Never widen a row's loadout on restart; if the worker needs more, it asks once it is running.
+
 **`resume: session` rows** (mid-task, small): same tab, but bring back its own conversation, so nothing it was
-holding is lost. Replace `claude --name <name>` with `claude --resume <name> --name <name>` and the first prompt
+holding is lost. Keep the `loadout exec … --` prefix and replace `claude --name <name>` with `claude --resume <name> --name <name>` and the first prompt
 with `'You were parked mid-task. Re-read .fleet/park/<name>.md (Resume here), check git status, then continue.
 Report with SendMessage to <coordinator session name>.'`. If it doesn't come up `working` (no session by that
 name), close it and start it `fresh` as above. `fresh` rows (or no resume column) start as above.
