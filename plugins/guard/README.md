@@ -159,7 +159,7 @@ can't be parsed turns every pack on. The fleet and extras plugins read the same 
 A plugin that vendors the guard can pin a floor of rules in `secret-guard/defaults.json`; config only
 ever adds to it.
 
-Environment: `FLEET_BROWSER_GUARD=off` (set by the person when starting a session).
+Environment: `FLEET_BROWSER_GUARD=off` (set by the person when starting a session). The agent guard refuses an agent that sets it, `FLEET_ALLOW_SUBAGENTS` or an alias of either, including in a child agent's command or `--settings`.
 
 ## Check
 

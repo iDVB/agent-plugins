@@ -122,6 +122,19 @@ export const REPO_MODE_NAMES = ['FLEET_REPO_MODE', ...CONFIG.repoModeEnv]
 const REPO_MODE_SET = new RegExp(`\\b(?:${alternation(REPO_MODE_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
 const repoModeDeny = () => deny('repo-mode', `${REPO_MODE_NAMES.join(' / ')} switches a repo to autosync mode (its sync job owns main); only the human sets it, in their settings`)
 /**
+ * Guard on/off switches (`FLEET_BROWSER_GUARD=off`, `FLEET_ALLOW_SUBAGENTS=1`, and their configured aliases): the
+ * human sets them when starting a session. An agent that sets one (inline, exported, in an env file, or in a child
+ * agent's `--settings` env) is turning a guard off for itself or a child it starts (#227), so it is refused.
+ */
+export const GUARD_SWITCH_NAMES = ['FLEET_BROWSER_GUARD', ...CONFIG.browserGuardEnv, 'FLEET_ALLOW_SUBAGENTS', ...CONFIG.allowSubagentsEnv]
+const GUARD_SWITCH_SET = new RegExp(`\\b(?:${alternation(GUARD_SWITCH_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
+/** A command that starts or drives an agent CLI: a switch set anywhere in it reaches that agent. */
+const AGENT_LAUNCH = /\b(?:claude|codex|agy|gemini|herdr)\b/
+const guardSwitchDeny = (name) => deny('guard-switch', `${name ?? GUARD_SWITCH_NAMES.join(' / ')} turns a guard off; only the human sets it, when starting their own session`)
+const HUMAN_ONLY_NAMES = [...REPO_MODE_NAMES, ...GUARD_SWITCH_NAMES]
+const envFileSwitchDeny = (state) => (GUARD_SWITCH_SET.test(state.raw) ? guardSwitchDeny() : repoModeDeny())
+const humanOnlyDeny = (name) => (REPO_MODE_NAMES.includes(name) ? repoModeDeny() : guardSwitchDeny(name))
+/**
  * Files that set a session's environment: shell profiles, direnv/dotenv files, fish config, launchd
  * plists (Claude settings files are refused outright). Writing the switch into one of these is
  * refused; a doc, test table or script comment that mentions it is fine.
@@ -233,7 +246,7 @@ export function checkCommand(command, ctx = {}) {
     },
     raw: String(command),
     /** the command writes the repo-mode switch somewhere: any file write but a markdown doc is refused */
-    repoModeWrite: REPO_MODE_SET.test(String(command)),
+    repoModeWrite: REPO_MODE_SET.test(String(command)) || GUARD_SWITCH_SET.test(String(command)),
     vars: new Map(),
     env: new Map(),
     /** `for x in a b` loop variables with their (known) values */
@@ -248,6 +261,9 @@ export function checkCommand(command, ctx = {}) {
         deny('cloudflare-prod', 'CLOUDFLARE_ACCOUNT_ID is set to the prod Cloudflare account')
       }
     }
+    // A switch set anywhere in a command that starts or drives an agent (`env X=off claude`, `--settings
+    // '{"env":{"X":"off"}}'`, `herdr pane run <pane> "X=off claude"`) turns a guard off for that agent (#227).
+    if (GUARD_SWITCH_SET.test(state.raw) && AGENT_LAUNCH.test(state.raw)) guardSwitchDeny()
     walk(String(command), state, 0)
     if (state.asks.length === 0) return null
     return { decision: 'ask', id: state.asks[0].id, why: state.asks.map((x) => x.why).join('; '), asks: state.asks }
@@ -353,7 +369,7 @@ function runCmdOnce(cmd, state, depth) {
     if (/^\d+$/.test(target.text) && r.op.endsWith('&')) continue
     if (r.op !== '<') {
       checkProtectedWrite(target.text, state)
-      if (state.repoModeWrite && isEnvFile(target.text)) repoModeDeny()
+      if (state.repoModeWrite && isEnvFile(target.text)) envFileSwitchDeny(state)
     }
     if (r.op === '<' || r.op === '<>') for (const c of pathCandidates(target.text)) if (credentialScope(c, state.cwd) === 'inside') credDeny(target.text)
   }
@@ -491,7 +507,7 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       for (const x of a) {
         const n = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(x.text)
         if (n && FORGED_ENV.test(n[1])) forged(n[1])
-        if (n && REPO_MODE_NAMES.includes(n[1])) repoModeDeny()
+        if (n && HUMAN_ONLY_NAMES.includes(n[1])) humanOnlyDeny(n[1])
         const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(x.text)
         if (m) setVar(state, m[1], x.known ? m[2] : null, name === 'export' || name === 'declare')
         // `X=v; export X`: exporting a variable the shell already holds
@@ -1017,6 +1033,8 @@ function inspectCode(code, state, depth, lang = '') {
   // The repo-mode switch: set in the code's environment, or written into an env file it names.
   const repoMode = alternation(REPO_MODE_NAMES)
   if (new RegExp(`\\b(?:${repoMode})\\b`).test(code) && (codeSetsVar(code, repoMode) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) repoModeDeny()
+  const guardSwitch = alternation(GUARD_SWITCH_NAMES)
+  if (new RegExp(`\\b(?:${guardSwitch})\\b`).test(code) && (codeSetsVar(code, guardSwitch) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) guardSwitchDeny()
   // The human's gh token in the OS keyring.
   if (/\bkeyring\b/.test(code) && /\b(?:get_password|get_credential|getPassword|findCredentials|gh:github\.com)\b/.test(code)) {
     deny('keychain', 'inline code reads the OS keyring (it holds the human\'s GitHub login)')
@@ -1114,7 +1132,7 @@ function checkEnv(env, state) {
     if (GIT_CONFIG_ENV.test(name)) {
       deny('git-config-env', `${name} injects git config (or unredacts traces) for the command (a credential helper there runs with the human's GitHub credential). Agents never set it`)
     }
-    if (REPO_MODE_NAMES.includes(name)) repoModeDeny()
+    if (HUMAN_ONLY_NAMES.includes(name)) humanOnlyDeny(name)
   }
   if (env.has('STAGE')) checkStage(env.get('STAGE'), 'STAGE', state)
   const config = env.get('DOPPLER_CONFIG')
@@ -1350,7 +1368,7 @@ function checkProtectedFileArgs(name, a, state) {
     if (dest && /(?:^|\/)\.git(?:\/worktrees\/[^/]+)?\/?$/.test(dest.text)) gitConfigWriteDeny(`${dest.text} (a .git directory)`)
   }
   // The repo-mode switch written into a file through tee, sed -i, cp, dd, …
-  if (state.repoModeWrite && /^(?:tee|sed|gsed|perl|dd|cp|mv|install|ed|ex)$/.test(name) && operands.some((x) => pathCandidates(x.text).some(isEnvFile))) repoModeDeny()
+  if (state.repoModeWrite && /^(?:tee|sed|gsed|perl|dd|cp|mv|install|ed|ex)$/.test(name) && operands.some((x) => pathCandidates(x.text).some(isEnvFile))) envFileSwitchDeny(state)
 }
 
 /** `$(find ~ -name credentials.json)`: a file listing over a store (or a parent of one) used as arguments. */
