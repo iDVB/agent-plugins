@@ -23,6 +23,11 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
 - **Workers never spawn agents** (no `Agent` tool, no `herdr tab create` / `agent start`). A worker
   that needs parallel help asks its coordinator with `SendMessage`; the coordinator opens the tab.
 - Outside Herdr, the `Agent` tool is fine: give it a kebab-case `name` and a one-line `description`.
+- **Coordinator names match the sidebar.** A tree's coordinator is named after its branch, the same
+  as its workspace label (`feat-search`; `herdr-wt` does this). A main checkout's coordinator is
+  its root workspace label lowercased, spaces and `_` as `-` (`MY_REPO` → `my-repo`).
+  The tab label, Herdr name and Claude session name are that one word. Helper agents keep short
+  task names.
 
 | Need                                     | Where                                                                                                                                                                                 |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

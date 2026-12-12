@@ -13,8 +13,9 @@
 #          --install runs `pnpm install` in the root pane before the agent starts; off by
 #          default. --no-install is accepted and does nothing.
 #          Anything after `--` is passed to the agent, e.g. `-- --model claude-sonnet-5`.
-#          A claude agent also gets `--name <agent name>` (unless the args set one), so its
-#          session name, which SendMessage addresses, matches the Herdr name.
+#          The agent is named after the branch (lowercased, max 32 chars), the same as the
+#          workspace label; a claude agent also gets `--name` with it (unless the args set
+#          one), so tab, Herdr name and session name (SendMessage) are one word.
 # rm       closes the Herdr workspace, removes the git worktree and its directory,
 #          and deletes the local <prefix><name> branch. Refuses a dirty tree without
 #          --force. Never touches the remote branch.
@@ -25,7 +26,7 @@
 set -euo pipefail
 
 script_path="$0"
-usage() { sed -n '2,22p' "$script_path" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "$script_path" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 die() { echo "herdr-wt: $*" >&2; exit 1; }
 note() { echo "herdr-wt: $*" >&2; }
 
@@ -274,7 +275,7 @@ fi
 
 # 4. Agent.
 if (( start_agent )); then
-  agent_name=$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-\n' '-' | cut -c1-32)
+  agent_name=$(echo "$branch" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-\n' '-' | cut -c1-32)
   [[ "$agent_name" =~ ^[a-z] ]] || agent_name="wt-$agent_name"
   note "starting $kind as '$agent_name'…"
   wait_for_prompt || die "pane $pane_id never reached a shell prompt"
