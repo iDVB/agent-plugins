@@ -614,9 +614,17 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       }
       return
     case 'security':
+      // the board pane's reply key: no agent replaces or removes it either (#186)
+      if (/^(?:add|delete)-generic-password$/.test(a.find((x) => !x.text.startsWith('-'))?.text ?? '') && a.some((x) => !x.known || x.text === BOARD_REPLY_SERVICE)) boardReplyDeny(`security ${a.find((x) => !x.text.startsWith('-')).text}`)
       if (/^(?:find-(?:generic|internet)-password|dump-keychain|export|find-certificate|find-identity|unlock-keychain|set-keychain-settings)$/.test(a.find((x) => !x.text.startsWith('-'))?.text ?? '')) {
         deny('keychain', 'reading the macOS keychain (it holds the human\'s GitHub, Cloudflare and other logins); agents never read it' + CRED_AUDIT)
       }
+      return
+    case 'secret-tool':
+      if (a.some((x) => x.text === BOARD_REPLY_SERVICE)) boardReplyDeny('secret-tool on the board reply key')
+      return
+    case 'board':
+      if (boardSubcommand(a) === 'reply-setup') boardReplyDeny('board reply-setup')
       return
     case 'git-credential-osxkeychain':
     case 'git-credential-manager':
@@ -811,12 +819,20 @@ function execShell(a, state, depth, stdin) {
   }
 }
 
+/** The board CLI's subcommand (`reply-setup`), or `reply-setup` when it can't be read. */
+function boardSubcommand(a) {
+  const sub = a.find((x) => !x.text.startsWith('-'))
+  return sub && !sub.known ? 'reply-setup' : sub?.text
+}
+
 function execInterpreter(name, a, state, depth, stdin) {
   if (name === 'node' || name === 'nodejs') {
     // our own output filter: `node …/run-filtered.mjs '<command>'`
     if (a[0]?.known && basename(a[0].text) === 'run-filtered.mjs') return walkText(a[1] ?? { text: '', known: true }, state, depth)
     // the usage footer's installer rewrites Claude settings and Herdr config: the human runs apply/remove (#135)
     const script = a.find((x) => !x.text.startsWith('-'))
+    // board reply-setup makes the key that signs the person's pane answers (#186)
+    if (script && /(?:^|\/)board(?:\.mjs)?$/.test(script.text) && boardSubcommand(a.slice(a.indexOf(script) + 1)) === 'reply-setup') boardReplyDeny('board reply-setup')
     if (script && /(?:^|\/)usage\/setup\.mjs$/.test(script.text)) {
       const sub = a[a.indexOf(script) + 1]
       if (!sub?.known || /^(?:apply|remove)$/.test(sub.text)) settingsWriteDeny(`${script.text} ${sub?.text ?? ''}`.trim())
@@ -952,7 +968,13 @@ function graphqlCheck(text, via, denyId, state) {
 export const GIT_CONFIG_PATH = /(?:^|\/)(?:\.git\/(?:config(?:\.worktree)?|worktrees\/[^/]+\/config(?:\.worktree)?)|\.gitconfig|git\/config|etc\/gitconfig)$/
 
 /** Claude Code settings (project, local, user): they register these hooks and set the repo-mode switch. */
-export const CLAUDE_SETTINGS_PATH = /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|fleet\.config\.json|\.config\/fleet\/config\.json|secret-guard\/defaults\.json)$/
+export const CLAUDE_SETTINGS_PATH = /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|fleet\.config\.json|\.config\/fleet\/(?:config\.json|board-reply\.pub)|secret-guard\/defaults\.json)$/
+/** The board pane's pinned reply key (#186): `board watch` trusts answers signed for it, so agents never write it. */
+const BOARD_REPLY_PUB = /(?:^|\/)\.config\/fleet\/board-reply\.pub$/
+/** The keyring item that holds the board pane's private reply key. */
+const BOARD_REPLY_SERVICE = 'fleet-board-reply'
+const boardReplyDeny = (what) =>
+  deny('board-reply-key', `${what}: the board pane's reply key signs the person's answers ("yes") to agents; only the person runs \`board reply-setup\`, and agents never read, replace or remove the key`)
 
 /** Code that writes, copies, moves or links files. */
 const CODE_WRITES = /\b(?:open\s*\([^)]*["'`][wa+x]|write(?:File|FileSync|_text|_bytes)?|append(?:File|FileSync)?|copy(?:file|2|File)?|rename|move|symlink|link|truncate|fs\.\w*[Ww]rite|Path\s*\()/
@@ -966,7 +988,7 @@ function codePathLiterals(code, lang) {
   const out = []
   for (const q of quotes) {
     const body = `[^${q}\\n]*`
-    const re = new RegExp(`${q}(${body}(?:\\.git\\/(?:config|worktrees\\/${body})|\\.gitconfig|git\\/config|\\.claude\\/settings${body}|fleet\\.config\\.json|\\.config\\/fleet\\/config\\.json)${body})${q}`, 'g')
+    const re = new RegExp(`${q}(${body}(?:\\.git\\/(?:config|worktrees\\/${body})|\\.gitconfig|git\\/config|\\.claude\\/settings${body}|fleet\\.config\\.json|\\.config\\/fleet\\/(?:config\\.json|board-reply\\.pub))${body})${q}`, 'g')
     out.push(...code.matchAll(re))
   }
   return out
@@ -1155,13 +1177,13 @@ function mentionsProdAccount(args, state) {
 // ------------------------------------------------------------------------------- credential stores
 
 const HOME = homedir()
-const CRED_DIRS = String.raw`(?:\.doppler|\.pulumi|\.config/gh|\.wrangler|\.config/\.wrangler|Library/Preferences/\.wrangler|\.aws|\.cloudflared|\.config/doppler` + CONFIG.credentialDirs.map((d) => `|${escapeRe(d)}`).join('') + ')'
+const CRED_DIRS = String.raw`(?:\.doppler|\.pulumi|\.config/gh|\.wrangler|\.config/\.wrangler|Library/Preferences/\.wrangler|\.aws|\.cloudflared|\.config/doppler|\.config/fleet/board-reply-key` + CONFIG.credentialDirs.map((d) => `|${escapeRe(d)}`).join('') + ')'
 const HOME_PREFIX = String.raw`(?:~|\$HOME|\$\{HOME\}|${HOME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`
 /** Embedded mentions (inside code strings): `~/.doppler`, `$HOME//./.pulumi`, … */
 const CRED_PATH = new RegExp(String.raw`(?:^|[\s=:'"(])${HOME_PREFIX}/(?:\.?/)*${CRED_DIRS}(?:/|$|[\s'")])`)
 const CRED_REL = new RegExp(String.raw`^\.?/?${CRED_DIRS}(?:/|$)`)
 /** The stores as path segments under the home directory. */
-const CRED_SEGMENTS = ['.doppler', '.pulumi', '.config/gh', '.wrangler', '.config/.wrangler', 'Library/Preferences/.wrangler', '.aws', '.cloudflared', '.config/doppler', ...CONFIG.credentialDirs].map((d) => d.split('/'))
+const CRED_SEGMENTS = ['.doppler', '.pulumi', '.config/gh', '.wrangler', '.config/.wrangler', 'Library/Preferences/.wrangler', '.aws', '.cloudflared', '.config/doppler', '.config/fleet/board-reply-key', ...CONFIG.credentialDirs].map((d) => d.split('/'))
 const TMP = tmpdir().replace(/\/+$/, '')
 const segsOf = (p) => p.split('/').filter(Boolean)
 /**
@@ -1290,7 +1312,7 @@ export const isClaudeSettingsPath = (text, cwd) => pathMatches(CLAUDE_SETTINGS_P
 const gitConfigWriteDeny = (path) =>
   deny('git-config-write', `writing ${path} (a git config file, where a credential helper or include would run with the human's GitHub credential). Use \`git config <key> <value>\` for ordinary keys`)
 const settingsWriteDeny = (path) =>
-  deny('settings-write', `writing ${path} (Claude Code settings): it registers these guard hooks and sets the repo-mode switch; the human edits settings files`)
+  BOARD_REPLY_PUB.test(String(path)) ? boardReplyDeny(`writing ${path}`) : deny('settings-write', `writing ${path} (Claude Code settings): it registers these guard hooks and sets the repo-mode switch; the human edits settings files`)
 
 /** A write to this path is refused when it is a git config or a Claude settings file. */
 function checkProtectedWrite(text, state) {

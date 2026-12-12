@@ -1,53 +1,33 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { handleInput, hitTest, safeUrl } from './lib/pane-keys.mjs'
+import { loadPrivateKey, repliesPath, signReply, unsignedReply } from './lib/replies.mjs'
 
 import { configRepo } from './repo.mjs'
 
-// The /board watch pane: renders a JSON state file (see SKILL.md → State file).
+// The /board watch pane: renders a JSON state file (see SKILL.md → State file) and answers cards.
 //   node status-pane.mjs <state.json>           full-screen pane that redraws when the file changes
 //   node status-pane.mjs --print <state.json>   the same board once, as Markdown, for chat outside Herdr
-// Pane keys: mouse wheel, ↑/↓ or j/k, PgUp/PgDn or space/b, g/Home, G/End; q or Ctrl+C quits.
-
-const args = process.argv.slice(2)
-const printMode = args.includes('--print')
-const file = path.resolve(args.find((a) => !a.startsWith('--')) ?? 'status.json')
-let repo
-const defaultIssues = () => `https://github.com/${(repo ??= configRepo())}/issues`
-
-function load() {
-  return JSON.parse(fs.readFileSync(file, 'utf8'))
-}
-
-const issueUrl = (data, card, n = card.n) => card.url ?? `${(data.issueBase ?? defaultIssues()).replace(/\/$/, '')}/${n}`
-
-if (printMode) {
-  const data = load()
-  const out = [`**${data.title ?? 'Test cards'}** · updated ${data.updated ?? ''}`, '']
-  for (const group of data.groups ?? []) {
-    out.push(`**${group.title}**`)
-    if (!(group.cards ?? []).length) out.push(`_${group.empty ?? 'Nothing here.'}_`)
-    for (const t of group.cards ?? []) {
-      out.push(`- ${t.n ? `[#${t.n}](${issueUrl(data, t)}) ` : ''}${t.title ?? ''}${t.board ? ` · ${t.board}` : ''}`)
-      if (t.cards?.length) out.push(`  ${t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n)})`).join(' ')}`)
-      if (t.where) out.push(`  ${t.where}`)
-      if (t.need) out.push(`  **YOU:** ${t.need}`)
-      for (const s of t.steps ?? []) out.push(`  - ${s}`)
-    }
-    out.push('')
-  }
-  process.stdout.write(out.join('\n'))
-  process.exit(0)
-}
+// Keys: wheel, ↑/↓ or j/k, PgUp/PgDn or space/b, g/Home, G/End scroll; Tab/Shift-Tab or n/p select a card that
+// waits on you; y = yes; r = reply box (Enter sends, Esc cancels); m = mouse mode ([yes]/[reply] buttons, #n links
+// open from the pane); q or Ctrl+C quits. An answer is posted as your GitHub comment and appended, signed, to
+// `<state>.replies.jsonl` for the watch.
 
 const ESC = '\x1b'
-const out = process.stdout
 const link = (url, text) => `${ESC}]8;;${url}${ESC}\\${text}${ESC}]8;;${ESC}\\`
 const c = (code, s) => `${ESC}[${code}m${s}${ESC}[0m`
 
 const MD = /\[([^\]]*)\]\(([^)]*)\)/g
 const visible = (s) => s.replace(MD, '$1').replace(/`/g, '')
-const styled = (s) => s.replace(MD, (_, t, u) => c('4;36', link(u, t))).replace(/`([^`]*)`/g, (_, t) => c('35', t))
+const styled = (s) =>
+  s.replace(MD, (_, t, u) => c('4;36', link(u, t))).replace(/`([^`]*)`/g, (_, t) => c('35', t))
+
+const issueUrl = (data, card, n = card.n, repo) =>
+  card.url ?? `${(data.issueBase ?? `https://github.com/${repo()}/issues`).replace(/\/$/, '')}/${n}`
 
 function wrap(text, width, indent) {
   const words = String(text).match(/\[[^\]]*\]\([^)]*\)|\S+/g) ?? []
@@ -64,106 +44,303 @@ function wrap(text, width, indent) {
   return lines.map((l, i) => (i ? ' '.repeat(indent) : '') + styled(l)).join('\n')
 }
 
-/** The whole page as physical lines (auto-wrap is off, so a line wider than the pane is clipped). */
-function build(width) {
-  let data
-  try {
-    data = load()
-  } catch (e) {
-    return { header: c('31', `can't read ${file}: ${e.message}`), body: [] }
+export function printBoard(data, repo) {
+  const out = [`**${data.title ?? 'Test cards'}** · updated ${data.updated ?? ''}`, '']
+  for (const group of data.groups ?? []) {
+    out.push(`**${group.title}**`)
+    if (!(group.cards ?? []).length) out.push(`_${group.empty ?? 'Nothing here.'}_`)
+    for (const t of group.cards ?? []) {
+      out.push(
+        `- ${t.n ? `[#${t.n}](${issueUrl(data, t, t.n, repo)}) ` : ''}${t.title ?? ''}${t.board ? ` · ${t.board}` : ''}`,
+      )
+      if (t.cards?.length)
+        out.push(`  ${t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' ')}`)
+      if (t.where) out.push(`  ${t.where}`)
+      if (t.need) out.push(`  **YOU:** ${t.need}`)
+      for (const s of t.steps ?? []) out.push(`  - ${s}`)
+    }
+    out.push('')
   }
+  return out.join('\n')
+}
+
+/** Cards that wait on the person (a `need` and a number), in screen order. */
+export const needCards = (data) =>
+  (data.groups ?? [])
+    .flatMap((g) => (g.cards ?? []).filter((t) => t && t.n && t.need))
+    .map((t) => t.n)
+
+/**
+ * The page as physical lines (auto-wrap is off, so a line wider than the pane is clipped), plus where each card
+ * starts (`anchors`) and what a click hits (`hits`, body lines and 0-based columns).
+ * opts: { width, selected, mouse, sent: { [n]: { text, state, error } }, repo() }
+ */
+export function buildPage(
+  data,
+  { width, selected = null, mouse = false, sent = {}, repo = () => 'owner/repo' },
+) {
   const header = c('1', data.title ?? 'Test cards') + c('2', `  updated ${data.updated ?? ''}`)
   const body = ['']
+  const anchors = {}
+  const hits = []
+  const push = (...lines) => {
+    for (const l of lines) body.push(...String(l).split('\n'))
+  }
   for (const group of data.groups ?? []) {
     const color = group.color ?? '1;37'
     const label = ` ${group.title} `
-    body.push(c(`${color};7`, label + ' '.repeat(Math.max(0, width - label.length))))
-    body.push('')
-    if (!(group.cards ?? []).length) body.push(c('2', `  ${group.empty ?? 'Nothing here.'}`), '')
+    push(c(`${color};7`, label + ' '.repeat(Math.max(0, width - label.length))), '')
+    if (!(group.cards ?? []).length) push(c('2', `  ${group.empty ?? 'Nothing here.'}`), '')
     for (const t of group.cards ?? []) {
       const board = t.board ? c('2', `  ${t.board}`) : ''
-      if (t.n) body.push(c('1;36', link(issueUrl(data, t), `#${t.n}`)) + ' ' + c('1', t.title ?? '') + board)
-      else body.push(c('1', t.title ?? '') + board)
-      if (t.cards?.length) body.push('  ' + wrap(t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n)})`).join(' '), width, 2))
-      if (t.where) body.push('  ' + wrap(t.where, width, 2))
-      if (t.need) body.push('  ' + c('1;33', 'YOU: ') + wrap(t.need, width, 7))
-      for (const s of t.steps ?? []) body.push('    ' + c('33', '•') + ' ' + wrap(s, width, 6))
-      body.push('')
+      const isSel = t.n && t.need && t.n === selected
+      const title = isSel ? c('1;7', ` ${t.title ?? ''} `) : c('1', t.title ?? '')
+      if (t.n) {
+        const url = issueUrl(data, t, t.n, repo)
+        anchors[t.n] = body.length
+        hits.push({ line: body.length, from: 0, to: `#${t.n}`.length, action: 'open', n: t.n, url })
+        push(c('1;36', link(url, `#${t.n}`)) + ' ' + title + board)
+      } else push(title + board)
+      if (t.cards?.length)
+        push(
+          '  ' +
+            wrap(t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' '), width, 2),
+        )
+      if (t.where) push('  ' + wrap(t.where, width, 2))
+      if (t.need) push('  ' + c(isSel ? '1;33;7' : '1;33', 'YOU:') + ' ' + wrap(t.need, width, 7))
+      for (const s of t.steps ?? []) push('    ' + c('33', '•') + ' ' + wrap(s, width, 6))
+      const s = t.n && sent[t.n]
+      if (s) {
+        const shown = s.text.length > width - 16 ? s.text.slice(0, width - 17) + '…' : s.text
+        if (s.state === 'failed')
+          push(
+            '  ' +
+              c('1;31', `not sent to GitHub: ${s.error ?? 'gh failed'}`) +
+              c('2', ` (${shown})`),
+          )
+        else push('  ' + c('1;32', s.state === 'sending' ? 'sending…' : 'sent ✓') + ' ' + shown)
+      }
+      if (mouse && t.n && t.need) {
+        const line = body.length
+        hits.push(
+          { line, from: 2, to: 7, action: 'yes', n: t.n },
+          { line, from: 9, to: 16, action: 'reply', n: t.n },
+        )
+        push('  ' + c('1;30;42', '[yes]') + '  ' + c('1;30;46', '[reply]'))
+      }
+      push('')
     }
   }
-  return { header, body: body.join('\n').split('\n') }
+  return { header, body, anchors, hits, needs: needCards(data) }
 }
 
-let top = 0
-let page = { header: '', body: [] }
-const rows = () => Math.max(3, out.rows || 24)
-const viewH = () => rows() - 2
-
-function draw() {
-  const maxTop = Math.max(0, page.body.length - viewH())
-  top = Math.min(Math.max(0, top), maxTop)
-  const slice = page.body.slice(top, top + viewH())
-  while (slice.length < viewH()) slice.push('')
-  const end = Math.min(page.body.length, top + viewH())
-  const more = maxTop === 0 ? '' : `  lines ${top + 1}–${end} of ${page.body.length}` + (top < maxTop ? '  ↓ more' : '')
-  const footer = c('2', `wheel / ↑↓ / PgUp PgDn / g G to scroll · q quits${more}`)
-  // Overwrite each row in place (clear to end of line) rather than clearing the screen, so updates don't flicker.
-  const lines = [page.header, ...slice, footer].map((l) => l + `${ESC}[0m${ESC}[K`)
-  out.write(`${ESC}[H` + lines.join('\r\n'))
+export function footerText({ reply, mouse, signed, more = '' }) {
+  if (reply)
+    return (
+      c('1', `reply #${reply.n}: `) +
+      reply.text +
+      c('7', ' ') +
+      c('2', '  Enter sends · Esc cancels')
+    )
+  const keys = `Tab/n p select · y yes · r reply · m mouse ${mouse ? 'ON (m: off)' : 'off'} · ↑↓ PgUp PgDn g G scroll · q quits`
+  return c('2', keys + (signed ? '' : ' · replies UNSIGNED (run board reply-setup)') + more)
 }
 
-function refresh() {
-  page = build(Math.max(40, (out.columns || 80) - 2))
-  draw()
-}
+function main(args) {
+  const printMode = args.includes('--print')
+  const file = path.resolve(args.find((a) => !a.startsWith('--')) ?? 'status.json')
+  let repoName
+  const load = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  const repo = () =>
+    (repoName ??=
+      (() => {
+        try {
+          return load().repo
+        } catch {
+          return null
+        }
+      })() ?? configRepo())
 
-function scroll(by) {
-  top += by
-  draw()
-}
+  if (printMode) {
+    process.stdout.write(printBoard(load(), repo))
+    process.exit(0)
+  }
 
-const restore = () => out.write(`${ESC}[?7h${ESC}[?1007l${ESC}[?25h${ESC}[?1049l`)
-function quit() {
-  restore()
-  process.exit(0)
-}
+  const out = process.stdout
+  const key = loadPrivateKey()
+  let ui = { selected: null, reply: null, mouse: false }
+  /** n → { text, state: 'sending' | 'sent' | 'failed', error, card: JSON of the card entry when sent } */
+  const sent = {}
+  let top = 0
+  let data = {}
+  let page = { header: '', body: [], anchors: {}, hits: [], needs: [] }
+  const rows = () => Math.max(3, out.rows || 24)
+  const viewH = () => rows() - 2
 
-// Alternate screen, cursor hidden, auto-wrap off, alternate-scroll on: the wheel arrives as ↑/↓ while mouse
-// reporting stays off, so links stay clickable.
-out.write(`${ESC}[?1049h${ESC}[?25l${ESC}[?7l${ESC}[?1007h${ESC}[2J`)
-process.on('SIGINT', quit)
-process.on('SIGTERM', quit)
-process.on('exit', restore)
+  const cardJson = (n) => {
+    for (const g of data.groups ?? [])
+      for (const t of g.cards ?? []) if (t?.n === n) return JSON.stringify(t)
+    return null
+  }
 
-if (process.stdin.isTTY) {
-  process.stdin.setRawMode(true)
-  process.stdin.setEncoding('utf8')
-  process.stdin.on('data', (k) => {
-    // One wheel notch can arrive as several ↑/↓ in one chunk.
-    const ups = (k.match(/\x1b\[A|\x1bOA/g) ?? []).length + (k.match(/k/g) ?? []).length
-    const downs = (k.match(/\x1b\[B|\x1bOB/g) ?? []).length + (k.match(/j/g) ?? []).length
-    if (k === 'q' || k === '\x03') return quit()
-    if (k === '\x1b[5~' || k === 'b') return scroll(-viewH() + 1)
-    if (k === '\x1b[6~' || k === ' ') return scroll(viewH() - 1)
-    if (k === 'g' || k === '\x1b[H' || k === '\x1b[1~' || k === '\x1bOH') {
-      top = 0
+  function draw() {
+    const maxTop = Math.max(0, page.body.length - viewH())
+    top = Math.min(Math.max(0, top), maxTop)
+    const slice = page.body.slice(top, top + viewH())
+    while (slice.length < viewH()) slice.push('')
+    const end = Math.min(page.body.length, top + viewH())
+    const more =
+      maxTop === 0
+        ? ''
+        : `  lines ${top + 1}–${end} of ${page.body.length}` + (top < maxTop ? '  ↓ more' : '')
+    const footer = footerText({ reply: ui.reply, mouse: ui.mouse, signed: Boolean(key), more })
+    // Overwrite each row in place (clear to end of line) rather than clearing the screen, so updates don't flicker.
+    const lines = [page.header, ...slice, footer].map((l) => l + `${ESC}[0m${ESC}[K`)
+    out.write(`${ESC}[H` + lines.join('\r\n'))
+  }
+
+  function refresh() {
+    try {
+      data = load()
+    } catch (e) {
+      page = {
+        header: c('31', `can't read ${file}: ${e.message}`),
+        body: [],
+        anchors: {},
+        hits: [],
+        needs: [],
+      }
       return draw()
     }
-    if (k === 'G' || k === '\x1b[F' || k === '\x1b[4~' || k === '\x1bOF') {
-      top = Infinity
-      return draw()
+    // "sent ✓" stays until the agent changes that card's entry (or removes it).
+    for (const n of Object.keys(sent))
+      if (sent[n].state !== 'sending' && cardJson(Number(n)) !== sent[n].card) delete sent[n]
+    const needs = needCards(data)
+    if (!needs.includes(ui.selected)) ui.selected = needs[0] ?? null
+    if (ui.reply && !needs.includes(ui.reply.n)) ui.reply = null
+    page = buildPage(data, {
+      width: Math.max(40, (out.columns || 80) - 2),
+      selected: ui.selected,
+      mouse: ui.mouse,
+      sent,
+      repo,
+    })
+    draw()
+  }
+
+  function reveal(n) {
+    const at = page.anchors[n]
+    if (at === undefined) return
+    if (at < top || at > top + viewH() - 4) top = Math.max(0, at - 1)
+  }
+
+  function send({ n, text }) {
+    sent[n] = { text, state: 'sending', card: cardJson(n) }
+    const line = key ? signReply(key, { n, text }) : unsignedReply({ n, text })
+    try {
+      const rf = repliesPath(file)
+      fs.mkdirSync(path.dirname(rf), { recursive: true })
+      fs.appendFileSync(rf, line + '\n')
+    } catch (e) {
+      sent[n].error = `reply file: ${e.message}`
     }
-    if (ups || downs) scroll(downs - ups)
+    let r = null
+    try {
+      r = repo()
+    } catch {}
+    const p = spawn(
+      'gh',
+      ['issue', 'comment', String(n), ...(r ? ['--repo', r] : []), '--body', text],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    )
+    let err = ''
+    p.stderr.on('data', (d) => (err += d))
+    const done = (ok, why) => {
+      if (!sent[n] || sent[n].state !== 'sending') return
+      sent[n] = { ...sent[n], state: ok ? 'sent' : 'failed', error: ok ? undefined : why }
+      refresh()
+    }
+    p.on('error', (e) => done(false, e.message))
+    p.on('close', (code) => done(code === 0, err.trim().split('\n').pop() || `gh exited ${code}`))
+  }
+
+  function openUrl(url) {
+    const u = safeUrl(url)
+    if (!u) return
+    const p = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [u], {
+      stdio: 'ignore',
+      detached: true,
+    })
+    p.on('error', () => {})
+    p.unref()
+  }
+
+  const mouseOn = `${ESC}[?1000h${ESC}[?1006h`
+  const mouseOff = `${ESC}[?1006l${ESC}[?1000l`
+  const restore = () => out.write(`${mouseOff}${ESC}[?7h${ESC}[?1007l${ESC}[?25h${ESC}[?1049l`)
+  function quit() {
+    restore()
+    process.exit(0)
+  }
+
+  // Alternate screen, cursor hidden, auto-wrap off, alternate-scroll on: the wheel arrives as ↑/↓ while mouse
+  // reporting stays off, so links stay clickable. Mouse mode (m) turns SGR reporting on; the pane then opens links.
+  out.write(`${ESC}[?1049h${ESC}[?25l${ESC}[?7l${ESC}[?1007h${ESC}[2J`)
+  process.on('SIGINT', quit)
+  process.on('SIGTERM', quit)
+  process.on('exit', restore)
+
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(true)
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', (chunk) => {
+      const r = handleInput(ui, chunk, { needs: page.needs, viewH: viewH() })
+      const selBefore = ui.selected
+      ui = r.ui
+      let rebuild = ui.selected !== selBefore
+      for (const a of r.actions) {
+        if (a.quit) return quit()
+        if (a.scroll) top += a.scroll
+        if (a.top) top = 0
+        if (a.bottom) top = Infinity
+        if (a.reveal !== undefined) reveal(a.reveal)
+        if (a.mouse !== undefined) {
+          out.write(a.mouse ? mouseOn : mouseOff)
+          rebuild = true
+        }
+        if (a.send) {
+          send(a.send)
+          rebuild = true
+        }
+        if (a.click) {
+          const h = hitTest(page.hits, a.click, { top, viewH: viewH() })
+          if (h?.action === 'open') openUrl(h.url)
+          else if (h?.action === 'yes') {
+            ui.selected = h.n
+            send({ n: h.n, text: 'yes' })
+            rebuild = true
+          } else if (h?.action === 'reply') {
+            ui = { ...ui, selected: h.n, reply: { n: h.n, text: '' } }
+            rebuild = true
+          }
+        }
+      }
+      if (rebuild) refresh()
+      else draw()
+    })
+  }
+
+  refresh()
+  let timer
+  fs.watchFile(file, { interval: 500 }, () => {
+    clearTimeout(timer)
+    timer = setTimeout(refresh, 100)
+  })
+  out.on('resize', () => {
+    out.write(`${ESC}[2J`)
+    refresh()
   })
 }
 
-refresh()
-let timer
-fs.watchFile(file, { interval: 500 }, () => {
-  clearTimeout(timer)
-  timer = setTimeout(refresh, 100)
-})
-out.on('resize', () => {
-  out.write(`${ESC}[2J`)
-  refresh()
-})
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+  main(process.argv.slice(2))

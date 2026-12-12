@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { boardSettings, findConfig, keyOf, labelsForFiles, statusOption } from './lib/config.mjs'
 import { createClient, ghTransport, runCommand, writerTransport } from './lib/github.mjs'
 import { ownWritesPath, recordOwnWrites } from './lib/own-writes.mjs'
+import { setupKeys } from './lib/replies.mjs'
 import {
   agentFooter,
   cardLogins,
@@ -41,6 +42,8 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
   board read <n>                                         the card and comments, fenced as untrusted data with each author's trust
   board watch <state.json> [--every 60] | --mark <state.json>
                                                          the /board watch (watch.mjs)
+  board reply-setup [--force]                            the person, once: the key that signs answers from the board pane
+                                                         (private key in the Keychain; agents are denied this command)
 
 Statuses fall back when the board has no such column: landed → building, fixRequested → todo.
 Exit codes: 0 ok, 1 error, 2 needs a person, 4 possible duplicates.`
@@ -523,6 +526,17 @@ function cmdWatch(ctx, { argv }) {
   return r.status ?? EXIT.error
 }
 
+/** The person runs this once (the agent guard denies it to agents): keys for signed pane replies. */
+function cmdReplySetup(ctx, { flags }) {
+  const r = (ctx.setupKeys ?? setupKeys)({ force: Boolean(flags.force) })
+  ctx.out(
+    `Board pane reply key set up.\n  private key: ${r.where}\n  public key:  ${r.publicPath}\n` +
+      (r.note ? `  note: ${r.note}\n` : '') +
+      'Restart any open board pane so it loads the key.\n',
+  )
+  return EXIT.ok
+}
+
 const COMMANDS = {
   file: cmdFile,
   claim: cmdClaim,
@@ -534,6 +548,7 @@ const COMMANDS = {
   list: cmdList,
   read: cmdRead,
   watch: cmdWatch,
+  'reply-setup': cmdReplySetup,
 }
 
 export async function main(argv, deps = {}) {
@@ -545,7 +560,8 @@ export async function main(argv, deps = {}) {
       ? EXIT.error
       : EXIT.ok
   }
-  const ctx = context(deps)
+  // reply-setup needs no repo config: it only touches the person's own key store.
+  const ctx = command === 'reply-setup' ? { out, setupKeys: deps.setupKeys } : context(deps)
   return COMMANDS[command](ctx, { ...parseArgs(rest), argv: rest })
 }
 

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { boardSettings, findConfig } from './lib/config.mjs'
 import { ghTransport } from './lib/github.mjs'
 import { isOwnWrite, ownWritesPath, readOwnWrites } from './lib/own-writes.mjs'
+import { checkReplies, readPublicKey, repliesPath } from './lib/replies.mjs'
 import {
   APPROVE_COMMAND,
   cardLogins,
@@ -28,6 +29,8 @@ import {
 } from './lib/trust.mjs'
 
 import { configRepo } from './repo.mjs'
+
+const PANE_EVERY_MS = 2000
 
 export const cardNumbers = (s) => {
   const ns = new Set()
@@ -120,6 +123,17 @@ export async function check(
   return { lines, quiet }
 }
 
+/**
+ * New pane replies since the state's `replyOffset`: { lines, patch } where patch holds the state keys to write
+ * (null when there's nothing new). `text` is the replies file's content ('' when missing).
+ */
+export function checkPaneReplies(s, text, { publicKey, now = Date.now() } = {}) {
+  const offset = s.replyOffset ?? 0
+  const r = checkReplies(text, { offset, seen: s.replySeen ?? {}, publicKey, now, oneLine })
+  if (r.offset === offset && !r.lines.length) return { lines: [], patch: null }
+  return { lines: r.lines, patch: { replyOffset: r.offset, replySeen: r.seen } }
+}
+
 /** `<state.json> [--every <s>] [--mark]` in any order. */
 export function parseWatchArgs(args) {
   const everyAt = args.indexOf('--every')
@@ -160,7 +174,28 @@ async function main(args) {
 
   const t = ghTransport()
   const trusts = new Map()
+  const rf = repliesPath(file)
+  const readReplies = () => {
+    try {
+      return fs.readFileSync(rf, 'utf8')
+    } catch {
+      return ''
+    }
+  }
+  // Pane replies already in the file when the watch starts for the first time on this state are history.
+  if (read().replyOffset === undefined)
+    write({ ...read(), replyOffset: Buffer.byteLength(readReplies()), replySeen: {} })
+  const paneTick = () => {
+    const { lines, patch } = checkPaneReplies(read(), readReplies(), { publicKey: readPublicKey() })
+    if (patch) write({ ...read(), ...patch })
+    if (lines.length) {
+      // The text is the person's own (signed); still one line, no control characters.
+      for (const l of lines) console.log(l)
+      process.exit(0)
+    }
+  }
   for (;;) {
+    paneTick()
     const s = read()
     const repo = repoOf(s)
     if (!trusts.has(repo))
@@ -182,7 +217,10 @@ async function main(args) {
       for (const l of lines) console.log(l)
       process.exit(0)
     }
-    await new Promise((r) => setTimeout(r, every * 1000))
+    for (let waited = 0; waited < every * 1000; waited += PANE_EVERY_MS) {
+      await new Promise((r) => setTimeout(r, Math.min(PANE_EVERY_MS, every * 1000 - waited)))
+      paneTick()
+    }
   }
 }
 

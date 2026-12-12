@@ -86,15 +86,17 @@ so trust again after an update that changes them).
 
 Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini (now Antigravity, `agy`) where its CLI allows.
 
-| Piece                        | Claude Code        | Codex                                   | Antigravity (`agy`)            | Notes                                                        |
-| ---------------------------- | ------------------ | --------------------------------------- | ------------------------------ | ------------------------------------------------------------ |
-| Context checkpoints          | `hooks/hooks.json` | `hooks/codex.json`                      | no                             | Antigravity has no compaction hook or token count (yet)      |
-| Trials at session start      | yes                | yes                                     | root `hooks.json`              | Antigravity: injected as a system message                    |
-| Skills                       | `skills/`          | `skills/` (plugin) or `.agents/skills/` | `skills/` (plugin)             | Some steps name Claude tools; others follow the text         |
-| `fleet-msg`                  | inbox socket       | `codex queue`                           | `--allow-typing` only          |                                                              |
-| Pane input guard             | yes                | yes                                     | yes (`run_command`)            | Same script; Antigravity through `scripts/antigravity-hook.mjs` |
-| Subagent guard (inside Herdr)| `Agent`/`Task`     | `spawn_agent` (all denied)              | no                             | Codex subagents get every tool, so none count as read-only   |
-| Usage footer                 | yes                | no                                      | no                             | Claude accounts only                                         |
+| Piece                              | Claude Code        | Codex                                   | Antigravity (`agy`)   | Notes                                                                                                                     |
+| ---------------------------------- | ------------------ | --------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Context checkpoints                | `hooks/hooks.json` | `hooks/codex.json`                      | no                    | Antigravity has no compaction hook or token count (yet)                                                                   |
+| Trials at session start            | yes                | yes                                     | root `hooks.json`     | Antigravity: injected as a system message                                                                                 |
+| Skills                             | `skills/`          | `skills/` (plugin) or `.agents/skills/` | `skills/` (plugin)    | Some steps name Claude tools; others follow the text                                                                      |
+| `fleet-msg`                        | inbox socket       | `codex queue`                           | `--allow-typing` only |                                                                                                                           |
+| Pane input guard                   | yes                | yes                                     | yes (`run_command`)   | Same script; Antigravity through `scripts/antigravity-hook.mjs`                                                           |
+| Subagent guard (inside Herdr)      | `Agent`/`Task`     | `spawn_agent` (all denied)              | no                    | Codex subagents get every tool, so none count as read-only                                                                |
+| Usage footer                       | yes                | no                                      | no                    | Claude accounts only                                                                                                      |
+| Board pane answers (`y`, `r`, `m`) | yes                | yes                                     | yes                   | The pane is a plain terminal program; the coordinator wakes when its `board watch` task exits on `REPLY #n by you (pane)` |
+| Signed pane replies                | yes                | yes                                     | yes                   | `board reply-setup` (the person): macOS Keychain, Linux `secret-tool` or a 0600 file                                      |
 
 Each harness reads its own files: Claude Code `.claude-plugin/plugin.json` + `hooks/hooks.json`; Codex the root
 `plugin.json` → `hooks/codex.json`; Antigravity the root `plugin.json` + root `hooks.json` (its named-hook format).
