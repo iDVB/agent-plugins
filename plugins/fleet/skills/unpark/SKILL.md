@@ -1,6 +1,7 @@
 ---
 name: unpark
 description: Resume a fleet parked with /park: bring each agent back (its own session if parked mid-task, else fresh on its brief and save file), then pick the coordinator back up. Use on /unpark, "resume the fleet" or "wake the agents".
+disable-model-invocation: true
 argument-hint: "[only <name,name>] [skip <name,name>]"
 ---
 

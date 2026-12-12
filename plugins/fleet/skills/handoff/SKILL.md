@@ -1,6 +1,7 @@
 ---
 name: handoff
 description: Hand this session to a fresh agent in a sibling Herdr pane via a pushed docs/handoffs/<branch>.md. Use only on /handoff, "handoff", "hand off this session", "rotate the pane", "start a fresh session with this context"; a full context compacts in place instead.
+disable-model-invocation: true
 argument-hint: '[notes for the successor] [-- <agent args, e.g. --model claude-sonnet-5>]'
 ---
 

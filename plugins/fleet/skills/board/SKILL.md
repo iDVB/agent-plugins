@@ -1,6 +1,7 @@
 ---
 name: board
 description: This repo's GitHub project board — card commands and a live `/board watch` pane. Use for /board, /board watch [labels], /board off, "the board", "test mode", "the status pane", "keep the tickets on the right".
+disable-model-invocation: true
 argument-hint: '[watch] [label[,label…]] | off | <card command>'
 ---
 

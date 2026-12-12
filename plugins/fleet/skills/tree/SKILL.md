@@ -1,6 +1,7 @@
 ---
 name: tree
 description: Create, list, remove or sweep branch worktrees, each with its own Herdr workspace and agent. Use for /tree, "create a new tree", "new worktree", "spin up a branch workspace", "remove the worktree", "sweep the worktrees", "which trees can go".
+disable-model-invocation: true
 argument-hint: 'new <name> [--base REF] [--kind claude|codex] [--model ID] [--install] [--no-agent] | rm <name> [--force] [--keep-branch] | ls | sweep [repo ...] [--fetch]'
 ---
 

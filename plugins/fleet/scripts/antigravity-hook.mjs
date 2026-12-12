@@ -16,7 +16,7 @@
 import { pathToFileURL } from 'node:url'
 
 import { decide as inputGuard } from './herdr-input-guard.mjs'
-import { context as trialsContext } from './trials.mjs'
+import { startText as trialsContext } from './trials.mjs'
 
 /** Antigravity tool call → the Claude/Codex shape the shared scripts read. */
 export function toToolCall(input = {}) {

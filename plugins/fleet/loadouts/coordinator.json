@@ -1,0 +1,6 @@
+{
+  "describe": "base + usage text, Monitor",
+  "when": "the session that spawns and integrates",
+  "add": { "hooks": ["usage"], "tools": ["Monitor"] },
+  "spawn": ["*"]
+}

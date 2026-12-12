@@ -1073,6 +1073,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const p = paths(env)
 
   if (cmd === 'hook') {
+    if (env.FLEET_LOADOUT_HOOKS != null && !env.FLEET_LOADOUT_HOOKS.split(/[\s,]+/).some((x) => x === 'usage' || x === '*')) return
     try {
       const lines = hook({ env })
       if (lines.length) print(lines.join('\n'))

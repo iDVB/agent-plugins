@@ -1,0 +1,19 @@
+---
+name: fleet
+description: 'Agent fleet: coordinate or fan out agents, Herdr tabs/panes, new or removed worktrees ("new tree"), park/unpark the fleet, handoff, the board, usage footer. Load before any of these.'
+---
+
+# Fleet
+
+Pick the row, then **read that file and follow it** (`${CLAUDE_PLUGIN_ROOT}` = the fleet plugin root, two folders
+above this file). The person can also type the command.
+
+| Request | Command | Read |
+| --- | --- | --- |
+| Coordinate, fan out, spawn or brief agents | `/coordinate` | `${CLAUDE_PLUGIN_ROOT}/skills/coordinate/SKILL.md` |
+| Inside Herdr: start an agent, run a command in another pane, open a tab/pane/workspace | — | `${CLAUDE_PLUGIN_ROOT}/skills/herdr/SKILL.md` |
+| New, list, remove or sweep worktrees | `/tree` | `${CLAUDE_PLUGIN_ROOT}/skills/tree/SKILL.md` |
+| Park the fleet for the night / resume it | `/park` `/unpark` | `${CLAUDE_PLUGIN_ROOT}/skills/{park,unpark}/SKILL.md` |
+| Hand this session to a fresh pane (only when asked) | `/handoff` | `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md` |
+| The project board, cards, `/board watch` | `/board` | `${CLAUDE_PLUGIN_ROOT}/skills/board/SKILL.md` |
+| Usage footer: set up, read, fix, remove | `/usage` | `${CLAUDE_PLUGIN_ROOT}/skills/usage/SKILL.md` |

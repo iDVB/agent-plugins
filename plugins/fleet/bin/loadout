@@ -1,0 +1,3 @@
+#!/bin/sh
+# loadout: resolve, inspect and launch fleet loadouts. See ../scripts/loadout.mjs and README § Loadouts.
+exec node "$(dirname "$0")/../scripts/loadout.mjs" "$@"

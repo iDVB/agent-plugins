@@ -1,6 +1,7 @@
 ---
 name: coordinate
 description: Coordinator protocol — split work into disjoint file ownership, start named agents in visible Herdr tabs, brief them, collect SendMessage reports, review and integrate. Use for /coordinate, "coordinate", "fan out", "spawn workers", "split this across agents", "run this as a coordinator".
+disable-model-invocation: true
 argument-hint: '[task or plan doc] [workers: name=model,...]'
 ---
 

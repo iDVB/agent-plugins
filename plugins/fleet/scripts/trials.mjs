@@ -14,11 +14,11 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { hookOn, roleLine } from './hook-gate.mjs'
+
 export const RULE =
-  'Trials the person agreed to: use the new way by default; say "Trial: <name>" the first time you use one. If the ' +
-  'person questions it or asks for the old way, name the trial, what it replaced and since when, and ask "keep ' +
-  'trying, or go back?" (go back: switch and set Status "dropped <date>"; adopted: set "adopted <date>" and move ' +
-  'the rule into its skill). Each trial\'s "Instead of", "Edge" and setup are in the file: read it when one matters.'
+  'Trials the person agreed to: use the new way by default; say "Trial: <name>" on first use. Questioned? Name it and ask ' +
+  '"keep trying, or go back?". Details: the file.'
 
 export function trialsPath(env = process.env) {
   if (env.FLEET_TRIALS_FILE) return env.FLEET_TRIALS_FILE
@@ -26,11 +26,21 @@ export function trialsPath(env = process.env) {
   return join(base, 'fleet', 'trials.md')
 }
 
-/** Active `## name` sections of a trials file, each trimmed, without its Status line. */
-export function activeTrials(text) {
+/** Who a session is, for trial audiences: workers start with FLEET_ROLE=worker; everyone else coordinates. */
+export const roleOf = (env = process.env) => (env.FLEET_ROLE === 'worker' ? 'worker' : 'coordinator')
+
+/**
+ * Active `## name` sections of a trials file, each trimmed, without its Status line. With `role`, only sections whose
+ * optional `Audience:` line (`all`, `coordinator`, `worker`, comma-separated) includes it; no Audience = all.
+ */
+export function activeTrials(text, role = null) {
   return text
     .split(/^(?=## )/m)
     .filter((s) => s.startsWith('## ') && /^Status:\s*active\b/im.test(s))
+    .filter((s) => {
+      const aud = s.match(/^-?\s*Audience:\s*(.+)$/im)?.[1]
+      return !role || !aud || /\ball\b/i.test(aud) || new RegExp(`\\b${role}\\b`, 'i').test(aud)
+    })
     .map((s) => s.replace(/^Status:.*\n?/im, '').trim())
 }
 
@@ -43,20 +53,24 @@ export function summary(section) {
 }
 
 export function context(env = process.env) {
+  if (!hookOn('trials', env)) return ''
   let text
   try {
     text = readFileSync(trialsPath(env), 'utf8')
   } catch {
     return ''
   }
-  const active = activeTrials(text)
+  const active = activeTrials(text, roleOf(env))
   if (!active.length) return ''
   return [`Active trials (details: ${trialsPath(env)}):`, RULE, ...active.map(summary)].join('\n')
 }
 
+/** Everything this SessionStart hook prints: the role line (sessions started with a loadout), then the trials. */
+export const startText = (env = process.env) => [roleLine(env), context(env)].filter(Boolean).join('\n')
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   try {
-    const out = context()
+    const out = startText()
     if (out) console.log(out)
   } catch {}
 }

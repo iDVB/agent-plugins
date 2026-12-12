@@ -1,0 +1,6 @@
+{
+  "describe": "add-on: the claude-security plugin",
+  "when": "a security review or scan",
+  "cost": "+1.4k",
+  "add": { "plugins": ["security"] }
+}

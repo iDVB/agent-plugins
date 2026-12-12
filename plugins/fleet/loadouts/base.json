@@ -1,0 +1,17 @@
+{
+  "describe": "guard, compact fleet, core built-in tools (+ the user layer's always)",
+  "add": {
+    "plugins": ["guard", "fleet"],
+    "hooks": ["role", "trials"],
+    "tools": ["*"]
+  },
+  "trim": {
+    "tools": ["Workflow", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "DesignSync", "RemoteTrigger",
+              "PushNotification", "NotebookEdit", "EnterWorktree", "ExitWorktree", "Monitor"]
+  },
+  "floor": { "plugins": ["guard", "fleet"] },
+  "browser": false,
+  "roles": { "coordinator": "coordinator" },
+  "catalog": { "plugins": { "security": "claude-security@claude-plugins-official" } },
+  "budgets": { "base": 21000 }
+}

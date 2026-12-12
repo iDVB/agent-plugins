@@ -30,7 +30,7 @@ export function context(start) {
   const helper = typeof doppler.helper === 'string' && doppler.helper ? doppler.helper : 'secret'
   const scope = setup.project && setup.config ? ` (doppler.yaml: ${setup.project}/${setup.config})` : ''
   const lines = [
-    `Doppler repo${scope}: never read, print or paste a secret value; run commands that need one under ${helper ? `\`${helper} run --\` or ` : ''}\`doppler run --\`. Load guard:doppler before secret, token or deploy work, or on an auth error.`,
+    `Doppler repo${scope}: never print a secret value; run under ${helper ? `\`${helper} run --\` or ` : ''}\`doppler run --\`. Load guard:doppler for secrets, deploys or auth errors.`,
   ]
   if (setup.config && PROD.test(setup.config)) {
     lines.push(
