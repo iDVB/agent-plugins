@@ -54,20 +54,8 @@ board, it is the work queue. Use the `board` skill:
 
 ## Status updates to the human (§9)
 
-Short. Worker names match tab names. When the update needs anything from the human, end with the
-`/whatnow` block (same format as the user's global instructions; CURRENT and GATED cover the whole
-fleet):
-
-```
-CURRENT
-- <worker/tab: what it is doing, one line each>
-
-GATED
-- <what waits on what, and what it unblocks>
-
-NEED
-1. <decision or action only the human can take, with your recommendation>
-```
+Short. Worker names match tab names. When the update needs anything from the human, end with a numbered
+list of those needs, each with your recommendation. Fleet status belongs on the board (`/board watch`), not in chat.
 
 ## Trials (§9a)
 

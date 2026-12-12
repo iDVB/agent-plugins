@@ -42,4 +42,4 @@ blocked or ready for review.
 ## 7. Integrate, close, report
 
 Review each diff, verify claims, merge `origin/main` before any push, typecheck in a clean tree, commit explicit
-paths. Close tabs you opened once reviewed. Status ends with `/whatnow` when the person must act.
+paths. Close tabs you opened once reviewed. Needs end as a numbered list with your recommendation.

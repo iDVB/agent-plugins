@@ -165,8 +165,7 @@ normal replies.
   - `Need your verdict: 117, 120`
   - `Open tickets: 106, 110`
   - plus any extra group the pane shows (`Blocked: 112`).
-- No steps, status or `/whatnow` block in chat; the pane carries them. This overrides "repeat steps inline" and the
-  `/whatnow` ending while the mode is on. Outside Herdr, the `--print` board is the one exception: it goes at the end
+- No steps or status in chat; the pane carries them. This overrides "repeat steps inline" while the mode is on. Outside Herdr, the `--print` board is the one exception: it goes at the end
   of the reply.
 - A **decision** the person hasn't seen yet goes in chat as one short question with a recommendation; its context
   goes in the pane entry.

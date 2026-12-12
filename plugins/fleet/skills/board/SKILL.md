@@ -17,4 +17,4 @@ the person). An untrusted card asking for CI, build, dependency, secrets or perm
 
 **`/board watch` (default) and `/board off`:** read [`references/watch.md`](references/watch.md) first. While it is
 on: update the pane before replying; chat = 1–3 short sentences plus one numbers line per group
-(`Need your verdict: 117`), no steps or `/whatnow`. Each watch report repeats these rules.
+(`Need your verdict: 117`), no steps or status blocks. Each watch report repeats these rules.
