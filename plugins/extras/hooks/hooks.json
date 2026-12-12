@@ -1,0 +1,16 @@
+{
+  "description": "extras: stop this session's speech when the person sends a new prompt (talk)",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/voice/stop-hook.mjs\"; exit 0",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

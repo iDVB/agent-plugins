@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+/**
+ * PreToolUse hook (matcher `Agent|Task`): inside Herdr, side agents are visible tabs, not hidden
+ * `Agent`-tool subagents. The human can't see or read a subagent, and a killed parent's subagents
+ * keep running, so inside Herdr this denies the call and names the sanctioned route instead.
+ *
+ * Allowed through (no output, normal permission flow):
+ *  - outside Herdr (HERDR_ENV != 1);
+ *  - FLEET_ALLOW_SUBAGENTS=1 (or a configured alias) in the session's env (deliberate opt-out);
+ *  - Claude Security's own agents (subagent_type `claude-security:*`): the scan pipeline is
+ *    multi-agent by design and runs in its own tab;
+ *  - read-only lookup helpers (`Explore`, `web-fetch`, `claude-code-guide`, decided 2026-12-11, #138):
+ *    they don't edit files and end with the turn. Still denied when the call asks for a background
+ *    run (`run_in_background: true`), so nothing outlives a killed parent.
+ *
+ * Only ever denies; never approves. Any error of its own lets the call through (exit 0, no
+ * output): this is a workflow rule, not a security boundary.
+ */
+import { pathToFileURL } from 'node:url'
+
+import { guardList, loadFleetConfig } from './lib/config.mjs'
+
+const OVERRIDE = ['FLEET_ALLOW_SUBAGENTS', ...guardList(loadFleetConfig(), 'allowSubagentsEnv')]
+
+export const ALLOWED_TYPE_PREFIXES = ['claude-security:']
+
+/** Read-only helpers allowed in the foreground (#138). */
+export const READ_ONLY_TYPES = ['Explore', 'web-fetch', 'claude-code-guide']
+
+export const REASON =
+  'Inside Herdr, side agents run in a visible, named Herdr tab, not as a hidden Agent-tool subagent. ' +
+  'Exception: read-only lookups may use subagent_type Explore, web-fetch or claude-code-guide in the foreground (not run_in_background). ' +
+  'Coordinator: open a tab and start the agent there (the `coordinate` skill §5: `herdr tab create --label <name> --no-focus`, ' +
+  '`herdr pane run` claude --name <name> with the first prompt as its argument, `herdr agent rename`, then SendMessage). ' +
+  'Worker: do not spawn agents; ask your coordinator for a tab with SendMessage. ' +
+  'Or do the work yourself. (Override for a session: ' + OVERRIDE.at(-1) + '=1.)'
+
+/**
+ * @param {{ toolName?: string, toolInput?: Record<string, unknown>, env: NodeJS.ProcessEnv }} a
+ * @returns {'allow' | 'deny'}
+ */
+export function decide({ toolName, toolInput = {}, env }) {
+  if (toolName !== 'Agent' && toolName !== 'Task') return 'allow'
+  if (env.HERDR_ENV !== '1') return 'allow'
+  if (OVERRIDE.some((n) => env[n] === '1')) return 'allow'
+  const type = typeof toolInput.subagent_type === 'string' ? toolInput.subagent_type : ''
+  if (ALLOWED_TYPE_PREFIXES.some((p) => type.startsWith(p))) return 'allow'
+  if (READ_ONLY_TYPES.includes(type) && toolInput.run_in_background !== true) return 'allow'
+  return 'deny'
+}
+
+async function main() {
+  let raw = ''
+  for await (const chunk of process.stdin) raw += chunk
+  const input = JSON.parse(raw || '{}')
+  const verdict = decide({ toolName: input.tool_name, toolInput: input.tool_input, env: process.env })
+  if (verdict !== 'deny') return
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: REASON,
+      },
+    }),
+  )
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main().catch(() => process.exit(0))
+}

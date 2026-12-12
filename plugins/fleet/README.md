@@ -1,0 +1,147 @@
+# fleet
+
+A Claude Code plugin for running several coding agents at once in [Herdr](https://herdr.dev) tabs.
+Install it with [`guard`](../guard/README.md) for the secret, merge and browser guards. The optional
+`talk` and `idea` skills are in [`extras`](../extras/README.md).
+
+## Install
+
+```
+/plugin marketplace add iDVB/agent-plugins
+/plugin install fleet@idvb
+/plugin install guard@idvb      # recommended: secret, merge and browser guards
+/plugin install extras@idvb     # optional: talk, idea
+```
+
+## What's in it
+
+| Part | What |
+| --- | --- |
+| Skills | `coordinate`, `herdr`, `handoff`, `park`, `unpark`, `tree`, `board` (`board watch`: live card pane), `usage` (footer setup) |
+| Pane input guard | Inside Herdr, refuses `herdr agent prompt` / `send-keys` / `pane send-text` / `pane run` into the focused pane, so an agent never types into the human's half-written prompt; agents use `SendMessage`, or `fleet-msg` across Claude accounts and harnesses |
+| Subagent guard | Inside Herdr, side agents are visible named tabs, not hidden `Agent`-tool subagents; read-only lookups (`Explore`, `web-fetch`, `claude-code-guide`) in the foreground are allowed |
+| Mailbox (`fleet-msg`) | `send <to>` / `wait <me>` / `read <me>`: messages between agents on one machine through a shared folder, never typed into a pane. A coordinator keeps `fleet-msg wait` running in the background and is woken when mail arrives. A Stop / UserPromptSubmit hook also hands pending mail to the agent (Stop: blocks with the mail; prompt: extra context), so mail lands even without a running `wait`. `send --socket` (experimental) wakes an idle Claude session at once, unverified sender, falling back to the mailbox |
+| Context hook | At the end of a turn past the threshold, tells a coordinator to hand off (`handoff`); agents on a brief compact in place instead |
+| Trials | At session start, prints the person's active trials from `~/.config/fleet/trials.md` with the rule: use the new way by default, say "Trial:" the first time, and on pushback ask "keep trying, or go back?" |
+| `bin/herdr-wt` | A git worktree with its own Herdr workspace (the engine behind `tree`) |
+| `scripts/tree-sweep.mjs` | One table of every worktree across your repos, with a suggestion for each (`tree sweep`) |
+| Usage footer (`usage` skill) | In Herdr's tab bar: how much of the 5-hour and weekly limit the focused pane's Claude account has used, for every account on the machine ([below](#usage-footer)) |
+
+Needs `node`, `jq`, `zsh` and `herdr` (`curl -fsSL https://herdr.dev/install.sh | sh`, then
+`herdr integration install claude`).
+
+## Configure
+
+fleet reads the same `fleet.config.json` as `guard` (at the repo root, else `~/.config/fleet/config.json`).
+The whole file is in [guard's README](../guard/README.md#configure). fleet uses:
+
+| Key | Meaning |
+| --- | --- |
+| `ownerName`, `repo`, `board`, `labelRule` | Who the human is, the GitHub repo and board for `board` cards, and how cards are labelled |
+| `branchPrefix` | Prefix for `tree new` branches (default `feat-`) |
+| `sweep.repos` | Extra repos for `tree sweep` (paths relative to the repo root) |
+| `guard.allowSubagentsEnv` | Aliases of `FLEET_ALLOW_SUBAGENTS` |
+
+Environment: `FLEET_ALLOW_SUBAGENTS=1`, `FLEET_TRIALS_FILE`, `FLEET_HANDOFF_TOKENS` (context-handoff threshold,
+default 250000; 0 disables), `FLEET_ROLE=worker` (set on brief agents: the context-handoff hook leaves them to
+compact in place), `FLEET_HANDOFF_PCT` / `FLEET_CONTEXT_WINDOW` (legacy percent threshold, only when
+`FLEET_HANDOFF_TOKENS` is unset).
+
+## Usage footer
+
+For people with more than one Claude account on a machine (one config dir each). Herdr's tab bar shows
+the account of the pane that has focus:
+
+```
+P 5h 27% · wk 14%       account P: 27% of the 5-hour limit used, 14% of the weekly one
+W day 15M · wk 293M     a seat with no such limits: tokens today and in the last 7 days
+P 5h ~27% · wk ~14%     an old reading (no session of P has drawn a status line for 30 minutes)
+P 5h -- · wk --         no reading yet; one account's numbers are never shown for another
+```
+
+Set it up with `/fleet:usage setup` in a session. It finds the config dirs (`~/.claude`, `~/.claude-*`,
+`CLAUDE_CONFIG_DIR`), shows every file it would change as a diff, and gives you one command to run
+yourself: `node <plugin>/usage/setup.mjs apply`. `/fleet:usage doctor` checks the result,
+`/fleet:usage status` says which account a pane resolved to and why, and `setup.mjs remove` puts
+everything back. macOS and Linux.
+
+How it works:
+
+- **A collector wraps each account's status line.** Every session knows its own config dir, so the
+  collector records "this session runs under this account" and the `rate_limits` Claude Code hands the
+  status line. The status line you had still runs and shows exactly as before.
+- **A Herdr command segment** asks Herdr which pane has focus and prints that account's line. A pane
+  with no Claude session is guessed: a rule, then the account last used in that folder, then the default.
+- **Nothing is predicted.** No shell function, alias or wrapper is parsed to learn how you switch
+  accounts. There is no network call, and the login token is never read.
+- **A session-start hook** keeps the installed copies current with the plugin and says when a new
+  config dir appears or a status line stops running the collector.
+
+`~/.config/fleet/accounts.json` (written by `apply`; labels, default, rules and footer can be edited by
+hand and take effect at once):
+
+```json
+{
+  "version": 1,
+  "accounts": [
+    { "id": "personal", "label": "P", "configDir": "~/.claude" },
+    { "id": "work", "label": "W", "configDir": "~/.claude-work", "group": "acme" }
+  ],
+  "default": "personal",
+  "rules": [{ "match": "~/work/**", "account": "work" }],
+  "footer": { "show": "focused", "staleAfterMinutes": 30 }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `accounts[].label` | What the footer shows before the numbers |
+| `accounts[].group` | Logins of one organisation (two seat types, say). Informational |
+| `default` | The account for a pane where nothing else is known |
+| `rules` | Folder → account, for panes with no session. First match wins; `*` and `?` stay inside one folder name, `**` crosses them |
+| `footer.show` | `focused` (the focused pane's account) or `all` (`P 27%·14%  W 3%·8%`) |
+| `footer.staleAfterMinutes` | After this long without a reading, numbers get a `~` |
+
+| What | Where | Override |
+| --- | --- | --- |
+| Accounts | `~/.config/fleet/accounts.json` | `FLEET_ACCOUNTS_FILE` |
+| State (readings, session records) | `~/.local/state/fleet/usage/` | `FLEET_USAGE_STATE_DIR` |
+| Installed scripts, launchers, `manifest.json` | `~/.local/share/fleet/usage/` | `FLEET_USAGE_RUNTIME_DIR` |
+
+`apply` backs up every file it changes as `<file>.bak-fleet-<time>`, edits Herdr's `config.toml` only
+when `tab_bar_right` is a list with one segment per line (otherwise it prints the line to paste), and
+can be run again at any time.
+
+**Sidebar.** Inside Herdr each Claude pane also reports two tokens for its own row, `$account` (the
+label) and `$usage` (`27%·14%`), only when they change. They show once a row names them:
+
+```toml
+[ui.sidebar.agents]
+rows = [["state_icon", "workspace", "tab"], ["agent", "$account", "$usage"]]
+```
+
+The label stays on an idle pane for 12 hours; the numbers go once they are older than
+`staleAfterMinutes`. A session reports under the pane id it started with: if Herdr gives the pane a
+new id (moving it to another workspace does), new reports stop reaching its row until the session is
+restarted. The footer is not affected.
+
+**Token counts.** A seat with no 5-hour or weekly limit gets none from Claude Code, so its tokens are
+counted from that account's own transcripts (last 7 days, each API request once, subagents included).
+When two accounts share one `projects` folder, a session counts for the account the collector saw it
+run under, and sessions it never saw are left out.
+
+**Other writers.** `acct/<key>.json` in the state folder is
+`{ "v": 1, "configDir": "…", "limits": { "five_hour": { "used_percentage": 27, "resets_at": 1767225600, "at": 1767207600000 } } }`:
+the `rate_limits` shape Claude Code sends, plus `at`, when the reading was seen (ms). `<key>` is the
+first 8 hex characters of the SHA-256 of the config dir's path. A status line of your own may write
+readings there too, as long as it merges instead of overwriting: the later reset wins, and within one
+window the higher percentage (`mergeLimits` in `usage/lib.mjs`).
+
+**Limits.** Where an organisation's managed settings pin the status line, the collector cannot run for
+that machine's accounts; token counts still work.
+
+## Check
+
+```
+node --test test/*.test.mjs
+```

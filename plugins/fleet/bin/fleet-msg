@@ -1,0 +1,3 @@
+#!/bin/sh
+# fleet-msg: agent mailbox that never types into a pane. See ../scripts/fleet-msg.mjs.
+exec node "$(dirname "$0")/../scripts/fleet-msg.mjs" "$@"

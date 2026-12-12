@@ -1,0 +1,75 @@
+---
+name: doppler
+description: Secrets in a repo that keeps them in Doppler (a doppler.yaml at the root) — never seeing a value, getting secrets into a command with doppler run, dev vs prod configs, per-checkout service tokens, which account is logged in, references between secrets, and saving a token the person makes in a dashboard. Load before adding, checking or using any secret, API token or credential, before deploy work, or on a Doppler auth error. Not for repos without a doppler.yaml.
+---
+
+> **Paths:** `${CLAUDE_PLUGIN_ROOT}` is the **guard** plugin root. Claude Code expands it. If you see it unexpanded
+> (Codex or another agent reading this through `.agents/skills/`), it is the folder two levels above this `SKILL.md`.
+
+# Doppler secrets
+
+**Applies only when the repo has a `doppler.yaml`** (what `doppler setup` writes; the Doppler CLI reads it to know
+which project and config this folder uses). No `doppler.yaml`: this skill doesn't apply; say so and stop.
+
+## Read the repo's setup first
+
+1. **`doppler.yaml`** at the root: `setup.project` and `setup.config` are this folder's default scope.
+2. **`fleet.config.json` → `doppler`** (all keys optional):
+
+   | Key | Meaning |
+   | --- | --- |
+   | `helper` | The secret helper command (wraps `doppler` so values are never printed). Default: this plugin's `secret` (`secret ls`, `check`, `run --`, `set NAME --from-clipboard`, `verify`). Prefer it to raw `doppler` |
+   | `devConfigs` | Configs agents may use (default: `dev` and `dev_*`) |
+   | `prodConfigs` | Configs agents never use (default: `prd`, `prod`, `production`, their `_*` branch configs, `dev-platform`) |
+   | `loginCommand` | The command the person runs once per checkout to install read-only service tokens. Default: `secret login` (needs `project`, `workplace`) |
+   | `project`, `devConfig`, `workplace` | The project and dev config `secret` and `secret login` default to; the workplace logins are checked against |
+   | `docs` | The repo's own secrets doc: read it for its projects, configs and CI setup |
+
+3. **`docs`**, if set: the repo-specific rules there win over the defaults below.
+
+If `doppler.yaml` points at a prod config (`config: prd`), a plain `doppler run` in this folder reads prod secrets.
+Tell the person once, and pass a dev config explicitly (`--config dev`) until they fix the file.
+
+## Never see a value
+
+- **Never read, print, copy or paste a secret value.** No `doppler secrets get --plain`, `doppler secrets download`,
+  `doppler secrets` (it prints a value table), `echo $TOKEN`, `env`, or reading a `.env` file. The guard blocks most
+  of these; don't look for another spelling.
+- Check a secret exists by name only: the helper's `ls` / `check` if it has them, else
+  `doppler secrets --only-names`.
+- Commands that need secrets run **under `doppler run`**, so the values go to that child process only:
+  `doppler run -- <command>` (or `<helper> run -- <command>`). Never export a value into your own shell.
+- Never put a secret in source, config files, `.env` files, Pulumi config, a commit, a handoff, or CI logs
+  (`GITHUB_ENV`, `GITHUB_OUTPUT`). In CI, pass the Doppler token only in the `env:` of the step that runs
+  `doppler run`.
+
+## Dev, never prod
+
+- Agents use **dev configs only** (`devConfigs`). Prod configs (`prodConfigs`) are the person's: never name one in a
+  `doppler` or helper command, never set `DOPPLER_CONFIG` to one, never set `STAGE=prod`. The guard denies these.
+  Need something from prod? Ask the person.
+- Dev holds dev-grade values only: nothing copied from prod, and no references to a prod config
+  (`${project.prd.NAME}`).
+
+## Logins: service tokens per checkout, never a user login
+
+- **Never run `doppler login`** or `doppler setup` at the root: a user login can read prod, and the global login may
+  belong to a different account. The guard denies `doppler login`.
+- Each checkout or worktree gets **read-only service tokens** from the person, once: they run `loginCommand` (or make
+  a service token in the dashboard) in their own terminal.
+- **Two accounts on one machine** (say, personal and work): Doppler logins are scoped per folder. Before any Doppler
+  command, `doppler me` shows which workplace this folder talks to. Wrong workplace, or `Unauthorized`: stop and tell
+  the person; don't log in yourself.
+
+## Changing secrets
+
+- **A token the person makes in a dashboard** (Cloudflare, Doppler, GitHub, …): you fill the form in the browser and
+  stop before **Create**. The person clicks Create and copies the value; don't look at that page until they've moved
+  on. Then save it from the clipboard without printing it: the helper's `set NAME --from-clipboard` if it has one.
+  Without a helper, ask the person to paste it into the Doppler dashboard themselves. Never run `pbpaste` and never
+  hand them a `pbpaste | doppler …` command.
+- **References:** a value like `${other_project.config.NAME}` is a reference, not a copy; it follows the source when
+  that rotates. Before deleting, renaming or moving a secret, check whether anything references it (the dashboard
+  shows referrers); a copy would go stale on the next rotation, so publish with a reference instead.
+- **Never overwrite a key you didn't create** (signing keys, encryption keys): check the name is absent first, and
+  treat a failed read as unknown, never as "absent".

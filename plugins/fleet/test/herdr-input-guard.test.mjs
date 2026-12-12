@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+
+import { decide, findInputCommands, OVERRIDE, REASON, REASON_UNRESOLVED } from '../scripts/herdr-input-guard.mjs'
+
+const HERDR = { HERDR_ENV: '1' }
+const focusedSet = (...ids) => (t) => ids.includes(t)
+const bash = (command, env = HERDR, isFocused = focusedSet('coord', 'w1:p1')) =>
+  decide({ toolName: 'Bash', toolInput: { command }, env, isFocused })
+
+describe('findInputCommands', () => {
+  it('finds every input verb and its target', () => {
+    assert.deepEqual(
+      findInputCommands(`herdr agent prompt coord "hi" ; herdr pane send-text w1:p2 'x' && herdr pane run w1:p3 "ls"`).map(
+        (c) => [c.verb, c.target],
+      ),
+      [
+        ['agent prompt', 'coord'],
+        ['pane send-text', 'w1:p2'],
+        ['pane run', 'w1:p3'],
+      ],
+    )
+    assert.deepEqual(findInputCommands('herdr agent send-keys "w1:p1" esc')[0].target, 'w1:p1')
+    assert.deepEqual(findInputCommands('herdr pane send-keys w1:p1 enter')[0].verb, 'pane send-keys')
+  })
+
+  it('reads through global flags and marks --machine as remote', () => {
+    const [c] = findInputCommands('herdr --machine mini agent prompt coord "x"')
+    assert.equal(c.target, 'coord')
+    assert.equal(c.remote, true)
+  })
+
+  it('ignores read-only and layout commands', () => {
+    assert.deepEqual(findInputCommands('herdr agent get coord; herdr agent read coord; herdr pane read w1:p1; herdr agent start x --pane w1:p1'), [])
+  })
+})
+
+describe('decide', () => {
+  it('denies typing into the focused pane, by name or pane id', () => {
+    assert.deepEqual(bash('herdr agent prompt coord "report: done"'), { verdict: 'deny', reason: REASON })
+    assert.equal(bash('herdr pane send-text w1:p1 "hello"').verdict, 'deny')
+    assert.equal(bash('herdr pane run w1:p1 "pnpm test"').verdict, 'deny')
+    assert.equal(bash('herdr agent send-keys coord enter').verdict, 'deny')
+  })
+
+  it('allows a pane that is not focused (a fresh --no-focus tab, a worker)', () => {
+    assert.equal(bash('herdr agent prompt worker-a "Start: read the brief"').verdict, 'allow')
+    assert.equal(bash('herdr pane run w1:p9 "pnpm test"').verdict, 'allow')
+  })
+
+  it('denies when any one command in the string hits the focused pane', () => {
+    assert.equal(bash('herdr agent prompt worker-a "x"; herdr agent prompt coord "y"').verdict, 'deny')
+  })
+
+  it('denies a target it cannot resolve', () => {
+    assert.deepEqual(bash('herdr agent prompt "$coord" "x"'), { verdict: 'deny', reason: REASON_UNRESOLVED })
+    assert.equal(bash('herdr pane run $(herdr pane current | jq -r .x) ls').verdict, 'deny')
+  })
+
+  it('lets through: outside Herdr, the override, other machines, other tools, lookup errors', () => {
+    assert.equal(bash('herdr agent prompt coord "x"', {}).verdict, 'allow')
+    assert.equal(bash('herdr agent prompt coord "x"', { ...HERDR, [OVERRIDE]: '1' }).verdict, 'allow')
+    assert.equal(bash('herdr --machine mini agent prompt coord "x"').verdict, 'allow')
+    assert.equal(decide({ toolName: 'Read', toolInput: {}, env: HERDR }).verdict, 'allow')
+    const broken = () => {
+      throw new Error('no herdr')
+    }
+    assert.equal(bash('herdr agent prompt coord "x"', HERDR, broken).verdict, 'allow')
+  })
+})

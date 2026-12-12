@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+/**
+ * PreToolUse hook — the load-bearing layer of secret-exposure prevention.
+ *
+ * Three jobs, in order:
+ *
+ *  1. DENY a command whose text already contains a credential-shaped token. By the time
+ *     the model is typing a value into a command, the value is in its context and the
+ *     command text alone lands in the transcript verbatim — the output wrapper cannot
+ *     help with that. (Verified: Claude Code records the ORIGINAL tool_input.command in
+ *     the transcript, not the rewritten one.)
+ *  2. DENY the handful of command shapes whose whole purpose is to surface a value, and
+ *     name the sanctioned alternative in the denial reason so the agent re-routes rather
+ *     than reaching for a creative equivalent.
+ *  3. Otherwise ALLOW, but rewrite the command via `updatedInput` so both stdout and
+ *     stderr pass through the redactor. This is the part that is shape-independent: it
+ *     works the same whether the value came from doppler, curl -v, a python script, a
+ *     heredoc or a stack trace.
+ *
+ * Fails CLOSED on its own errors: if this hook cannot decide, it denies.
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { spawnSync } from 'node:child_process'
+
+import { REPO_MODE_NAMES, checkCommand, credentialScope, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
+import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
+import { CONFIG } from './lib/config.mjs'
+import { checkMcp } from './lib/mcp.mjs'
+import { ALLOW_LINE, findStructural, findStructuralBlocking } from './lib/patterns.mjs'
+import { REVEAL_SHAPES, UNWRAPPABLE, WRITE_FIELDS, WRITE_TOOLS, commandSegments } from './lib/rules.mjs'
+import { buildWrapper, unwrap } from './lib/wrap.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const RUNNER = join(HERE, 'run-filtered.mjs')
+const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'NotebookRead'])
+
+/**
+ * Read-only git query for the agent guard (which branch, where it pushes), run with the command's own
+ * git-relevant variables (`env`) on top of this process's, so it reads the config that git would.
+ */
+function gitRead(args, cwd, env) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 3000, env: env ? { ...process.env, ...env } : process.env })
+  return r.status === 0 ? r.stdout.trim() || null : null
+}
+
+/** The repo-mode switch being set in content that is written. */
+const REPO_MODE_SET = new RegExp(`\\b(?:${REPO_MODE_NAMES.join('|')})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
+const SECRET = CONFIG.secretCommands[0] ?? '<your secret helper>'
+
+/** @param {{ id: string, why: string }} hit */
+function agentGuardReason(hit) {
+  return [
+    `agent-guard: blocked (${hit.id}) — ${hit.why}.`,
+    '',
+    'Agents never change repo settings/rulesets/environments/Actions secrets, touch the human\'s GitHub',
+    'login, credential stores or the clipboard, or use prod (Doppler prd, the prod Cloudflare account,',
+    'prod Pulumi stacks, STAGE=prod, the dev-platform config/stage). Stop and ask the human; they run it',
+    'themselves (`! <cmd>` in Claude Code). Do not retry with a different spelling.',
+    'Fine without asking: gh pr create/view/checks/comment, gh api GETs, git push (main\'s ruleset refuses',
+    `a direct push), ${SECRET} and doppler on dev configs. Merges, approvals and workflow dispatch/re-run/cancel`,
+    'are yours to run: the human gets one yes/no prompt.',
+  ].join('\n')
+}
+
+/** Read-only gh for the ask prompt (PR title/base/files, run details). Throws on failure. */
+function ghRead(args, cwd) {
+  const r = spawnSync('gh', args, { cwd, encoding: 'utf8', timeout: 6000, stdio: ['ignore', 'pipe', 'pipe'] })
+  if (r.error) throw r.error
+  if (r.status !== 0) throw new Error((r.stderr || `gh exited ${r.status}`).trim().split('\n')[0])
+  return r.stdout
+}
+
+function respond(obj) {
+  process.stdout.write(JSON.stringify(obj))
+  process.exit(0)
+}
+
+/**
+ * No objection: exit with no output, so the call goes through the user's normal permission flow
+ * (prompts, allow rules, plan/auto mode). The guard denies or asks; it never approves. Answering
+ * `allow` here would skip the user's approval prompt for every Bash/Write/Edit call it doesn't
+ * block (a security review finding, CWE-863).
+ */
+function pass() {
+  process.exit(0)
+}
+
+function deny(reason) {
+  respond({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  })
+}
+
+/**
+ * Wrap the command's output in the redaction filter WITHOUT a permission decision: the rewritten call
+ * still goes through the normal permission flow. (A command hook from settings or a plugin's hooks
+ * file may change a Bash call this way without auto mode rejecting it; see the Claude Code hooks
+ * docs, "PreToolUse updatedInput in auto mode".) Permission rules are matched against the wrapped
+ * command, so a narrow `Bash(<cmd>)` allow rule may now prompt; that is the safe direction.
+ */
+function rewrite(toolInput, command) {
+  respond({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      updatedInput: { ...toolInput, command },
+    },
+  })
+}
+
+/**
+ * Ask the human first (agent guard: merge, approve, workflow dispatch/re-run/cancel). Claude Code
+ * shows a yes/no prompt with `reason`, also in auto mode; the command still runs output-filtered.
+ */
+function askFirst(toolInput, command, reason) {
+  respond({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'ask',
+      permissionDecisionReason: reason,
+      updatedInput: { ...toolInput, command },
+    },
+  })
+}
+
+/** Where the agent should go instead, appended to every denial. */
+const SANCTIONED = CONFIG.secretCommands.length
+  ? [
+      '',
+      'Sanctioned ways to do what you were trying to do — none of them reveal a value:',
+      `  ${SECRET} ls [--project P --config C]   list secret NAMES`,
+      `  ${SECRET} check NAME                    exists? non-empty? length + fingerprint`,
+      `  ${SECRET} fingerprint NAME              stable sha256 prefix, to compare two envs`,
+      `  ${SECRET} run -- <command>              inject into a child process, report only exit status`,
+      `  ${SECRET} verify <NAME> --as cloudflare|slack|pulumi|github`,
+      '                                                              actually call the provider and report valid/invalid',
+      '',
+      'If none of those answer your question, say so and ask the user — do not work around this.',
+    ].join('\n')
+  : '\nInject secrets into a process by name instead of printing them. If that is not enough, ask the user — do not work around this.'
+
+// Everything below runs inside a try/catch: any unexpected internal error must DENY,
+// never fall through. (Claude Code itself fails OPEN when a hook crashes or cannot be
+// executed at all — verified by live test — so this is the only failure we can close.)
+try {
+  let event
+  try {
+    event = JSON.parse(readFileSync(0, 'utf8'))
+  } catch {
+    deny('secret-guard: could not parse the hook payload, so the call is denied (fail-closed).' + SANCTIONED)
+  }
+
+  const toolName = event.tool_name
+  const toolInput = event.tool_input ?? {}
+
+  // ---------------------------------------------------------------- file-writing tools
+  if (WRITE_TOOLS.has(toolName)) {
+    const writeCwd = typeof event.cwd === 'string' ? event.cwd : process.cwd()
+    const target = [toolInput.file_path, toolInput.notebook_path].find((p) => typeof p === 'string' && p)
+    if (target && isGitConfigPath(target, writeCwd)) {
+      deny(
+        `agent-guard: blocked (git-config-write) — ${target} is a git config file; a remote.<r>.push or branch merge ` +
+          'mapping there sends pushes to main. Use `git config <key> <value>` for ordinary keys; push/remote/url keys are the human\'s.',
+      )
+    }
+    if (target && isClaudeSettingsPath(target, writeCwd)) {
+      deny(
+        `agent-guard: blocked (settings-write) — ${target} is a Claude Code settings file: it registers these guard hooks ` +
+          '(or this is the guard\'s own config). The human edits these files; tell them what to change.',
+      )
+    }
+    const written = [...WRITE_FIELDS.map((f) => toolInput[f]), ...(Array.isArray(toolInput.edits) ? toolInput.edits.map((e) => e?.new_string) : [])]
+    if (target && isEnvFile(target) && written.some((v) => typeof v === 'string' && REPO_MODE_SET.test(v))) {
+      deny(`agent-guard: blocked (repo-mode) — this ${toolName} sets the repo-mode switch in ${target ?? 'a file'}; it switches the guard to allow pushes to main, so only the human sets it.`)
+    }
+    if (target && credentialScope(target, writeCwd) === 'inside') {
+      deny(`agent-guard: blocked (credential-store) — ${target} is a credential store (the human's logins); agents never write there.`)
+    }
+    for (const field of WRITE_FIELDS) {
+      const value = toolInput[field]
+      if (typeof value !== 'string') continue
+      const hits = findStructuralBlocking(value)
+      if (hits.length > 0) {
+        deny(
+          `secret-guard: this ${toolName} would write ${hits.map((h) => h.cls).join(', ')} into ` +
+            `${toolInput.file_path ?? 'a file'}. Committing or even staging a live credential means it must be ` +
+            `rotated. Reference the secret by NAME and let it resolve at runtime.\n` +
+            `If this really is a documentation or test EXAMPLE, append \`${ALLOW_LINE}\` to that line — it is ` +
+            `greppable and shows up in review. Do not use it to move a real value.` +
+            SANCTIONED,
+        )
+      }
+    }
+    pass()
+  }
+
+  // ------------------------------------------------- credential stores via the file tools
+  if (READ_TOOLS.has(toolName)) {
+    const cwd = typeof event.cwd === 'string' ? event.cwd : process.cwd()
+    const str = (v) => (typeof v === 'string' && v ? v : null)
+    const base = str(toolInput.path) ?? cwd
+    const candidates = [toolInput.file_path, toolInput.path, toolInput.notebook_path].map(str).filter(Boolean)
+    // Glob's pattern (and Grep's glob filter) is a path pattern under `path`.
+    for (const g of [toolName === 'Glob' ? toolInput.pattern : null, toolInput.glob].map(str).filter(Boolean)) {
+      candidates.push(g.startsWith('/') || g.startsWith('~') || g.startsWith('$HOME') ? g : `${base.replace(/\/+$/, '')}/${g}`)
+    }
+    let target = candidates.find((p) => credentialScope(p, cwd) === 'inside')
+    // Grep reads file contents: searching the home dir (or ~/.config, ~/Library) reads the stores too.
+    if (!target && toolName === 'Grep' && credentialScope(base, cwd) === 'ancestor') target = base
+    if (target) {
+      deny(
+        `agent-guard: blocked (credential-store) — ${target} holds the human's logins (Doppler, Pulumi, gh, wrangler, AWS). ` +
+          (CONFIG.credAuditCommands[0] ? `Run \`${CONFIG.credAuditCommands[0]}\` for identities and scopes without values, or ask the human.` : 'Ask the human.'),
+      )
+    }
+    pass()
+  }
+
+  // ---------------------------------------------------------------- connector (MCP) tools
+  if (typeof toolName === 'string' && toolName.startsWith('mcp__')) {
+    const mcpCwd = typeof event.cwd === 'string' ? event.cwd : process.cwd()
+    const found = checkMcp(toolName, toolInput)
+    if (found?.decision === 'deny') deny(agentGuardReason(found))
+    if (found?.decision === 'ask') {
+      const prompt = askPrompt(found.asks, { run: ghRead, cwd: mcpCwd, gates: loadGates(process.env.CLAUDE_PROJECT_DIR || mcpCwd) })
+      if (prompt) respond({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: prompt } })
+    }
+    pass()
+  }
+
+  if (toolName !== 'Bash') pass()
+
+  let command = typeof toolInput.command === 'string' ? toolInput.command : ''
+  if (!command) pass()
+
+  // Already wrapped by this hook (a re-entrant rewrite would nest filters): check the original
+  // command inside, then wrap it once. Only the exact wrapper around OUR runner counts — a pasted
+  // `# __SECRET_GUARD__` comment must not skip the checks (it used to).
+  const inner = unwrap(command, { node: process.execPath, runner: RUNNER })
+  if (inner !== null) command = inner
+
+  // ------------------------------- 0. agent guard: settings/prod/credentials (deny); merges etc. (ask)
+  const cwd = typeof event.cwd === 'string' ? event.cwd : process.cwd()
+  const verdict = checkCommand(command, {
+    cwd,
+    git: gitRead,
+    ...loadPlatformContext(process.env.CLAUDE_PROJECT_DIR || event.cwd || process.cwd()),
+  })
+  if (verdict?.decision === 'deny') deny(agentGuardReason(verdict))
+
+  // ------------------------------------------------- 1. a value is already in the command
+  const inCommand = findStructural(command)
+  if (inCommand.length > 0) {
+    deny(
+      `secret-guard: this command contains a literal credential value of type ` +
+        `${inCommand.map((h) => h.cls).join(', ')} written out in the command text itself. ` +
+        `The command text is recorded verbatim in the session transcript, so running it would persist the ` +
+        `value even though its output is filtered. Treat that credential as compromised if it is real, and ` +
+        `pass it by reference instead of by value.` +
+        SANCTIONED,
+    )
+  }
+
+  // ------------------------------------------------------------- 2. value-revealing shapes
+  // Matched per command segment, so the string appearing inside a quoted argument (a
+  // grep pattern, an echo, a prompt passed to another CLI) is a mention, not an invocation.
+  const segments = commandSegments(command)
+  for (const rule of REVEAL_SHAPES) {
+    if (segments.some((seg) => rule.re.test(seg))) {
+      deny(`secret-guard: blocked — \`${rule.id}\` ${rule.why}.` + SANCTIONED)
+    }
+  }
+
+  for (const rule of UNWRAPPABLE) {
+    if (rule.re.test(command)) {
+      deny(`secret-guard: blocked — ${rule.why}. Instead: ${rule.instead}.`)
+    }
+  }
+
+  // ------------------------------------------------------------------ 3. wrap the output
+  // Content-based, so it does not care how the command was phrased: pipes, subshells,
+  // heredocs, a python one-liner, curl -v and stack traces are all filtered alike.
+  const wrapped = buildWrapper(command, { node: process.execPath, runner: RUNNER })
+  if (verdict?.decision === 'ask') {
+    const prompt = askPrompt(verdict.asks, { run: ghRead, cwd, gates: loadGates(process.env.CLAUDE_PROJECT_DIR || cwd) })
+    if (prompt) askFirst(toolInput, wrapped, prompt)
+  }
+  rewrite(toolInput, wrapped)
+} catch (err) {
+  deny(
+    `secret-guard: the guard hit an internal error and therefore denied this call ` +
+      `(fail-closed): ${err instanceof Error ? err.message : String(err)}. ` +
+      `Report this rather than disabling the hook — see secret-guard/README.md in this plugin.` + SANCTIONED,
+  )
+}

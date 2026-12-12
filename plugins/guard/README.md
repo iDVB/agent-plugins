@@ -1,0 +1,134 @@
+# guard
+
+Guard rails for coding agents in Claude Code: secrets stay out of the transcript, merges and workflow
+runs need a yes from the human, and settings, credential stores and the clipboard are off limits.
+Works on its own or with [`fleet`](../fleet/README.md).
+
+## Install
+
+```
+/plugin marketplace add iDVB/agent-plugins
+/plugin install guard@idvb
+```
+
+Register it once. If the same hooks also load from a project's Claude settings or from another plugin,
+every call runs them twice.
+
+## What's in it
+
+| Part | What |
+| --- | --- |
+| Secret guard | Self-test at session start, blocks commands that print secret values, redacts tool output ([details](secret-guard/README.md)) |
+| Agent guard | Asks before a merge, an approval or a workflow dispatch; refuses repo settings, credential stores and the clipboard |
+| Browser guard | Keeps browser tools off gate-settings pages and secret-value pages |
+| Vendor packs | Prod rules for Doppler, Cloudflare, Pulumi and AWS; off until configured (Doppler also turns on by itself when the repo has a `doppler.yaml`) |
+| Cloudflare MCP guard | With the `cloudflare` pack: Cloudflare MCP tools only on the dev account (`dev.cloudflareAccountIds`), never prod ids, never Worker source |
+| Doppler | In a repo with a `doppler.yaml`: the `doppler` skill and a short reminder at session start (with a warning if the file points at a prod config) |
+| Tools (`bin/`, on PATH) | `secret`, `secret login`, `agent-gh`, `cred-audit` (below) |
+
+Needs `node`.
+
+## Tools
+
+| Command | What | Who |
+| --- | --- | --- |
+| `secret ls \| check \| fingerprint \| diff \| run \| verify \| set --from-clipboard \| create \| export` | Doppler secrets without ever printing a value: names, SET/MISSING/UNKNOWN, fingerprints, `run -- cmd` with the values injected, `verify --as cloudflare\|github\|slack\|pulumi\|aws\|r2` (proves a token works; `r2` lists one object in a bucket), `set NAME --from-clipboard [--keep-clipboard]` (value stays out of argv and the transcript), `create NAME --generate` (refuses to overwrite), `export` (repo-configured `doppler.export`). Defaults to `doppler.project` / `doppler.devConfig`; prod and platform configs are refused outside CI | agents and the person |
+| `secret login` | Gives this checkout read-only Doppler **service tokens** for `doppler.project`/`doppler.devConfig` (and, with `doppler.appTokens`, one per app dev config), minted with one temporary browser login that is revoked before it exits. `--paste` installs a token made in the dashboard; `--status` shows what the folder can read (exit 0 only with no user login and no prod access) | the person, in their own terminal (`--status`: anyone) |
+| `agent-gh <gh args>`, `agent-gh git …` | Runs `gh`/`git` as the repo's agent GitHub App (`github.agentApp`): a 1-hour installation token in memory, an empty `GH_CONFIG_DIR`, the person's git credential helpers cleared, token never in argv; refuses in GitHub Actions. `agent-gh status` shows the App, installation and permissions (no token); `agent-gh setup` (person) installs the read-only Doppler token for the App's key. Not set up, or the key can't be read: exit 3 "not set up yet" — it never falls back to the person's login. Agents then use plain `gh`/`git`, which the agent guard still covers | agents |
+| `cred-audit [--json]` | Which credential identities are on this machine (Doppler scopes, Pulumi, wrangler, cloudflared, gh, keychain, git helpers, ssh, AWS/R2, env) and which reach prod or admin. Names and accounts only. Exit 2 when something can | anyone |
+
+The agent guard knows these names by default (`secret`, `agent-gh`, `cred-audit`); `secretCommands`,
+`githubWrappers` and `credAuditCommands` add others.
+
+## Configure
+
+Commit `fleet.config.json` at the repo root, or write `~/.config/fleet/config.json` for every repo
+without one. With neither, only the generic guards run. Agents can't write either file. A file that
+can't be parsed turns every pack on. The fleet and extras plugins read the same file.
+
+```json
+{
+  "ownerName": "Alex",
+  "repo": "owner/name",
+  "board": { "name": "Work", "owner": "owner", "number": 1 },
+  "labelRule": "One label per affected package.",
+  "branchPrefix": "feat-",
+  "packs": ["doppler", "cloudflare", "pulumi", "aws"],
+  "planDocs": { "search": "docs/search-plan.md" },
+  "doppler": {
+    "helper": "secret",
+    "loginCommand": "secret login",
+    "docs": "",
+    "workplace": "",
+    "project": "",
+    "devConfig": "dev",
+    "forbiddenConfigs": [],
+    "tokenLabel": "local",
+    "appTokens": { "specFiles": [], "skipSpecsUsing": "" },
+    "export": { "project": "", "vendors": [] },
+    "devConfigs": [],
+    "prodConfigs": []
+  },
+  "github": {
+    "agentApp": {
+      "name": "my-agent",
+      "appId": "",
+      "doppler": { "project": "", "config": "" },
+      "secrets": { "privateKey": "", "appId": "", "installationId": "" },
+      "scopeDir": "~/.config/agent-gh/my-agent",
+      "permissions": {},
+      "docs": ""
+    }
+  },
+  "dev": { "cloudflareAccountIds": [], "pulumiBackends": [] },
+  "prod": {
+    "cloudflareAccountIds": [],
+    "pulumiOrgs": [],
+    "pulumiBackends": [],
+    "awsProfiles": [],
+    "awsAccountIds": []
+  },
+  "guard": {
+    "secretCommands": [],
+    "githubWrappers": [],
+    "credAuditCommands": [],
+    "agentOnlyDopplerProjects": [],
+    "credentialDirs": [],
+    "tmpCredentialDirPrefixes": [],
+    "ciOnlyEnv": [],
+    "protectedBranches": [],
+    "gateApplyScripts": [],
+    "pulumiBackendRequired": false,
+    "repoModeEnv": [],
+    "browserGuardEnv": [],
+    "allowSubagentsEnv": []
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `packs` | Vendor packs to turn on (prod rules per vendor) |
+| `prod` | What counts as prod per vendor: account ids, orgs, backends, profiles |
+| `doppler` | `workplace` (the logins are checked against it), `project` + `devConfig` (what `secret` and `secret login` default to), `forbiddenConfigs` (besides `prd`/`prod*`/`dev-platform*`), `tokenLabel` (service-token name prefix), `appTokens` (optional: deploy spec files whose dev configs get a token each), `export` (`secret export`: the sync project and vendors). For the `doppler` skill: `helper`, `loginCommand`, `docs` (the repo's own secrets doc), `devConfigs` / `prodConfigs` |
+| `github.agentApp` | The GitHub App `agent-gh` acts as: `name`, `appId` (or `secrets.appId`), `doppler` project/config holding `secrets.privateKey` (and optional `installationId`), `scopeDir` (laptop-only Doppler scope for its read-only token; a credential store to agents), `permissions` (optional narrowing). Its Doppler project becomes agent-only |
+| `dev` | The dev lane: `cloudflareAccountIds` (the only account the Cloudflare MCP may use), `pulumiBackends` |
+| `secretCommands` | More secret helpers besides `secret`: their prod configs are refused and denials suggest the first |
+| `githubWrappers` | Commands that run `gh`/`git` as another identity; checked like `gh` |
+| `protectedBranches` | Besides `main`/`master`; `*` matches (`prod-*`) |
+| `gateApplyScripts` | Scripts whose `--apply` changes the merge gate |
+| `pulumiBackendRequired` | Every Pulumi command must name a self-managed state backend |
+| `repoModeEnv` | Aliases of `FLEET_REPO_MODE=autosync` (a sync job owns main: no worktrees) |
+| `browserGuardEnv`, `allowSubagentsEnv` | Aliases of `FLEET_BROWSER_GUARD` and (fleet) `FLEET_ALLOW_SUBAGENTS` |
+| `planDocs` | Project name → plan doc, for `idea` (extras) |
+
+A plugin that vendors the guard can pin a floor of rules in `secret-guard/defaults.json`; config only
+ever adds to it.
+
+Environment: `FLEET_BROWSER_GUARD=off` (set by the person when starting a session).
+
+## Check
+
+```
+node --test test/*.test.mjs
+```

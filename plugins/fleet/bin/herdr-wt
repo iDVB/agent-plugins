@@ -1,0 +1,294 @@
+#!/bin/zsh
+# herdr-wt <name> [--kind claude|codex|...] [--base REF] [--no-agent] [--install] [-- agent-args...]
+# herdr-wt rm <name> [--force] [--keep-branch] [--yes]
+# herdr-wt ls
+# herdr-wt menu
+#
+# <name>   ensures ../<repo>-<name> is a git worktree on branch <prefix><name>, opens (or
+#          reuses) its Herdr workspace labelled <prefix><name>, then starts an agent in its
+#          root pane (default: claude). Idempotent: an existing branch, worktree
+#          directory, or open workspace is reused as-is.
+#          --base defaults to the branch checked out where you run this (from a popup,
+#          that is the focused workspace's checkout); falls back to main when detached.
+#          --install runs `pnpm install` in the root pane before the agent starts; off by
+#          default. --no-install is accepted and does nothing.
+#          Anything after `--` is passed to the agent, e.g. `-- --model claude-sonnet-5`.
+#          A claude agent also gets `--name <agent name>` (unless the args set one), so its
+#          session name, which SendMessage addresses, matches the Herdr name.
+# rm       closes the Herdr workspace, removes the git worktree and its directory,
+#          and deletes the local <prefix><name> branch. Refuses a dirty tree without
+#          --force. Never touches the remote branch.
+# ls       lists worktrees of the current repo.
+# menu     interactive prompt: create a new worktree, delete the one you're currently
+#          in (auto-detected from cwd), or pick another to delete from the list.
+#          Meant for a single Herdr popup keybinding (e.g. prefix+alt+w in config.toml).
+set -euo pipefail
+
+script_path="$0"
+usage() { sed -n '2,22p' "$script_path" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+die() { echo "herdr-wt: $*" >&2; exit 1; }
+note() { echo "herdr-wt: $*" >&2; }
+
+mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0
+force=0; keep_branch=0; yes=0
+typeset -a agent_args; agent_args=()
+[[ "${1:-}" == "rm" || "${1:-}" == "ls" || "${1:-}" == "menu" ]] && { mode="$1"; shift; }
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --kind) kind="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    --no-agent) start_agent=0; shift ;;
+    --install) run_install=1; shift ;;
+    --no-install) shift ;;
+    --force) force=1; shift ;;
+    --keep-branch) keep_branch=1; shift ;;
+    --yes|-y) yes=1; shift ;;
+    -h|--help) usage 0 ;;
+    --) shift; agent_args=("$@"); break ;;
+    -*) echo "unknown option: $1" >&2; usage 2 ;;
+    *) [[ -n "$name" ]] && { echo "too many arguments" >&2; usage 2; }; name="$1"; shift ;;
+  esac
+done
+[[ "$mode" != "ls" && "$mode" != "menu" && -z "$name" ]] && usage 2
+command -v jq >/dev/null || die "jq is required"
+herdr workspace list >/dev/null 2>&1 || die "cannot reach the Herdr server"
+
+# Popups start outside the repo: fall back to the focused pane's cwd.
+if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
+  focused_cwd=$(herdr pane current 2>/dev/null | jq -r '.result.pane.cwd // empty')
+  [[ -n "$focused_cwd" ]] && cd "$focused_cwd"
+fi
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repo (cwd: $PWD)"
+# Follow linked worktrees back to the main checkout so paths land beside it.
+common_dir=$(git rev-parse --git-common-dir)
+[[ "$common_dir" != /* ]] && common_dir="$repo_root/$common_dir"
+main_root=$(cd "$(dirname "$common_dir")" && pwd)
+repo=$(basename "$main_root")
+# Repos that auto-commit their main branch never get worktrees: work happens in place. The switch is
+# FLEET_REPO_MODE=autosync, or an alias from fleet.config.json, in the session's env.
+if [[ "$mode" == "create" ]]; then
+  for var in FLEET_REPO_MODE $(jq -r '.guard.repoModeEnv[]? // empty' "$repo_root/fleet.config.json" 2>/dev/null || true); do
+    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ && "${(P)var:-}" == "autosync" ]] \
+      && die "this repo is $var=autosync: no worktrees; work in place in the main checkout"
+  done
+fi
+# Work-branch prefix: `branchPrefix` in fleet.config.json, else platform.config.json (this checkout's,
+# else the main one's), default feat-.
+prefix=""
+for cfg in "$repo_root/fleet.config.json" "$main_root/fleet.config.json" "$repo_root/platform.config.json" "$main_root/platform.config.json"; do
+  [[ -f "$cfg" ]] || continue
+  prefix=$(jq -r '.branchPrefix // empty' "$cfg" 2>/dev/null) || prefix=""
+  [[ -n "$prefix" ]] && break
+done
+[[ "$prefix" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || prefix="feat-"
+
+if [[ "$mode" == "menu" ]]; then
+  # Auto-detect the worktree we're currently sitting in (empty in the main checkout).
+  current=""
+  if [[ "$repo_root" != "$main_root" ]]; then
+    wt_base=$(basename "$repo_root")
+    [[ "$wt_base" == "$repo-"* ]] && current="${wt_base#"$repo"-}"
+  fi
+
+  echo "herdr-wt — $repo"
+  echo
+  [[ -n "$current" ]] && echo "  currently in worktree: $current (${prefix}$current)"
+  echo "  [c] create a new worktree"
+  (( ${#current} )) && echo "  [d] delete this worktree ($current)"
+  echo "  [o] delete another worktree (pick from list)"
+  echo "  [q] cancel"
+  echo
+  printf "choice: "
+  read -r choice
+  case "$choice" in
+    c|C)
+      printf "worktree name (%s<name>): " "$prefix"
+      read -r n
+      [[ -z "$n" ]] && exit 0
+      exec "$script_path" "$n"
+      ;;
+    d|D)
+      [[ -n "$current" ]] || die "not currently in a worktree"
+      exec "$script_path" rm "$current"
+      ;;
+    o|O)
+      "$script_path" ls
+      echo
+      printf "remove worktree name (%s<name>): " "$prefix"
+      read -r n
+      [[ -z "$n" ]] && exit 0
+      exec "$script_path" rm "$n"
+      ;;
+    *) exit 0 ;;
+  esac
+fi
+
+if [[ "$mode" == "ls" ]]; then
+  herdr worktree list --cwd "$main_root" | jq -r '
+    .result.worktrees[] | select(.is_linked_worktree)
+    | "\(.branch // "(detached)")\t\(.path)\t\(if .open_workspace_id then "ws " + .open_workspace_id else "no workspace" end)"' \
+    | column -t -s $'\t'
+  exit 0
+fi
+
+branch="${prefix}$name"
+wt_path="$(dirname "$main_root")/$repo-$name"
+confirm() {  # confirm <prompt>
+  (( yes )) && return 0
+  local ans; read -r "ans?$1 [y/N] "; [[ "$ans" == [yY]* ]]
+}
+
+if [[ "$mode" == "rm" ]]; then
+  [[ "$wt_path" == "$main_root" ]] && die "refusing to remove the main checkout"
+  ws_id=$(herdr worktree list --cwd "$main_root" \
+          | jq -r --arg p "$wt_path" '.result.worktrees[] | select(.path==$p) | .open_workspace_id // empty')
+  registered=$(git -C "$main_root" worktree list --porcelain | grep -Fx "worktree $wt_path" || true)
+  has_branch=0; git -C "$main_root" show-ref --verify --quiet "refs/heads/$branch" && has_branch=1
+
+  [[ -z "$registered" && ! -e "$wt_path" && $has_branch -eq 0 ]] && die "nothing to remove for '$name' ($wt_path, $branch)"
+
+  if [[ -n "$registered" && -d "$wt_path" ]]; then
+    dirty=$(git -C "$wt_path" status --porcelain | wc -l | tr -d ' ')
+    if (( dirty > 0 && !force )); then
+      git -C "$wt_path" status --short >&2
+      die "$wt_path has $dirty uncommitted change(s); re-run with --force to discard them"
+    fi
+  fi
+  if (( has_branch )); then
+    unpushed=$(git -C "$main_root" log --oneline "$branch" --not --remotes 2>/dev/null | wc -l | tr -d ' ')
+    (( unpushed > 0 )) && echo "note: $branch has $unpushed commit(s) not on any remote" >&2
+  fi
+
+  echo "will remove:" >&2
+  [[ -n "$ws_id" ]]     && echo "  herdr workspace $ws_id" >&2
+  [[ -n "$registered" ]] && echo "  git worktree + directory $wt_path" >&2
+  [[ -z "$registered" && -e "$wt_path" ]] && echo "  stray directory $wt_path (not a registered worktree)" >&2
+  (( has_branch && !keep_branch )) && echo "  local branch $branch (remote left untouched)" >&2
+  confirm "proceed?" || { echo "aborted" >&2; exit 1; }
+
+  force_flag=(); (( force )) && force_flag=(--force)
+  if [[ -n "$ws_id" ]]; then
+    herdr worktree remove --workspace "$ws_id" "${force_flag[@]}" >/dev/null
+  elif [[ -n "$registered" ]]; then
+    git -C "$main_root" worktree remove "${force_flag[@]}" "$wt_path"
+  elif [[ -e "$wt_path" ]]; then
+    (( force )) || die "$wt_path is not a registered worktree; re-run with --force to delete it"
+    rm -rf "$wt_path"
+  fi
+  git -C "$main_root" worktree prune
+  if (( has_branch && !keep_branch )); then
+    git -C "$main_root" branch -D "$branch" >/dev/null && echo "deleted local branch $branch" >&2
+  fi
+  [[ -e "$wt_path" ]] && die "$wt_path still exists"
+  echo "removed $name" >&2
+  exit 0
+fi
+
+# ---- create (idempotent) ---------------------------------------------------
+[[ "$wt_path" == "$main_root" ]] && die "'$name' resolves to the main checkout"
+
+# 1. git worktree: reuse a registered one, otherwise add it (reusing the branch if present).
+registered=$(git -C "$main_root" worktree list --porcelain | grep -Fx "worktree $wt_path" || true)
+if [[ -n "$registered" && -d "$wt_path" ]]; then
+  current=$(git -C "$wt_path" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "(detached)")
+  if [[ "$current" == "$branch" ]]; then
+    note "worktree $wt_path already exists on $branch; reusing it"
+  else
+    note "worktree $wt_path already exists but is on $current (expected $branch); reusing it as-is"
+  fi
+elif [[ -e "$wt_path" ]]; then
+  die "$wt_path exists but is not a registered worktree; move it aside or run 'herdr-wt rm $name --force'"
+else
+  if git -C "$main_root" show-ref --verify --quiet "refs/heads/$branch"; then
+    note "branch $branch already exists; checking it out (ignoring --base)"
+    git -C "$main_root" worktree add "$wt_path" "$branch"
+  elif git -C "$main_root" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+    note "branch $branch exists on origin; creating a tracking branch"
+    git -C "$main_root" worktree add --track -b "$branch" "$wt_path" "origin/$branch"
+  else
+    if [[ -z "$base" ]]; then
+      base=$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+      if [[ -z "$base" ]]; then
+        base="main"; note "HEAD in $repo_root is detached; branching from main"
+      else
+        note "branching $branch from $base (current branch of $repo_root)"
+      fi
+    fi
+    git -C "$main_root" rev-parse --verify --quiet "$base^{commit}" >/dev/null \
+      || die "base ref '$base' does not exist"
+    git -C "$main_root" worktree add -b "$branch" "$wt_path" "$base"
+  fi
+fi
+
+# 2. Herdr workspace: open returns the existing one when it is already open.
+out=$(herdr worktree open --cwd "$main_root" --path "$wt_path" --label "$branch" --focus)
+ws_id=$(jq -r '.result.workspace.workspace_id // empty' <<<"$out")
+pane_id=$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")
+already_open=$(jq -r '.result.already_open // false' <<<"$out")
+[[ -n "$ws_id" && -n "$pane_id" ]] || { echo "$out" >&2; die "unexpected response from herdr worktree open"; }
+if [[ "$already_open" == "true" ]]; then
+  note "workspace $ws_id ($branch) already open; reusing pane $pane_id"
+else
+  note "workspace $ws_id ($branch), pane $pane_id"
+fi
+
+# The root pane may already host an agent from an earlier run; leave it alone.
+pane_agent=$(herdr pane get "$pane_id" | jq -r '.result.pane.agent // empty')
+if [[ -n "$pane_agent" ]]; then
+  note "pane $pane_id already runs $pane_agent; skipping install and agent start"
+  echo "$wt_path"; exit 0
+fi
+
+wait_for_prompt() {  # wait until the pane's shell has finished init and shows its prompt
+  # Input typed during shell startup gets garbled or runs before rc files set PATH.
+  local i last
+  for i in {1..60}; do
+    last=$(herdr pane read "$pane_id" --source visible 2>/dev/null | grep -v '^\s*$' | tail -1 || true)
+    [[ "$last" =~ '[%$#>] ?$' ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# 3. Dependencies: run in the pane so progress is visible in the workspace.
+if (( run_install )); then
+  if [[ -f "$wt_path/pnpm-lock.yaml" ]] && command -v pnpm >/dev/null; then
+    note "running pnpm install in pane $pane_id…"
+    wait_for_prompt || die "pane $pane_id never reached a shell prompt"
+    # $? in the typed command echoes literally, so only the real result line matches [0-9]+.
+    # Machine-wide lock: parallel herdr-wt runs install one worktree at a time, keeping the
+    # concurrency spike off the endpoint scanner (macOS lockf, Linux flock; both ship with the OS).
+    herdr pane run "$pane_id" 'lock=${TMPDIR:-/tmp}/herdr-wt-pnpm-install.lock; if command -v lockf >/dev/null; then lockf -k "$lock" pnpm install --prefer-offline; elif command -v flock >/dev/null; then flock "$lock" pnpm install --prefer-offline; else pnpm install --prefer-offline; fi; echo "herdr-wt:install:$?"' >/dev/null
+    res=$(herdr pane wait-output "$pane_id" --regex 'herdr-wt:install:[0-9]+' \
+            --source recent-unwrapped --timeout 900000) \
+      || die "timed out waiting for pnpm install in pane $pane_id"
+    code=$(jq -r '.result.matched_line' <<<"$res" | sed 's/.*://')
+    if [[ "$code" != "0" ]]; then
+      note "pnpm install exited $code; leaving the pane at its prompt so you can inspect it"
+      start_agent=0
+    fi
+  else
+    note "no pnpm-lock.yaml (or pnpm missing); skipping install"
+  fi
+fi
+
+# 4. Agent.
+if (( start_agent )); then
+  agent_name=$(echo "$name" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-\n' '-' | cut -c1-32)
+  [[ "$agent_name" =~ ^[a-z] ]] || agent_name="wt-$agent_name"
+  note "starting $kind as '$agent_name'…"
+  wait_for_prompt || die "pane $pane_id never reached a shell prompt"
+  extra=("${agent_args[@]}")
+  # Claude answers SendMessage to its --name: make it the Herdr name unless the caller set one.
+  if [[ "$kind" == claude ]] && (( ! ${agent_args[(I)(--name|-n|--name=*)]} )); then
+    extra=(--name "$agent_name" "${extra[@]}")
+  fi
+  (( ${#extra[@]} )) && extra=(-- "${extra[@]}")
+  for _ in {1..30}; do
+    if res=$(herdr agent start "$agent_name" --kind "$kind" --pane "$pane_id" "${extra[@]}" 2>&1); then break; fi
+    [[ "$res" == *agent_pane_busy* ]] && { sleep 0.5; continue; }
+    die "$res"
+  done
+  [[ "$res" == *agent_pane_busy* ]] && die "pane $pane_id never became an available shell"
+fi
+echo "$wt_path"

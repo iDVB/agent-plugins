@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+/**
+ * PreToolUse hook (matcher `Bash`): never type into the pane the human is using.
+ *
+ * `herdr agent prompt`, `herdr agent send-keys`, `herdr pane send-text`, `herdr pane send-keys` and
+ * `herdr pane run` write keystrokes into a pane's input. If the human is halfway through typing a
+ * prompt there, the agent's text merges with theirs and Enter submits both. The human can only be
+ * typing in the UI-focused pane, so this denies those commands when their target pane is focused and
+ * names the route that never touches an input box: the `SendMessage` tool (the message arrives in
+ * the other session as a notice, and the human's draft is left alone).
+ *
+ * Allowed through (no output, normal permission flow):
+ *  - outside Herdr (HERDR_ENV != 1), or a command with `--machine` (another machine's focus);
+ *  - a target pane that is not focused (a fresh tab opened with --no-focus, a worker's tab);
+ *  - FLEET_ALLOW_PANE_INPUT=1 in the session's env (deliberate opt-out);
+ *  - any error asking Herdr about the target (this is a workflow rule, not a security boundary).
+ * Denied as well: a target given as a shell variable or substitution, since the guard can't check it.
+ *
+ * Only ever denies; never approves.
+ */
+import { execFileSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+
+export const OVERRIDE = 'FLEET_ALLOW_PANE_INPUT'
+
+export const REASON =
+  'That pane has focus, so the human may be typing in it: `herdr agent prompt` / `send-keys` / `pane send-text` / ' +
+  '`pane run` would mix your text into their draft and submit it. Send it with the SendMessage tool instead ' +
+  '(ListAgents for the name); it arrives as a notice and leaves their input alone. If the target is not in ' +
+  'ListAgents (another Claude account, or not Claude), use `fleet-msg send <name> "<text>"` (fleet mailbox). ' +
+  '`herdr agent prompt` is only for the first prompt into a pane you just opened with --no-focus. ' +
+  '(Override for a session: ' + OVERRIDE + '=1.)'
+
+export const REASON_UNRESOLVED =
+  'The target of this `herdr` input command is a shell variable or substitution, so the guard cannot check ' +
+  'whether the human is typing in that pane. Use the literal agent name or pane id, or send it with SendMessage.'
+
+const INPUT_CMD = /\bherdr\b((?:\s+--?[\w-]+(?:[ =](?!agent\b|pane\b)[^\s;&|]+)?)*)\s+(agent\s+(?:prompt|send-keys)|pane\s+(?:send-text|send-keys|run))\s+((?:"[^"]*"|'[^']*'|[^\s;&|])+)/g
+
+/**
+ * Every herdr input command in a shell string, with its raw target.
+ * @param {string} command
+ * @returns {{ verb: string, target: string, remote: boolean }[]}
+ */
+export function findInputCommands(command) {
+  const out = []
+  for (const m of String(command).matchAll(INPUT_CMD)) {
+    const target = m[3].replace(/^(["'])(.*)\1$/, '$2')
+    out.push({ verb: m[2].replace(/\s+/g, ' '), target, remote: /--machine\b/.test(m[1]) })
+  }
+  return out
+}
+
+/** Default focus lookup: `herdr pane get` for a pane id, `herdr agent get` for an agent name. */
+export function herdrFocused(target) {
+  const isPane = /^w[\w-]*:p[\w-]+$/.test(target)
+  const args = isPane ? ['pane', 'get', target] : ['agent', 'get', target]
+  const out = JSON.parse(execFileSync('herdr', args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }))
+  const node = isPane ? out?.result?.pane : out?.result?.agent
+  if (typeof node?.focused !== 'boolean') throw new Error('no focus field')
+  return node.focused
+}
+
+/**
+ * @param {{ toolName?: string, toolInput?: Record<string, unknown>, env: NodeJS.ProcessEnv,
+ *   isFocused?: (target: string) => boolean }} a
+ * @returns {{ verdict: 'allow' | 'deny', reason?: string }}
+ */
+export function decide({ toolName, toolInput = {}, env, isFocused = herdrFocused }) {
+  if (toolName !== 'Bash') return { verdict: 'allow' }
+  if (env.HERDR_ENV !== '1' || env[OVERRIDE] === '1') return { verdict: 'allow' }
+  const command = typeof toolInput.command === 'string' ? toolInput.command : ''
+  for (const { target, remote } of findInputCommands(command)) {
+    if (remote) continue
+    if (/[$`]/.test(target)) return { verdict: 'deny', reason: REASON_UNRESOLVED }
+    let focused
+    try {
+      focused = isFocused(target)
+    } catch {
+      continue
+    }
+    if (focused) return { verdict: 'deny', reason: REASON }
+  }
+  return { verdict: 'allow' }
+}
+
+async function main() {
+  let raw = ''
+  for await (const chunk of process.stdin) raw += chunk
+  const input = JSON.parse(raw || '{}')
+  const { verdict, reason } = decide({ toolName: input.tool_name, toolInput: input.tool_input, env: process.env })
+  if (verdict !== 'deny') return
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+    }),
+  )
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main().catch(() => process.exit(0))
+}
