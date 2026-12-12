@@ -49,7 +49,8 @@ long job would otherwise block you from reviewing.
 well-bounded work. Always pass full ids — `--model claude-opus-5-5`, `--model claude-sonnet-5` —
 because some accounts reject the bare `sonnet` alias.
 
-**Laptop limits:** at most **3–4 live workers** on a 16 GB machine. Each worker runs one heavy
+**Machine limit:** at most `maxLiveAgents` live agents at once (`fleet.config.json`; default **3**, about right
+for 16 GB). Each agent runs one heavy
 command (typecheck, test suite, build) at a time. Queue extra work rather than opening more tabs.
 
 ## 2. Worktrees — `/tree`

@@ -9,13 +9,13 @@
  *    context drops under the threshold), so a long session checkpoints before every compaction.
  *  - `precompact` (PreCompact): print what the compaction summary must keep (branch, owned paths, PRs and
  *    run ids, decisions, open questions, the checkpoint file).
- *  - `session` (SessionStart, matcher `compact`): tell the compacted session to re-read its checkpoint.
+ *  - `session` (SessionStart, `source` compact): tell the compacted session to re-read its checkpoint.
  *
  * The checkpoint file: `.fleet/park/<name>.md` for an agent on a brief (FLEET_ROLE=worker), else
  * `docs/handoffs/<branch>.md`. `/handoff` (the handoff skill) is still there when the person asks for a fresh pane.
  *
- * Hooks don't get the status line's `context_window`, so `stop` reads the last assistant message's usage from
- * the transcript (input + cache creation + cache read + output tokens).
+ * Works in Claude Code and Codex (same hook events and fields). Hooks don't get the context size, so `stop` reads the last usage from
+ * the transcript: Claude's last assistant usage (input + cache + output), or Codex's last `token_count` event.
  *
  * Env: FLEET_CHECKPOINT_TOKENS (default 200000; 0 disables; FLEET_HANDOFF_TOKENS is read as a fallback).
  * FLEET_CHECKPOINT_PCT / legacy FLEET_HANDOFF_PCT: a percent of the model's window, when no token count is
@@ -79,6 +79,21 @@ export function lastUsage(text) {
   const lines = text.split('\n')
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i]
+    // Codex rollout: {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":…}}}.
+    // Its input_tokens already include the cached part.
+    if (line.includes('"token_count"')) {
+      let ev
+      try {
+        ev = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const last = ev?.payload?.type === 'token_count' ? ev.payload.info?.last_token_usage : null
+      const tokens = (last?.input_tokens ?? 0) + (last?.output_tokens ?? 0)
+      if (tokens > 0)
+        return { model: undefined, tokens, window: ev.payload.info?.model_context_window }
+      continue
+    }
     if (!line.includes('"assistant"') || !line.includes('"usage"')) continue
     let entry
     try {
@@ -190,6 +205,8 @@ async function main(mode = process.argv[2] || 'stop') {
     return
   }
   if (mode === 'session') {
+    // Claude filters with the hook's `compact` matcher; Codex may run it on every start, so check `source`.
+    if (input.source && input.source !== 'compact') return
     process.stdout.write(afterCompact(file) + '\n')
     return
   }
@@ -197,7 +214,11 @@ async function main(mode = process.argv[2] || 'stop') {
   if (!input.transcript_path || !existsSync(input.transcript_path)) return
   const usage = lastUsage(readTail(input.transcript_path))
   if (!usage) return
-  const threshold = thresholdTokens(usage.model)
+  const env =
+    usage.window && !process.env.FLEET_CONTEXT_WINDOW
+      ? { ...process.env, FLEET_CONTEXT_WINDOW: String(usage.window) }
+      : process.env
+  const threshold = thresholdTokens(usage.model, env)
   const { tokens } = usage
 
   const stateDir = join(

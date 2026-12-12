@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -150,9 +150,47 @@ describe('hook process', () => {
     )
     assert.match(run({ FLEET_ROLE: 'worker' }, { cwd: dir }, 'session').stdout, /just compacted/)
   })
+  it('Codex: reads the last token_count event, and session mode skips a non-compact start', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ctx-'))
+    const t = join(dir, 'rollout.jsonl')
+    const tc = (input, output) =>
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            last_token_usage: {
+              input_tokens: input,
+              cached_input_tokens: input - 10,
+              output_tokens: output,
+            },
+            model_context_window: 475000,
+          },
+        },
+      })
+    writeFileSync(
+      t,
+      [tc(1000, 10), JSON.stringify({ type: 'response_item', payload: {} }), tc(225000, 500)].join(
+        '\n',
+      ) + '\n',
+    )
+    assert.deepEqual(lastUsage(require_text(t)), {
+      model: undefined,
+      tokens: 225500,
+      window: 475000,
+    })
+    const out = JSON.parse(
+      run({ CLAUDE_PLUGIN_DATA: dir }, { session_id: 'c1', transcript_path: t, cwd: dir }).stdout,
+    )
+    assert.match(out.reason, /226k tokens/)
+    assert.equal(run({}, { cwd: dir, source: 'startup' }, 'session').stdout, '')
+    assert.match(run({}, { cwd: dir, source: 'compact' }, 'session').stdout, /just compacted/)
+  })
   it('exits 0 silently on bad input', () => {
     const r = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8' })
     assert.equal(r.status, 0)
     assert.equal(r.stdout, '')
   })
 })
+
+const require_text = (p) => readFileSync(p, 'utf8')

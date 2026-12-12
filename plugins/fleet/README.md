@@ -60,6 +60,39 @@ Set the compaction size once for every session in `~/.claude/settings.json`:
 checkpoint at about 200k (Stop), tell the summary what to keep (PreCompact), and point the compacted session
 back at its checkpoint (SessionStart `compact`). `/handoff` is for when the person asks for a fresh pane.
 
+**Codex** gets the same checkpoints through its own plugin system and hooks. The repo carries a Codex
+marketplace (`.agents/plugins/marketplace.json`); fleet's root `plugin.json` points Codex at
+`hooks/codex.json` (trials at start, checkpoint before compaction, re-read after). Set up once:
+
+```bash
+codex plugin marketplace add iDVB/agent-plugins
+codex plugin add fleet@idvb
+```
+
+```toml
+# ~/.codex/config.toml
+model_auto_compact_token_limit = 250000
+
+[features]
+hooks = true
+```
+
+Then trust the plugin's hooks once in a Codex session with `/hooks` (Codex skips untrusted or changed hooks,
+so trust again after an update that changes them).
+
+## Harness support
+
+Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini where its CLI allows.
+
+| Piece                        | Claude Code        | Codex                                   | Notes                                                |
+| ---------------------------- | ------------------ | --------------------------------------- | ---------------------------------------------------- |
+| Context checkpoints          | `hooks/hooks.json` | `hooks/codex.json`                      | Same script; reads either transcript format          |
+| Trials at session start      | yes                | yes                                     |                                                      |
+| Skills                       | `skills/`          | `skills/` (plugin) or `.agents/skills/` | Some steps name Claude tools; Codex follows the text |
+| `fleet-msg`                  | inbox socket       | `codex queue`                           | Other harnesses: `--allow-typing` only               |
+| Pane input / subagent guards | yes                | not yet                                 | Codex tool names differ                              |
+| Usage footer                 | yes                | no                                      | Claude accounts only                                 |
+
 ## Usage footer
 
 For people with more than one Claude account on a machine (one config dir each). Herdr's tab bar shows

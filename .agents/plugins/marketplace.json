@@ -1,0 +1,12 @@
+{
+  "name": "idvb",
+  "interface": { "displayName": "Agent plugins" },
+  "plugins": [
+    {
+      "name": "fleet",
+      "source": { "source": "local", "path": "./plugins/fleet" },
+      "policy": { "installation": "AVAILABLE" },
+      "category": "Productivity"
+    }
+  ]
+}
