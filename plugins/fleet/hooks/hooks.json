@@ -1,5 +1,5 @@
 {
-  "description": "fleet: Agent-tool guard and pane-input guard inside Herdr, active trials at session start, auto-handoff at 40%+ context",
+  "description": "fleet: Agent-tool guard and pane-input guard inside Herdr, active trials at session start, context checkpoints before Claude Code compacts in place",
   "hooks": {
     "SessionStart": [
       {
@@ -14,6 +14,16 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/usage/setup.mjs\" hook; exit 0",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/context-checkpoint.mjs\" session; exit 0",
+            "timeout": 10
           }
         ]
       }
@@ -45,7 +55,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/context-handoff.mjs\"; exit 0",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/context-checkpoint.mjs\" stop; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/context-checkpoint.mjs\" precompact; exit 0",
             "timeout": 10
           }
         ]

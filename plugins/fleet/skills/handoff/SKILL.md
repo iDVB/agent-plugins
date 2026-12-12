@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Hand this session off to a fresh agent in a sibling Herdr pane — write docs/handoffs/<branch>.md (state, in-flight work, decisions, next steps), commit and push it, start the successor on that file, and have the successor close this pane. Use when the user says "handoff", "hand off this session", "context is getting full", "rotate the pane", "start a fresh session with this context", or invokes /handoff.
+description: Hand this session off to a fresh agent in a sibling Herdr pane — write docs/handoffs/<branch>.md (state, in-flight work, decisions, next steps), commit and push it, start the successor on that file, and have the successor close this pane. Use when the user says "handoff", "hand off this session", "rotate the pane", "start a fresh session with this context", or invokes /handoff. Not for a full context: sessions compact in place.
 argument-hint: '[notes for the successor] [-- <agent args, e.g. --model claude-sonnet-5>]'
 ---
 
@@ -14,21 +14,18 @@ handoff; the new pane is just where the successor reads it. Everything after ste
 **This skill never creates a worktree, branch, or Herdr workspace.** The successor runs in the same
 tree, on the same branch, in a sibling pane of the same workspace.
 
-**Are you a worker?** If you were started on a `.fleet/briefs/*.md` brief and report to a coordinator,
-you normally don't hand off: you run with `--autocompact` and compact in place, with your
-`.fleet/park/<name>.md` checkpoint current. Only when the coordinator orders a handoff (or you were
-started without `--autocompact`), follow **`references/worker-handoff.md`** instead of the steps
-below, then stop.
+**Only when the person asks for it** ("handoff", `/handoff`, "start a fresh session"). A full context is
+**not** a reason to hand off: every session, coordinator or agent, compacts in place (Claude Code's own
+auto-compaction, `autoCompactWindow` 250k, README § Context). Before that, this plugin's Stop hook
+(`scripts/context-checkpoint.mjs`) asks the session to update its checkpoint file (this document for a
+coordinator, `.fleet/park/<name>.md` for an agent on a brief) and carry on in the same pane.
 
-**Automatic:** this plugin's Stop hook (`scripts/context-handoff.mjs`) starts this skill by itself
-once a session's context reaches **250k tokens** (once per session; `FLEET_HANDOFF_TOKENS` sets the
-threshold, `0` disables it; the legacy `FLEET_HANDOFF_PCT` applies only when that is unset). Sessions
-started with `FLEET_ROLE=worker` are skipped. When it fires, finish or park the current step at a
-safe point first, and record any question still waiting on the user in the handoff document.
+**Are you an agent on a brief?** When the coordinator or the person orders a handoff, follow
+**`references/worker-handoff.md`** instead of the steps below, then stop.
 
 ## 0. Worker roster (coordinator only)
 
-Workers compact in place (`--autocompact`, coordinate §5), so they are **not** rotated with you.
+Agents on a brief compact in place, so they are **not** rotated with you.
 Before writing the document, list them for the step 1 roster. Skip outside Herdr.
 
 ```bash

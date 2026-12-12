@@ -13,13 +13,13 @@ implementation. Setup for a new machine: `${CLAUDE_PLUGIN_ROOT}/README.md`.
 
 Related skills — use them, don't re-derive them:
 
-| Skill                                                       | When                                                                   |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------- |
-| [`tree`](../tree/SKILL.md)                                  | Create / remove a branch worktree + Herdr workspace                    |
-| [`herdr`](../herdr/SKILL.md)                                | Fleet rules for Herdr; CLI reference via `herdr --skill`               |
-| [`handoff`](../handoff/SKILL.md)                            | Your context is filling up; rotate yourself (workers compact in place) |
-| [`park`](../park/SKILL.md) / [`unpark`](../unpark/SKILL.md) | Stop the whole fleet overnight and bring it back                       |
-| `fb` _(repo-provided, if present)_                          | Collect the human's page feedback into the repo while workers run      |
+| Skill                                                       | When                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------ |
+| [`tree`](../tree/SKILL.md)                                  | Create / remove a branch worktree + Herdr workspace                      |
+| [`herdr`](../herdr/SKILL.md)                                | Fleet rules for Herdr; CLI reference via `herdr --skill`                 |
+| [`handoff`](../handoff/SKILL.md)                            | The person asks for a fresh pane (a full context just compacts in place) |
+| [`park`](../park/SKILL.md) / [`unpark`](../unpark/SKILL.md) | Stop the whole fleet overnight and bring it back                         |
+| `fb` _(repo-provided, if present)_                          | Collect the human's page feedback into the repo while workers run        |
 
 References in this skill:
 
@@ -106,9 +106,10 @@ herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~
 `send-keys` / `send-text` whose target is a shell variable or `$(…)`, because it can't check whether that
 pane has focus. Create the tab, read the id it prints, then pass that id as written.
 
-- **`FLEET_ROLE=worker` and `--autocompact 250000`:** a worker compacts in place at 250k tokens and
-  the context-handoff Stop hook leaves it alone; it keeps its `.fleet/park/<name>.md` checkpoint
-  current, so compaction loses nothing. Coordinators start without either and hand off instead.
+- **`FLEET_ROLE=worker` and `--autocompact 250000`:** every session compacts in place at 250k tokens, the
+  coordinator too (README § Context). `FLEET_ROLE=worker` points the checkpoint hook at the agent's
+  `.fleet/park/<name>.md` instead of the branch's handoff document; `--autocompact` covers a machine
+  without `autoCompactWindow` set.
 - Going through the shell keeps any account shim or `claude` wrapper on `PATH`. The prompt sits in
   single quotes, so keep single quotes out of it (write session names bare or in double quotes).
 - **Fallback** when `pane run` can't be used: `herdr agent start <name> --kind claude --pane "$p"

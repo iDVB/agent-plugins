@@ -32,7 +32,7 @@ conflict. The repo's `AGENTS.md` (if any) applies throughout.
 
 ## Secrets
 
-- **Never create, copy, read or print a secret value.** To check that a secret *name* exists, use
+- **Never create, copy, read or print a secret value.** To check that a secret _name_ exists, use
   the repo's secret helper (names only; `AGENTS.md` or `fleet.config.json` says which). If a task needs a
   value set from a dashboard, fill the form, stop before Create, ask the human to click Create and copy it,
   then store it with the helper's `set NAME --from-clipboard` (never `pbpaste`). Otherwise write what is
@@ -58,7 +58,7 @@ conflict. The repo's `AGENTS.md` (if any) applies throughout.
   Report with the `SendMessage` tool, even if a brief names a pane. If the coordinator isn't in
   `ListAgents` (another Claude account) or you have no `SendMessage`, use
   `fleet-msg send <coordinator's Herdr name> "<report>"`.
-- **Findings go on the board** *(only if the repo has a `board` skill; otherwise report findings to the coordinator)*. When your job is to test, review or beta-test, file each problem as a
+- **Findings go on the board** _(only if the repo has a `board` skill; otherwise report findings to the coordinator)_. When your job is to test, review or beta-test, file each problem as a
   card with the `board` skill (`node scripts/board/board.mjs file …`). Report the card numbers, not
   the findings. Working a card: `board claim`, then comment the fix sha on it. Leave the status to
   the coordinator.
@@ -70,9 +70,10 @@ Keep **`.fleet/park/<your-name>.md`** current (create `.fleet/park/` if missing;
 a commit, a remote job started or finished, a decision, a blocker. Don't wait to be told to park.
 Then a park order, a crash or a compaction loses nothing.
 
-- You run with `--autocompact 250000` (and `FLEET_ROLE=worker`, so the context-handoff hook leaves
-  you alone): at 250k tokens Claude compacts in place and you carry on. After a compaction, re-read
-  your brief and your checkpoint before the next step.
+- You run with `--autocompact 250000` and `FLEET_ROLE=worker`: near 200k tokens the checkpoint hook asks you
+  to bring `.fleet/park/<name>.md` up to date, then at 250k Claude compacts in place and you carry on in the
+  same tab. Never hand off on your own. After a compaction, re-read your brief and your checkpoint before
+  the next step.
 - Leave an archived file in `.fleet/park/done/` alone; the coordinator moves old saves there.
 
 ## Trials
