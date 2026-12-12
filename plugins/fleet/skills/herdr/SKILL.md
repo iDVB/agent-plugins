@@ -38,7 +38,7 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
   Never run bare `herdr` (it opens the TUI). Read IDs from the JSON replies, never from examples.
 - **Never type into the focused pane.** A fleet hook refuses `herdr agent prompt` / `send-keys` and
   `pane send-text` / `send-keys` / `run` aimed at the focused pane: that is the human's half-written
-  prompt. Message agents with `SendMessage`, or `fleet-msg` across Claude accounts and harnesses.
+  prompt. Message agents with `SendMessage` (Claude to Claude) or `fleet-msg send` (every other pairing).
   Typing into a fresh pane you just created (`--no-focus`) is fine.
 - Use `--no-focus` for background work and `--current` (or an explicit ID) for targets. Close only
   what you opened. Never `herdr server stop` or kill the Herdr process.

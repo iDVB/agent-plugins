@@ -8,9 +8,9 @@
   "plugins": [
     {
       "name": "fleet",
-      "description": "Herdr fleet workflow: coordinate, handoff, park, unpark, tree, board, an agent mailbox, Herdr guards",
+      "description": "Herdr fleet workflow: coordinate, handoff, park, unpark, tree, board, fleet-msg messaging, Herdr guards",
       "source": "./plugins/fleet",
-      "version": "0.4.0"
+      "version": "0.5.0"
     },
     {
       "name": "guard",

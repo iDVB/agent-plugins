@@ -44,7 +44,7 @@ Keep `.fleet/park/<name>.md` current at every milestone (`worker-rules.md` § Ch
 ## Commit
 <"Commit with explicit paths when checks pass" | "Do not commit; leave changes uncommitted">
 
-## Report (SendMessage to the coordinator; if it is not in ListAgents: `fleet-msg send <coordinator> --from <you> "..."`. Never herdr prompt into its pane)
+## Report (SendMessage to the coordinator; if it is not in ListAgents: `fleet-msg send <coordinator's Herdr name> "..."`. Never herdr prompt into its pane)
 - Five lines max: what changed, checks and results, anything deferred
 - `git status --short -- <your paths>`
 - Open questions, or "none"

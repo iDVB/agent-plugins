@@ -1,7 +1,7 @@
 ---
 name: coordinate
 description: Coordinator protocol for multi-agent work — plan, split the work into disjoint file ownership, fan out named workers in visible Herdr tabs (Agent tool outside Herdr), brief them, collect SendMessage reports, review, integrate, push. Use when the user says "coordinate", "fan out", "spawn workers", "split this across agents", "run this as a coordinator", or invokes /coordinate.
-argument-hint: "[task or plan doc] [workers: name=model,...]"
+argument-hint: '[task or plan doc] [workers: name=model,...]'
 ---
 
 > **Paths:** `${CLAUDE_PLUGIN_ROOT}` is the **fleet** plugin root. Claude Code expands it. If you see it unexpanded (Codex or another agent reading this through `.agents/skills/`), it is the folder two levels above this `SKILL.md`.
@@ -13,13 +13,13 @@ implementation. Setup for a new machine: `${CLAUDE_PLUGIN_ROOT}/README.md`.
 
 Related skills — use them, don't re-derive them:
 
-| Skill | When |
-| --- | --- |
-| [`tree`](../tree/SKILL.md) | Create / remove a branch worktree + Herdr workspace |
-| [`herdr`](../herdr/SKILL.md) | Fleet rules for Herdr; CLI reference via `herdr --skill` |
-| [`handoff`](../handoff/SKILL.md) | Your context is filling up; rotate yourself (workers compact in place) |
-| [`park`](../park/SKILL.md) / [`unpark`](../unpark/SKILL.md) | Stop the whole fleet overnight and bring it back |
-| `fb` *(repo-provided, if present)* | Collect the human's page feedback into the repo while workers run |
+| Skill                                                       | When                                                                   |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------- |
+| [`tree`](../tree/SKILL.md)                                  | Create / remove a branch worktree + Herdr workspace                    |
+| [`herdr`](../herdr/SKILL.md)                                | Fleet rules for Herdr; CLI reference via `herdr --skill`               |
+| [`handoff`](../handoff/SKILL.md)                            | Your context is filling up; rotate yourself (workers compact in place) |
+| [`park`](../park/SKILL.md) / [`unpark`](../unpark/SKILL.md) | Stop the whole fleet overnight and bring it back                       |
+| `fb` _(repo-provided, if present)_                          | Collect the human's page feedback into the repo while workers run      |
 
 References in this skill:
 
@@ -107,8 +107,8 @@ herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~
 - Going through the shell keeps any account shim or `claude` wrapper on `PATH`. The prompt sits in
   single quotes, so keep single quotes out of it (write session names bare or in double quotes).
 - **Fallback** when `pane run` can't be used: `herdr agent start <name> --kind claude --pane "$p"
-  --timeout 20000 -- --name <name> --model <model-id> --autocompact 250000 --settings
-  '{"env":{"FLEET_ROLE":"worker"}}' '<first prompt>'`. It **times out** (it waits for an idle prompt
+--timeout 20000 -- --name <name> --model <model-id> --autocompact 250000 --settings
+'{"env":{"FLEET_ROLE":"worker"}}' '<first prompt>'`. It **times out** (it waits for an idle prompt
   and the agent is already working) and leaves the Herdr name unset. Treat it as started when
   `herdr agent list` shows a `working` agent on `$p`, then `herdr agent rename "$p" <name>`. Last
   resort for an agent that takes no positional prompt: `herdr agent prompt <name> "<prompt>" --wait`
@@ -130,12 +130,14 @@ as a tracked background task) instead of waiting for a message.
   pane a human may be typing in. The `herdr-input-guard` hook denies those commands when the target
   pane has focus. Briefs say "report with SendMessage to <session name>", never "or a herdr prompt"
   and never a pane id to type into.
-- **Agents on another Claude account, or not Claude, can't reach you with `SendMessage`** (it only
-  lists sessions on the same account). For them, start `fleet-msg wait <your Herdr name>` as a
-  **background** command; tell them to report with `fleet-msg send <your name> --from <their name> "<report>"`.
-  When mail lands the command exits and you are woken with it; handle it and start the wait again.
-  To message such an agent, `fleet-msg send <its name> ...` and tell it in its first prompt to keep
-  `fleet-msg wait <its name>` running in the background.
+- **Messaging rule.** A Claude agent messaging a Claude agent on the same account uses `SendMessage`
+  with the Claude session name `ListAgents` shows (it can differ from the Herdr name). Every other
+  pairing, or a session `ListAgents` doesn't show (another Claude account, Codex), uses
+  `fleet-msg send <herdr name> "<text>"`. Never `herdr agent prompt`. The receiver runs nothing: the
+  message arrives as a new turn, or between tool calls if it is busy, and its first line says how to
+  reply. A Codex agent's `fleet-msg send` needs approval to leave its sandbox (the sandbox blocks the
+  Herdr and Claude sockets), so the person sees one prompt per send; for a Codex worker also have it
+  write `.fleet/reports/<name>.md`.
 
 Outside Herdr: `Agent` tool with a kebab-case `name`, a one-line `description`, and a prompt that
 says "read `.fleet/briefs/<name>.md` and do that brief".

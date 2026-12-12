@@ -1,5 +1,5 @@
 {
-  "description": "fleet: Agent-tool guard and pane-input guard inside Herdr, active trials at session start, auto-handoff at 40%+ context, fleet-msg mail delivered at turn end",
+  "description": "fleet: Agent-tool guard and pane-input guard inside Herdr, active trials at session start, auto-handoff at 40%+ context",
   "hooks": {
     "SessionStart": [
       {
@@ -40,17 +40,6 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/fleet-msg-hook.mjs\"; exit 0",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
@@ -58,11 +47,6 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/context-handoff.mjs\"; exit 0",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/fleet-msg-hook.mjs\"; exit 0",
-            "timeout": 5
           }
         ]
       }

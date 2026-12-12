@@ -27,7 +27,7 @@ export const REASON =
   'That pane has focus, so the human may be typing in it: `herdr agent prompt` / `send-keys` / `pane send-text` / ' +
   '`pane run` would mix your text into their draft and submit it. Send it with the SendMessage tool instead ' +
   '(ListAgents for the name); it arrives as a notice and leaves their input alone. If the target is not in ' +
-  'ListAgents (another Claude account, or not Claude), use `fleet-msg send <name> "<text>"` (fleet mailbox). ' +
+  'ListAgents (another Claude account, or not Claude), or the target is Codex, use `fleet-msg send <name> "<text>"`. ' +
   '`herdr agent prompt` is only for the first prompt into a pane you just opened with --no-focus. ' +
   '(Override for a session: ' + OVERRIDE + '=1.)'
 

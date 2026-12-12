@@ -57,7 +57,7 @@ conflict. The repo's `AGENTS.md` (if any) applies throughout.
   `pane send-text` toward the coordinator or any focused pane (a hook denies it when the pane has focus).
   Report with the `SendMessage` tool, even if a brief names a pane. If the coordinator isn't in
   `ListAgents` (another Claude account) or you have no `SendMessage`, use
-  `fleet-msg send <coordinator name> --from <your name> "<report>"` (the fleet mailbox).
+  `fleet-msg send <coordinator's Herdr name> "<report>"`.
 - **Findings go on the board** *(only if the repo has a `board` skill; otherwise report findings to the coordinator)*. When your job is to test, review or beta-test, file each problem as a
   card with the `board` skill (`node scripts/board/board.mjs file …`). Report the card numbers, not
   the findings. Working a card: `board claim`, then comment the fix sha on it. Leave the status to
