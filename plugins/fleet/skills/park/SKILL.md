@@ -1,13 +1,13 @@
 ---
 name: park
 description: Park the whole agent fleet for the night: stop each agent at a safe point with its checkpoint current, close panes, record the roster in docs/handoffs/<branch>.md. Use for /park, "park", "park everything", "shut down for the night", "pause all agents", "save progress and stop"; resume with /unpark.
-argument-hint: "[grace minutes, default 0] [all] [notes for tomorrow]"
+argument-hint: "[grace minutes, default 0] [all] [keep] [notes for tomorrow]"
 ---
 
 # Park the fleet
 
 **Read [`references/procedure.md`](references/procedure.md) and follow it** (roster → park order → collect → close
-panes → save yourself → report).
+panes → save yourself → report → end your own session with `bin/session-end` unless `keep`).
 
 - **Never** commit or push agent code, deploy, merge or touch secrets while parking; agent changes stay as they are.
 - Agents keep `.fleet/park/<name>.md` current; an `idle` agent with one is already parked. Don't archive them.

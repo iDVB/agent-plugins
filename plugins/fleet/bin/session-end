@@ -1,0 +1,3 @@
+#!/bin/sh
+# session-end: end this agent session after its last reply (used by /park). See ../scripts/session-end.mjs.
+exec node "$(dirname "$0")/../scripts/session-end.mjs" "$@"

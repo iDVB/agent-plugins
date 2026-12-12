@@ -108,5 +108,9 @@ Worker save files under `.fleet/` are not committed.
 ## 6. Report and stop
 
 One short message to the user: the roster table with statuses, anything force-saved and why, remote
-jobs still running, the commit SHA, and "resume with `/unpark`". Then stop. Leave your own pane
-open; the user closes it (or it is reused by `/unpark`).
+jobs still running, the commit SHA, and "resume with `/unpark`".
+
+Then end your own session (#223), unless the user passed `keep`: run `${CLAUDE_PLUGIN_ROOT}/bin/session-end` as the
+last command of the turn and say nothing after it. It stops your agent CLI five seconds later, so the report shows
+first; the pane's shell stays, so the workspace never empties, and `/unpark` (or `claude --resume <name>`) picks the
+session up. With `keep`, stop and leave the session open.
