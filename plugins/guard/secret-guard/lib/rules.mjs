@@ -12,7 +12,6 @@
  */
 import { CONFIG } from './config.mjs'
 
-
 /** Commands that hand back a raw credential. Denied whatever the redirection. */
 const SECRET = CONFIG.secretCommands[0] ?? '<your secret helper>'
 
@@ -99,7 +98,8 @@ export const REVEAL_SHAPES = [
     id: 'wrangler-secret-bulk',
     re: /\bwrangler\s+secret(?::bulk)?\s+(?:put|bulk)\b/,
     why: 'takes a secret value on the command line or stdin',
-    instead: 'store it in Doppler and sync it to Cloudflare — never pass a value to wrangler directly',
+    instead:
+      'store it in Doppler and sync it to Cloudflare — never pass a value to wrangler directly',
   },
   {
     id: 'env-dump',
@@ -144,11 +144,53 @@ export const WRITE_FIELDS = ['content', 'new_string', 'new_source', 'newString']
  * the output redactor rather than by this list.
  */
 export function commandSegments(command) {
-  const unquoted = String(command)
+  const unquoted = dropDataHeredocs(String(command))
     .replace(/'[^']*'/g, ' ')
     .replace(/"(?:[^"\\]|\\.)*"/g, ' ')
   return unquoted
     .split(/(?:\|\||&&|[;\n|&]|\$\(|\)|`)+/)
     .map((s) => s.trim())
     .filter(Boolean)
+}
+
+/** Programs that run a heredoc body as commands: its lines stay in the segment check. */
+const SHELLS = /^(?:(?:\S*\/)?(?:env\s+)?)?(?:ba|z|da|k|fi)?sh$|^(?:ssh|eval|xargs|source|\.)$/
+
+/**
+ * Remove heredoc bodies that are data: a commit message, a PR body, a file being written. Without
+ * this, `git commit -F - <<EOF` with a message that QUOTES a denied command is denied, because the
+ * segments split on newlines (#126). A body stays when it feeds a shell (`bash <<EOF`, `ssh host
+ * <<EOF`) or the line pipes into one (`cat <<EOF | sh`); an unterminated body stays too.
+ */
+export function dropDataHeredocs(command) {
+  const lines = command.split('\n')
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    out.push(line)
+    const opens = [...line.matchAll(/<<-?\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][\w.-]*))/g)]
+    if (!opens.length || /<<</.test(line)) continue
+    const before = line
+      .slice(0, opens[0].index)
+      .split(/\|\||&&|[;|&(]/)
+      .pop()
+      .trim()
+    const prog = before.split(/\s+/).find((w) => w && !/^\w+=/.test(w)) ?? ''
+    const pipesToShell = /\|\s*(?:\S*\/)?(?:env\s+)?(?:ba|z|da|k)?sh\b/.test(
+      line.slice(opens[0].index),
+    )
+    const keep = SHELLS.test(prog.replace(/^.*\//, '')) || pipesToShell
+    let j = i + 1
+    for (const m of opens) {
+      const delim = m[1] ?? m[2] ?? m[3]
+      const strip = line.slice(m.index).startsWith('<<-')
+      let k = j
+      while (k < lines.length && (strip ? lines[k].replace(/^\t+/, '') : lines[k]) !== delim) k++
+      if (k >= lines.length) return command // unterminated: check everything
+      for (let n = j; n <= k; n++) out.push(keep || n === k ? lines[n] : '')
+      j = k + 1
+    }
+    i = j - 1
+  }
+  return out.join('\n')
 }
