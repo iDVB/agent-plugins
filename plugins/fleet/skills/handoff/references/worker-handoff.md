@@ -19,7 +19,7 @@ the coordinator; parallel worker handoffs would overwrite each other.
 3. **Bring `.fleet/park/<your-name>.md` up to date** (the checkpoint you keep anyway; sections in
    `<fleet>/skills/park/references/worker-park.md` step 4) and add a **Coordinator** line: the
    coordinator's session name you report to.
-4. **Start the successor** as `SKILL.md` step 3 (sibling pane; Claude name `$name` at once, Herdr
+4. **Start the successor** as [`procedure.md`](procedure.md) step 3 (sibling pane; Claude name `$name` at once, Herdr
    name `${name}-next`; same model), as a worker that compacts in place:
 
    ```bash
@@ -28,7 +28,7 @@ the coordinator; parallel worker handoffs would overwrite each other.
    ```
 
    Verify it took (`herdr agent get <name>-next` shows `working`), same recovery steps as
-   `SKILL.md` step 3.
+   [`procedure.md`](procedure.md) step 3.
 
 5. **Reply and stop:** SendMessage the coordinator `handed off <name> → pane <new> ·
 .fleet/park/<name>.md`. Never `herdr agent prompt` / `send-keys` toward the coordinator's pane.

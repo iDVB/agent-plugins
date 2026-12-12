@@ -9,7 +9,7 @@ import { loadPrivateKey, repliesPath, signReply, unsignedReply } from './lib/rep
 
 import { configRepo } from './repo.mjs'
 
-// The /board watch pane: renders a JSON state file (see SKILL.md → State file) and answers cards.
+// The /board watch pane: renders a JSON state file (see references/watch.md → State file schema) and answers cards.
 //   node status-pane.mjs <state.json>           full-screen pane that redraws when the file changes
 //   node status-pane.mjs --print <state.json>   the same board once, as Markdown, for chat outside Herdr
 // Keys: wheel, ↑/↓ or j/k, PgUp/PgDn or space/b, g/Home, G/End scroll; Tab/Shift-Tab or n/p select a card that

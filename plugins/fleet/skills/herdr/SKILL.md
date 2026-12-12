@@ -1,6 +1,6 @@
 ---
 name: herdr
-description: 'The fleet rules for Herdr (CLI reference: `herdr --skill`) for where agents and commands run. Load whenever you are inside Herdr (HERDR_ENV=1) and about to start another agent (research, review, a worker, any side task), run a command in another pane, or open a tab, pane, workspace or worktree — and whenever the user mentions Herdr panes, tabs or workspaces.'
+description: 'Fleet rules for where agents and commands run inside Herdr (CLI reference: `herdr --skill`). Load inside Herdr before starting another agent, running a command in another pane, or opening a tab, pane, workspace or worktree.'
 ---
 
 > The fleet rules for Herdr. The CLI reference is not copied here: run `herdr --skill`, which prints

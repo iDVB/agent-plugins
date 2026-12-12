@@ -1,6 +1,6 @@
 ---
 name: doppler
-description: Secrets in a repo that keeps them in Doppler (a doppler.yaml at the root) — never seeing a value, getting secrets into a command with doppler run, dev vs prod configs, per-checkout service tokens, which account is logged in, references between secrets, and saving a token the person makes in a dashboard. Load before adding, checking or using any secret, API token or credential, before deploy work, or on a Doppler auth error. Not for repos without a doppler.yaml.
+description: Secrets in a repo with a doppler.yaml: never seeing a value, doppler run, dev vs prod configs, service tokens, saving a dashboard token. Load before any secret, token or deploy work, or on a Doppler auth error.
 ---
 
 > **Paths:** `${CLAUDE_PLUGIN_ROOT}` is the **guard** plugin root. Claude Code expands it. If you see it unexpanded

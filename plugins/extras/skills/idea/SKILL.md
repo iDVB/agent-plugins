@@ -1,6 +1,6 @@
 ---
 name: idea
-description: Record a product or feature idea in the project's plan doc (a short section plus a line in the Later row), reply in one line ending "Agent on it? y/n" — on y, open a new Herdr tab named after the idea with a fresh agent whose only first output is its opinion (feasibility, complexity, worth it, recommendation), then it waits. Use when the user invokes /idea, or says "add this idea to the plan", "put that in the plan as an idea", "note this idea".
+description: Record a product or feature idea in the project's plan doc and offer an agent to give its opinion. Use on /idea or "add this idea to the plan".
 argument-hint: "<the idea, in the user's words>"
 ---
 

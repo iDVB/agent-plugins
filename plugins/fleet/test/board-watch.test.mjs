@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createTrust } from '../skills/board/lib/trust.mjs'
-import { check, parseWatchArgs } from '../skills/board/watch.mjs'
+import { REPLY_REMINDER, check, parseWatchArgs, reportLines } from '../skills/board/watch.mjs'
 
 const PERMS = { writer: 'write', stranger: 'read' }
 const trust = createTrust(
@@ -129,7 +129,26 @@ test('a PR title shows only for an author with write access', async () => {
 
 test('parseWatchArgs: the state file is found with or without --every', () => {
   assert.deepEqual(parseWatchArgs(['s.json']), { mark: false, every: 60, file: 's.json' })
-  assert.deepEqual(parseWatchArgs(['--every', '30', 's.json']), { mark: false, every: 30, file: 's.json' })
-  assert.deepEqual(parseWatchArgs(['s.json', '--every', '30']), { mark: false, every: 30, file: 's.json' })
+  assert.deepEqual(parseWatchArgs(['--every', '30', 's.json']), {
+    mark: false,
+    every: 30,
+    file: 's.json',
+  })
+  assert.deepEqual(parseWatchArgs(['s.json', '--every', '30']), {
+    mark: false,
+    every: 30,
+    file: 's.json',
+  })
   assert.deepEqual(parseWatchArgs(['--mark', 's.json']), { mark: true, every: 60, file: 's.json' })
+})
+
+test('reportLines: every report ends with the one-line chat-reply reminder; no report, no reminder', () => {
+  assert.deepEqual(reportLines([]), [])
+  const out = reportLines(['CHANGED #5', 'NEW #6'])
+  assert.deepEqual(out.slice(0, 2), ['CHANGED #5', 'NEW #6'])
+  assert.equal(out.at(-1), REPLY_REMINDER)
+  assert.match(REPLY_REMINDER, /^-- reply:/)
+  assert.match(REPLY_REMINDER, /--mark/)
+  assert.match(REPLY_REMINDER, /UNTRUSTED/)
+  assert.ok(!REPLY_REMINDER.includes('\n'))
 })

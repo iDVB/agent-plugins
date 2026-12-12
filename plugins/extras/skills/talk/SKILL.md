@@ -1,6 +1,6 @@
 ---
 name: talk
-description: Give this agent a voice — speak short spoken replies through the local voice server (Kokoro on the Mac, macOS `say` fallback) while the person talks back by dictation. Use when the user says "talk to me", "voice on", "speak your replies", "conversation mode", or invokes /talk. `/talk off` stops it.
+description: Speak short replies through the local voice server while the person dictates. Use on /talk, "talk to me" or "voice on"; `/talk off` stops it.
 ---
 
 > **Paths:** `${CLAUDE_PLUGIN_ROOT}` is the **extras** plugin root. Claude Code expands it. If you see it unexpanded (Codex or another agent reading this through `.agents/skills/`), it is the folder two levels above this `SKILL.md`.

@@ -1,6 +1,6 @@
 ---
 name: unpark
-description: Resume a fleet parked with /park — read the Parked fleet table in docs/handoffs/<branch>.md, check remote jobs, restart each worker in a fresh Herdr pane on its original brief plus its .fleet/park save file, and pick the coordinator back up. Use when the user says "unpark", "resume the fleet", "wake the agents", "pick up where we left off" after a park, or invokes /unpark.
+description: Resume a fleet parked with /park: restart each agent on its brief and save file, then pick the coordinator back up. Use on /unpark, "resume the fleet" or "wake the agents".
 argument-hint: "[only <name,name>] [skip <name,name>]"
 ---
 

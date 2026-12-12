@@ -13,7 +13,9 @@ const FILE = `# Trials
 
 ## idle-notice
 Status: active
+- Started: 2026-12-11
 - New way: SendMessage notify_when_idle.
+- Edge: same account only.
 
 ## one-name
 Status: planned
@@ -36,13 +38,14 @@ test('path: env override, then XDG, then ~/.config', () => {
 test('only active sections, without their Status line', () => {
   const a = activeTrials(FILE)
   assert.equal(a.length, 1)
-  assert.match(a[0], /^## idle-notice\n- New way/)
+  assert.match(a[0], /^## idle-notice\n- Started/)
 })
 
 test('prints the rule and active trials; nothing when missing or none active', () => {
   const out = context({ FLEET_TRIALS_FILE: write(FILE) })
   assert.match(out, /keep trying, or go back\?/)
-  assert.match(out, /## idle-notice/)
+  assert.match(out, /^- idle-notice \(since 2026-12-11\): SendMessage notify_when_idle\.$/m)
+  assert.doesNotMatch(out, /Edge: same account/)
   assert.doesNotMatch(out, /one-name|old-thing/)
   assert.equal(context({ FLEET_TRIALS_FILE: '/nonexistent/trials.md' }), '')
   assert.equal(context({ FLEET_TRIALS_FILE: write('## a\nStatus: planned\n') }), '')

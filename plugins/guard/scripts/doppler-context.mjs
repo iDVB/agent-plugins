@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SessionStart: in a repo with a `doppler.yaml`, tell the agent in a few lines that secrets live in Doppler and
+ * SessionStart: in a repo with a `doppler.yaml`, tell the agent in one line that secrets live in Doppler and
  * which skill to load; warn when the file points this folder at a prod config. Prints nothing elsewhere.
  */
 import { readFileSync } from 'node:fs'
@@ -30,8 +30,7 @@ export function context(start) {
   const helper = typeof doppler.helper === 'string' && doppler.helper ? doppler.helper : 'secret'
   const scope = setup.project && setup.config ? ` (doppler.yaml: ${setup.project}/${setup.config})` : ''
   const lines = [
-    `Doppler repo${scope}: secrets live in Doppler. Before adding, checking or using a secret or token, or on an auth error, load the guard:doppler skill.`,
-    `- Never read, print or paste a value; run commands that need secrets under ${helper ? `\`${helper} run --\` or ` : ''}\`doppler run --\`.`,
+    `Doppler repo${scope}: never read, print or paste a secret value; run commands that need one under ${helper ? `\`${helper} run --\` or ` : ''}\`doppler run --\`. Load guard:doppler before secret, token or deploy work, or on an auth error.`,
   ]
   if (setup.config && PROD.test(setup.config)) {
     lines.push(

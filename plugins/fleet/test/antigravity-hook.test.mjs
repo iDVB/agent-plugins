@@ -32,7 +32,7 @@ describe('antigravity adapter', () => {
     const file = join(dir, 'trials.md')
     writeFileSync(file, '## t1\nStatus: active (2026-12-12)\n- New way: x\n')
     const out = handle('trials', {}, { FLEET_TRIALS_FILE: file })
-    assert.match(out.injectSteps[0].systemMessage.systemMessage, /## t1/)
+    assert.match(out.injectSteps[0].systemMessage.systemMessage, /^- t1: x$/m)
     assert.deepEqual(handle('trials', {}, { FLEET_TRIALS_FILE: join(dir, 'none.md') }), {})
   })
 })

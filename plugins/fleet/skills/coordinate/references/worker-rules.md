@@ -59,7 +59,7 @@ conflict. The repo's `AGENTS.md` (if any) applies throughout.
   `ListAgents` (another Claude account) or you have no `SendMessage`, use
   `fleet-msg send <coordinator's Herdr name> "<report>"`.
 - **Findings go on the board** _(only if the repo has a `board` skill; otherwise report findings to the coordinator)_. When your job is to test, review or beta-test, file each problem as a
-  card with the `board` skill (`node scripts/board/board.mjs file …`). Report the card numbers, not
+  card with the `board` skill (`board file …`). Report the card numbers, not
   the findings. Working a card: `board claim`, then comment the fix sha on it. Leave the status to
   the coordinator.
 
