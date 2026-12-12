@@ -1,0 +1,17 @@
+{
+  "guard-session": {
+    "SessionStart": [
+      { "type": "command", "command": "node ./scripts/antigravity-hook.mjs session", "timeout": 20 }
+    ]
+  },
+  "guard-secret-agent": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|view_file_outline|view_code_item|grep_search|list_dir|find_by_name|mcp_.*",
+        "hooks": [
+          { "type": "command", "command": "node ./scripts/antigravity-hook.mjs pre", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

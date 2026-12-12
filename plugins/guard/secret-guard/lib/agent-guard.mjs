@@ -957,6 +957,21 @@ export const CLAUDE_SETTINGS_PATH = /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.
 /** Code that writes, copies, moves or links files. */
 const CODE_WRITES = /\b(?:open\s*\([^)]*["'`][wa+x]|write(?:File|FileSync|_text|_bytes)?|append(?:File|FileSync)?|copy(?:file|2|File)?|rename|move|symlink|link|truncate|fs\.\w*[Ww]rite|Path\s*\()/
 
+/** Interpreters whose backtick strings are not string literals (ruby/perl/php run them; python, osascript have none). */
+const NO_BACKTICK_STRINGS = /^(?:python[\d.]*|perl|ruby|php|osascript)$/
+
+/** String literals in `code` that name a git config or Claude settings path, as `[match, path]` pairs. */
+function codePathLiterals(code, lang) {
+  const quotes = NO_BACKTICK_STRINGS.test(lang) ? ['"', "'"] : ['"', "'", '`']
+  const out = []
+  for (const q of quotes) {
+    const body = `[^${q}\\n]*`
+    const re = new RegExp(`${q}(${body}(?:\\.git\\/(?:config|worktrees\\/${body})|\\.gitconfig|git\\/config|\\.claude\\/settings${body}|fleet\\.config\\.json|\\.config\\/fleet\\/config\\.json)${body})${q}`, 'g')
+    out.push(...code.matchAll(re))
+  }
+  return out
+}
+
 function inspectCode(code, state, depth, lang = '') {
   // Backticks run a command only in ruby, perl and php (in JS they are template strings).
   const backticksRun = /^(?:ruby|perl|php)$/.test(lang)
@@ -966,8 +981,10 @@ function inspectCode(code, state, depth, lang = '') {
   if (octo) ask(state, prAsk('code-pr-write', octo[1] === 'merge' ? 'merge' : 'approve', null, null, `inline code (pulls.${octo[1]})`))
   if (GQL_MUTATIONS.test(code)) deny('code-github-write', 'inline code contains a GitHub GraphQL mutation that writes refs or changes repo settings')
   if ((/\bmutation\b/.test(code) && /graphql/i.test(code)) || GQL_ASK.test(code)) graphqlCheck(code, 'inline code (GraphQL)', 'code-github-write', state)
-  // Writing a git config or Claude settings file from code (open(..., 'a'), writeFileSync, …).
-  for (const m of code.matchAll(/["'`]([^"'`\n]*(?:\.git\/(?:config|worktrees\/[^"'`\n]*)|\.gitconfig|git\/config|\.claude\/settings[^"'`\n]*|fleet\.config\.json|\.config\/fleet\/config\.json)[^"'`\n]*)["'`]/g)) {
+  // Writing a git config or Claude settings file from code (open(..., 'a'), writeFileSync, …). A path
+  // is a whole string literal: both ends the same quote, and a backtick quotes only in JavaScript (or
+  // unknown code), so markdown `fleet.config.json` inside a python string is text, not a path (#178).
+  for (const m of codePathLiterals(code, lang)) {
     if ((GIT_CONFIG_PATH.test(m[1]) || CLAUDE_SETTINGS_PATH.test(m[1])) && CODE_WRITES.test(code)) {
       if (CLAUDE_SETTINGS_PATH.test(m[1])) settingsWriteDeny(m[1])
       deny('git-config-write', `inline code writes ${m[1]} (a git config file can set a credential helper); change git config only with git config <key> <value>`)

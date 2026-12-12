@@ -19,3 +19,10 @@ their hooks only run for people who install them.
 
 `idea`'s agent tab needs [Herdr](https://herdr.dev). `talk` needs `node`, plus Herdr for the server tab
 or a terminal of your own.
+
+## Harness support
+
+| Piece                     | Claude Code        | Codex              | Antigravity (`agy`) |
+| ------------------------- | ------------------ | ------------------ | ------------------- |
+| `talk`, `idea` skills     | yes                | yes                | yes                 |
+| Stop speech on new prompt | `hooks/hooks.json` | `hooks/codex.json` | no                  |

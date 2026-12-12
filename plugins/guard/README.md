@@ -1,6 +1,6 @@
 # guard
 
-Guard rails for coding agents in Claude Code: secrets stay out of the transcript, merges and workflow
+Guard rails for coding agents in Claude Code and Codex: secrets stay out of the transcript, merges and workflow
 runs need a yes from the human, and settings, credential stores and the clipboard are off limits.
 Works on its own or with [`fleet`](../fleet/README.md).
 
@@ -13,6 +13,40 @@ Works on its own or with [`fleet`](../fleet/README.md).
 
 Register it once. If the same hooks also load from a project's Claude settings or from another plugin,
 every call runs them twice.
+
+**Codex** loads the same guard scripts through its own plugin system: the root `plugin.json` points it
+at `hooks/codex.json`, which runs them with `--harness codex`. Set up once, then trust the plugin's
+hooks with `/hooks` in Codex:
+
+```bash
+codex plugin marketplace add iDVB/agent-plugins
+codex plugin add guard@idvb
+```
+
+**Antigravity** (`agy`, Gemini CLI's successor) reads the same root `plugin.json` and hooks only from the
+root `hooks.json` (its named-hook format). Those run `scripts/antigravity-hook.mjs`, which maps Antigravity's
+tool calls to the Claude shape, runs the same `pretooluse.mjs` and maps the answer back:
+
+```bash
+agy plugin install <path to plugins/guard>
+agy plugin validate <path to plugins/guard>   # the hooks/hooks.json warning is expected: that file is Claude's
+```
+
+## Harness support
+
+| Piece | Claude Code | Codex | Antigravity | Notes |
+| --- | --- | --- | --- | --- |
+| Self-test at session start | `hooks/hooks.json` | `hooks/codex.json` | `hooks.json` | Same script; Codex with `--harness codex`, Antigravity through the adapter (a system message only if it fails) |
+| Secret guard: block value-printing commands, filter output | yes | yes | yes | Each rewrites the shell command to run through the filter (`updatedInput`; Antigravity `overwrite.CommandLine`) |
+| Secret guard: redact tool output | `updatedOutput` | block with the redacted text | no | Codex can't replace a result, so the hook blocks it and its reason is the result with values replaced (shell and MCP results; Codex reads files through the shell). Antigravity's PostToolUse can neither change nor block a result; the shell rewrite above still filters commands that can print a secret |
+| Agent guard: deny settings, prod, credential stores, clipboard | yes | yes | yes | Codex: shell, `apply_patch`, MCP. Antigravity: `run_command`, file tools (`write_to_file`, `replace_file_content`, `view_file`, `grep_search`, `list_dir`, …), `mcp_*` |
+| Agent guard: merges, approvals, workflow runs, Doppler writes | yes/no prompt | denied; the person runs it | yes/no prompt (`force_ask`) | Codex has no `ask`, so the agent shows the person the details and they run the command. Antigravity asks every time, ignoring "Always Allow" |
+| File writes (settings, git config, credentials in text) | Write/Edit | `apply_patch` | `write_to_file`, `replace_file_content` | Codex: every file the patch adds, updates or moves to |
+| No objection | no output | no output | `ask` | Antigravity reads `{}` as a deny and has no "no opinion", so the guard answers `ask` (its normal approval flow) and never `allow` |
+| Cloudflare MCP guard | yes | yes | not yet | Same script, deny only; Antigravity MCP tool names (`mcp_<server>_<tool>`) not mapped yet |
+| Browser guard | yes | not yet | not yet | Only Claude's browser tools are covered |
+| Doppler reminder and skill | yes | yes | yes | |
+| Tools (`secret`, `agent-gh`, `cred-audit`) | yes | on PATH if you add `bin/` | on PATH if you add `bin/` | Plain CLIs |
 
 ## What's in it
 

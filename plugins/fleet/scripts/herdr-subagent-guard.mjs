@@ -13,6 +13,9 @@
  *    they don't edit files and end with the turn. Still denied when the call asks for a background
  *    run (`run_in_background: true`), so nothing outlives a killed parent.
  *
+ * Codex (`spawn_agent`, hooks/codex.json): its subagents get every tool the parent has and there is
+ * no read-only type, so inside Herdr every spawn_agent is denied (same override).
+ *
  * Only ever denies; never approves. Any error of its own lets the call through (exit 0, no
  * output): this is a workflow rule, not a security boundary.
  */
@@ -35,14 +38,22 @@ export const REASON =
   'Worker: do not spawn agents; ask your coordinator for a tab with SendMessage. ' +
   'Or do the work yourself. (Override for a session: ' + OVERRIDE.at(-1) + '=1.)'
 
+export const CODEX_REASON =
+  'Inside Herdr, side agents run in a visible, named Herdr tab, not as a hidden spawn_agent subagent ' +
+  '(Codex subagents get every tool, so none count as read-only lookups). Do the work yourself, or ask the ' +
+  'coordinator for a tab (fleet-msg send <coordinator> --from <you> "..."). (Override for a session: ' +
+  OVERRIDE.at(-1) + '=1.)'
+
 /**
  * @param {{ toolName?: string, toolInput?: Record<string, unknown>, env: NodeJS.ProcessEnv }} a
  * @returns {'allow' | 'deny'}
  */
 export function decide({ toolName, toolInput = {}, env }) {
-  if (toolName !== 'Agent' && toolName !== 'Task') return 'allow'
+  const codex = toolName === 'spawn_agent'
+  if (toolName !== 'Agent' && toolName !== 'Task' && !codex) return 'allow'
   if (env.HERDR_ENV !== '1') return 'allow'
   if (OVERRIDE.some((n) => env[n] === '1')) return 'allow'
+  if (codex) return 'deny'
   const type = typeof toolInput.subagent_type === 'string' ? toolInput.subagent_type : ''
   if (ALLOWED_TYPE_PREFIXES.some((p) => type.startsWith(p))) return 'allow'
   if (READ_ONLY_TYPES.includes(type) && toolInput.run_in_background !== true) return 'allow'
@@ -60,7 +71,7 @@ async function main() {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: REASON,
+        permissionDecisionReason: input.tool_name === 'spawn_agent' ? CODEX_REASON : REASON,
       },
     }),
   )

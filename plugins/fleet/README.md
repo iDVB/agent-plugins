@@ -13,6 +13,8 @@ Install it with [`guard`](../guard/README.md) for the secret, merge and browser 
 /plugin install extras@idvb     # optional: talk, idea
 ```
 
+Codex and Antigravity: see [Harness support](#harness-support).
+
 ## What's in it
 
 | Part                         | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -82,16 +84,24 @@ so trust again after an update that changes them).
 
 ## Harness support
 
-Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini where its CLI allows.
+Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini (now Antigravity, `agy`) where its CLI allows.
 
-| Piece                        | Claude Code        | Codex                                   | Notes                                                |
-| ---------------------------- | ------------------ | --------------------------------------- | ---------------------------------------------------- |
-| Context checkpoints          | `hooks/hooks.json` | `hooks/codex.json`                      | Same script; reads either transcript format          |
-| Trials at session start      | yes                | yes                                     |                                                      |
-| Skills                       | `skills/`          | `skills/` (plugin) or `.agents/skills/` | Some steps name Claude tools; Codex follows the text |
-| `fleet-msg`                  | inbox socket       | `codex queue`                           | Other harnesses: `--allow-typing` only               |
-| Pane input / subagent guards | yes                | not yet                                 | Codex tool names differ                              |
-| Usage footer                 | yes                | no                                      | Claude accounts only                                 |
+| Piece                        | Claude Code        | Codex                                   | Antigravity (`agy`)            | Notes                                                        |
+| ---------------------------- | ------------------ | --------------------------------------- | ------------------------------ | ------------------------------------------------------------ |
+| Context checkpoints          | `hooks/hooks.json` | `hooks/codex.json`                      | no                             | Antigravity has no compaction hook or token count (yet)      |
+| Trials at session start      | yes                | yes                                     | root `hooks.json`              | Antigravity: injected as a system message                    |
+| Skills                       | `skills/`          | `skills/` (plugin) or `.agents/skills/` | `skills/` (plugin)             | Some steps name Claude tools; others follow the text         |
+| `fleet-msg`                  | inbox socket       | `codex queue`                           | `--allow-typing` only          |                                                              |
+| Pane input guard             | yes                | yes                                     | yes (`run_command`)            | Same script; Antigravity through `scripts/antigravity-hook.mjs` |
+| Subagent guard (inside Herdr)| `Agent`/`Task`     | `spawn_agent` (all denied)              | no                             | Codex subagents get every tool, so none count as read-only   |
+| Usage footer                 | yes                | no                                      | no                             | Claude accounts only                                         |
+
+Each harness reads its own files: Claude Code `.claude-plugin/plugin.json` + `hooks/hooks.json`; Codex the root
+`plugin.json` → `hooks/codex.json`; Antigravity the root `plugin.json` + root `hooks.json` (its named-hook format).
+
+**Antigravity** (Google's successor to the Gemini CLI, `agy`) can't add a third-party marketplace, so install from a
+checkout of [iDVB/agent-plugins](https://github.com/iDVB/agent-plugins): `agy plugin install <checkout>/plugins/fleet`
+(also `guard`, `extras`); `agy plugin validate <dir>` shows what it loads. Reinstall after a pull.
 
 ## Usage footer
 

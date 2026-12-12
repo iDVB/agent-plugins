@@ -1,11 +1,40 @@
 {
   "name": "idvb",
-  "interface": { "displayName": "Agent plugins" },
+  "interface": {
+    "displayName": "Agent plugins"
+  },
   "plugins": [
     {
       "name": "fleet",
-      "source": { "source": "local", "path": "./plugins/fleet" },
-      "policy": { "installation": "AVAILABLE" },
+      "source": {
+        "source": "local",
+        "path": "./plugins/fleet"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "guard",
+      "source": {
+        "source": "local",
+        "path": "./plugins/guard"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "extras",
+      "source": {
+        "source": "local",
+        "path": "./plugins/extras"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
       "category": "Productivity"
     }
   ]

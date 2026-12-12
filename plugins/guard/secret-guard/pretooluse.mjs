@@ -34,12 +34,62 @@ import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
 import { ALLOW_LINE, findStructural, findStructuralBlocking } from './lib/patterns.mjs'
 import { wrapReason } from './lib/filter.mjs'
-import { REVEAL_SHAPES, UNWRAPPABLE, WRITE_FIELDS, WRITE_TOOLS, commandSegments } from './lib/rules.mjs'
+import { REVEAL_SHAPES, UNWRAPPABLE, WRITE_FIELDS, WRITE_TOOLS, commandSegments, parsePatch } from './lib/rules.mjs'
 import { buildWrapper, unwrap } from './lib/wrap.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const RUNNER = join(HERE, 'run-filtered.mjs')
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'NotebookRead'])
+
+/** Which harness runs this hook: `--harness codex` in hooks/codex.json, else Claude Code. */
+const HARNESS_AT = process.argv.indexOf('--harness')
+const HARNESS = HARNESS_AT > 1 && process.argv[HARNESS_AT + 1] === 'codex' ? 'codex' : 'claude'
+const CODEX_ASK =
+  'Codex has no yes/no hook prompt, so the guard blocks this instead of asking. Show the person the lines above in chat ' +
+  'and ask them to run it themselves. Do not retry it or run it another way.'
+
+const eventCwd = (event) => (typeof event.cwd === 'string' ? event.cwd : process.cwd())
+
+/**
+ * The checks on a file write (Write/Edit, a Codex apply_patch): protected paths, the repo-mode switch,
+ * credential stores, a live credential in the text. Denies, or returns when there is no objection.
+ * @param {string} toolName @param {string | undefined} target
+ * @param {unknown[]} written all text written (repo-mode check) @param {unknown[]} structural text checked for credentials
+ */
+function checkFileWrite(toolName, target, written, structural, cwd) {
+  if (target && isGitConfigPath(target, cwd)) {
+    deny(
+      `agent-guard: blocked (git-config-write) — ${target} is a git config file; a remote.<r>.push or branch merge ` +
+        'mapping there sends pushes to main. Use `git config <key> <value>` for ordinary keys; push/remote/url keys are the human\'s.',
+    )
+  }
+  if (target && isClaudeSettingsPath(target, cwd)) {
+    deny(
+      `agent-guard: blocked (settings-write) — ${target} is a Claude Code settings file: it registers these guard hooks ` +
+        '(or this is the guard\'s own config). The human edits these files; tell them what to change.',
+    )
+  }
+  if (target && isEnvFile(target) && written.some((v) => typeof v === 'string' && REPO_MODE_SET.test(v))) {
+    deny(`agent-guard: blocked (repo-mode) — this ${toolName} sets the repo-mode switch in ${target}; it switches the guard to allow pushes to main, so only the human sets it.`)
+  }
+  if (target && credentialScope(target, cwd) === 'inside') {
+    deny(`agent-guard: blocked (credential-store) — ${target} is a credential store (the human's logins); agents never write there.`)
+  }
+  for (const value of structural) {
+    if (typeof value !== 'string') continue
+    const hits = findStructuralBlocking(value)
+    if (hits.length > 0) {
+      deny(
+        `secret-guard: this ${toolName} would write ${hits.map((h) => h.cls).join(', ')} into ` +
+          `${target ?? 'a file'}. Committing or even staging a live credential means it must be ` +
+          `rotated. Reference the secret by NAME and let it resolve at runtime.\n` +
+          `If this really is a documentation or test EXAMPLE, append \`${ALLOW_LINE}\` to that line — it is ` +
+          `greppable and shows up in review. Do not use it to move a real value.` +
+          SANCTIONED,
+      )
+    }
+  }
+}
 
 /**
  * Read-only git query for the agent guard (which branch, where it pushes), run with the command's own
@@ -121,9 +171,11 @@ function rewrite(toolInput, command) {
 /**
  * Ask the human first (agent guard: merge, approve, workflow dispatch/re-run/cancel). Claude Code
  * shows a yes/no prompt with `reason`, also in auto mode; a command that can print a secret still
- * runs output-filtered (`command` is the wrapper then, null to run it as typed).
+ * runs output-filtered (`command` is the wrapper then, null to run it as typed). Codex has no `ask`
+ * (it marks the hook failed and runs the tool), so there it is a deny that sends the agent to the person.
  */
 function askFirst(toolInput, command, reason) {
+  if (HARNESS === 'codex') deny(`${reason}\n\n${CODEX_ASK}`)
   respond({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -164,44 +216,20 @@ try {
   const toolName = event.tool_name
   const toolInput = event.tool_input ?? {}
 
+  // ------------------------------------------- Codex apply_patch (the patch text in `command`)
+  // Codex names it apply_patch; an Edit/Write matcher selects it too, so a patch under either name counts.
+  if (toolName === 'apply_patch' || (HARNESS === 'codex' && WRITE_TOOLS.has(toolName) && typeof toolInput.command === 'string')) {
+    const patch = typeof toolInput.command === 'string' ? toolInput.command : typeof toolInput.patch === 'string' ? toolInput.patch : typeof toolInput.input === 'string' ? toolInput.input : null
+    if (patch === null) deny('secret-guard: could not read the apply_patch text, so the call is denied (fail-closed).')
+    for (const f of parsePatch(patch)) checkFileWrite(toolName, f.path, [f.added], [f.added], eventCwd(event))
+    pass()
+  }
+
   // ---------------------------------------------------------------- file-writing tools
   if (WRITE_TOOLS.has(toolName)) {
-    const writeCwd = typeof event.cwd === 'string' ? event.cwd : process.cwd()
     const target = [toolInput.file_path, toolInput.notebook_path].find((p) => typeof p === 'string' && p)
-    if (target && isGitConfigPath(target, writeCwd)) {
-      deny(
-        `agent-guard: blocked (git-config-write) — ${target} is a git config file; a remote.<r>.push or branch merge ` +
-          'mapping there sends pushes to main. Use `git config <key> <value>` for ordinary keys; push/remote/url keys are the human\'s.',
-      )
-    }
-    if (target && isClaudeSettingsPath(target, writeCwd)) {
-      deny(
-        `agent-guard: blocked (settings-write) — ${target} is a Claude Code settings file: it registers these guard hooks ` +
-          '(or this is the guard\'s own config). The human edits these files; tell them what to change.',
-      )
-    }
     const written = [...WRITE_FIELDS.map((f) => toolInput[f]), ...(Array.isArray(toolInput.edits) ? toolInput.edits.map((e) => e?.new_string) : [])]
-    if (target && isEnvFile(target) && written.some((v) => typeof v === 'string' && REPO_MODE_SET.test(v))) {
-      deny(`agent-guard: blocked (repo-mode) — this ${toolName} sets the repo-mode switch in ${target ?? 'a file'}; it switches the guard to allow pushes to main, so only the human sets it.`)
-    }
-    if (target && credentialScope(target, writeCwd) === 'inside') {
-      deny(`agent-guard: blocked (credential-store) — ${target} is a credential store (the human's logins); agents never write there.`)
-    }
-    for (const field of WRITE_FIELDS) {
-      const value = toolInput[field]
-      if (typeof value !== 'string') continue
-      const hits = findStructuralBlocking(value)
-      if (hits.length > 0) {
-        deny(
-          `secret-guard: this ${toolName} would write ${hits.map((h) => h.cls).join(', ')} into ` +
-            `${toolInput.file_path ?? 'a file'}. Committing or even staging a live credential means it must be ` +
-            `rotated. Reference the secret by NAME and let it resolve at runtime.\n` +
-            `If this really is a documentation or test EXAMPLE, append \`${ALLOW_LINE}\` to that line — it is ` +
-            `greppable and shows up in review. Do not use it to move a real value.` +
-            SANCTIONED,
-        )
-      }
-    }
+    checkFileWrite(toolName, target, written, WRITE_FIELDS.map((f) => toolInput[f]), eventCwd(event))
     pass()
   }
 
@@ -234,7 +262,7 @@ try {
     if (found?.decision === 'deny') deny(agentGuardReason(found))
     if (found?.decision === 'ask') {
       const prompt = askPrompt(found.asks, { run: ghRead, cwd: mcpCwd, gates: loadGates(process.env.CLAUDE_PROJECT_DIR || mcpCwd) })
-      if (prompt) respond({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: prompt } })
+      if (prompt) askFirst(toolInput, null, prompt)
     }
     pass()
   }

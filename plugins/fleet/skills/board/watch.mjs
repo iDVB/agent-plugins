@@ -120,11 +120,18 @@ export async function check(
   return { lines, quiet }
 }
 
-async function main(args) {
-  const mark = args.includes('--mark')
+/** `<state.json> [--every <s>] [--mark]` in any order. */
+export function parseWatchArgs(args) {
   const everyAt = args.indexOf('--every')
-  const every = everyAt >= 0 ? Number(args[everyAt + 1]) : 60
-  const file = args.find((a, i) => !a.startsWith('--') && i !== everyAt + 1)
+  return {
+    mark: args.includes('--mark'),
+    every: everyAt >= 0 ? Number(args[everyAt + 1]) : 60,
+    file: args.find((a, i) => !a.startsWith('--') && (everyAt < 0 || i !== everyAt + 1)),
+  }
+}
+
+async function main(args) {
+  const { mark, every, file } = parseWatchArgs(args)
   if (!file || !(every > 0)) {
     console.error(
       'usage: watch.mjs <state.json> [--every <seconds>] | watch.mjs --mark <state.json>',

@@ -1,5 +1,5 @@
 {
-  "description": "fleet for Codex: active trials at session start, context checkpoints before Codex compacts in place (model_auto_compact_token_limit). Claude Code uses hooks.json.",
+  "description": "fleet for Codex: active trials at session start, the Herdr pane-input and subagent guards, context checkpoints before Codex compacts in place (model_auto_compact_token_limit). Claude Code uses hooks.json.",
   "hooks": {
     "SessionStart": [
       {
@@ -13,6 +13,28 @@
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/scripts/context-checkpoint.mjs\" session; exit 0",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^spawn_agent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/scripts/herdr-subagent-guard.mjs\"; exit 0",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/scripts/herdr-input-guard.mjs\"; exit 0",
+            "timeout": 5
           }
         ]
       }

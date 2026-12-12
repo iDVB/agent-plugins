@@ -1,0 +1,15 @@
+{
+  "fleet-trials": {
+    "SessionStart": [
+      { "type": "command", "command": "node ./scripts/antigravity-hook.mjs trials", "timeout": 5 }
+    ]
+  },
+  "fleet-pane-input-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [{ "type": "command", "command": "node ./scripts/antigravity-hook.mjs input-guard", "timeout": 5 }]
+      }
+    ]
+  }
+}

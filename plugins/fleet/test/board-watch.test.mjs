@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createTrust } from '../skills/board/lib/trust.mjs'
-import { check } from '../skills/board/watch.mjs'
+import { check, parseWatchArgs } from '../skills/board/watch.mjs'
 
 const PERMS = { writer: 'write', stranger: 'read' }
 const trust = createTrust(
@@ -125,4 +125,11 @@ test('a PR title shows only for an author with write access', async () => {
     'NEW #5 (PR, open) title 5',
     'NEW #6 (PR, open) (title hidden: @stranger has read access)',
   ])
+})
+
+test('parseWatchArgs: the state file is found with or without --every', () => {
+  assert.deepEqual(parseWatchArgs(['s.json']), { mark: false, every: 60, file: 's.json' })
+  assert.deepEqual(parseWatchArgs(['--every', '30', 's.json']), { mark: false, every: 30, file: 's.json' })
+  assert.deepEqual(parseWatchArgs(['s.json', '--every', '30']), { mark: false, every: 30, file: 's.json' })
+  assert.deepEqual(parseWatchArgs(['--mark', 's.json']), { mark: true, every: 60, file: 's.json' })
 })

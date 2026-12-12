@@ -126,6 +126,25 @@ export const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit', 'MultiEdit'
 export const WRITE_FIELDS = ['content', 'new_string', 'new_source', 'newString']
 
 /**
+ * Files a Codex apply_patch writes: `*** Add File:`, `*** Update File:` (and its `*** Move to:`) and
+ * `*** Delete File:`, each with the text of its added (`+`) lines.
+ * @returns {{ path: string, added: string }[]}
+ */
+export function parsePatch(patch) {
+  const files = []
+  let cur = null
+  for (const line of String(patch).split('\n')) {
+    const m = line.match(/^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/)
+    if (m) {
+      const added = m[1] === 'Move to' && cur ? cur.added : []
+      cur = { path: m[2].trim(), added }
+      files.push(cur)
+    } else if (cur && line.startsWith('+')) cur.added.push(line.slice(1))
+  }
+  return files.map((f) => ({ path: f.path, added: f.added.join('\n') }))
+}
+
+/**
  * Split a command line into the segments that actually start a program, so a reveal-shape
  * rule fires on an INVOCATION and not on a mention.
  *

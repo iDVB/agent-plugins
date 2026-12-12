@@ -19,6 +19,12 @@ describe('decide', () => {
     assert.equal(decide({ toolName: 'Task', toolInput: { subagent_type: 'Plan' }, env: inHerdr }), 'deny')
   })
 
+  it('denies Codex spawn_agent inside Herdr only, with the same opt-out (#176)', () => {
+    assert.equal(decide({ toolName: 'spawn_agent', toolInput: { message: 'x' }, env: inHerdr }), 'deny')
+    assert.equal(decide({ toolName: 'spawn_agent', toolInput: {}, env: {} }), 'allow')
+    assert.equal(decide({ toolName: 'spawn_agent', toolInput: {}, env: { ...inHerdr, FLEET_ALLOW_SUBAGENTS: '1' } }), 'allow')
+  })
+
   it('allows the read-only helpers in the foreground only (#138)', () => {
     for (const t of ['Explore', 'web-fetch', 'claude-code-guide']) {
       assert.equal(decide({ toolName: 'Agent', toolInput: { subagent_type: t }, env: inHerdr }), 'allow', t)

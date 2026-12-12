@@ -1,0 +1,16 @@
+{
+  "description": "extras for Codex: stop this session's speech when the person sends a new prompt (talk). Claude Code uses hooks.json.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/scripts/voice/stop-hook.mjs\"; exit 0",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

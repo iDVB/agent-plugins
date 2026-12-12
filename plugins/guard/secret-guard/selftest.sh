@@ -10,6 +10,10 @@
 # the guard actually denies a canary, and shouts into the session context if it does not.
 # stdout from a SessionStart hook is added to Claude's context, so the model is told too.
 
+# `--harness codex` (hooks/codex.json): Codex has no ask, so the ask canary must be denied there.
+HARNESS=claude
+[ "$1" = "--harness" ] && [ "$2" = "codex" ] && HARNESS=codex
+
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 HOOK="$DIR/pretooluse.mjs"
 RUNNER="$DIR/run-filtered.mjs"
@@ -40,22 +44,24 @@ command -v node >/dev/null 2>&1 || fail "node is not on PATH, so the guard's hoo
 [ -f "$HOOK" ] || fail "Missing $HOOK"
 [ -f "$RUNNER" ] || fail "Missing $RUNNER"
 
-OUT=$(printf '%s' "$CANARY" | node "$HOOK" 2>/dev/null) || fail "The PreToolUse hook exited non-zero on a canary payload."
+OUT=$(printf '%s' "$CANARY" | node "$HOOK" --harness "$HARNESS" 2>/dev/null) || fail "The PreToolUse hook exited non-zero on a canary payload."
 
 case "$OUT" in
   *'"permissionDecision":"deny"'*) : ;;
   *) fail "The guard did NOT deny a canary \`doppler secrets\` command. Response was: ${OUT:-<empty>}" ;;
 esac
 
-OUT=$(printf '%s' "$CANARY_AGENT" | node "$HOOK" 2>/dev/null) || fail "The PreToolUse hook exited non-zero on the agent-guard canary."
+OUT=$(printf '%s' "$CANARY_AGENT" | node "$HOOK" --harness "$HARNESS" 2>/dev/null) || fail "The PreToolUse hook exited non-zero on the agent-guard canary."
 case "$OUT" in
   *'"permissionDecision":"deny"'*'agent-guard'*) : ;;
   *) fail "The agent guard did NOT deny a canary \`gh secret set\` command (settings/prod/credential blocks are off). Response was: ${OUT:-<empty>}" ;;
 esac
 
-OUT=$(printf '%s' "$CANARY_ASK" | node "$HOOK" 2>/dev/null) || fail "The PreToolUse hook exited non-zero on the ask canary."
+OUT=$(printf '%s' "$CANARY_ASK" | node "$HOOK" --harness "$HARNESS" 2>/dev/null) || fail "The PreToolUse hook exited non-zero on the ask canary."
+WANT=ask
+[ "$HARNESS" = codex ] && WANT=deny
 case "$OUT" in
-  *'"permissionDecision":"ask"'*'agent-guard'*) : ;;
+  *"\"permissionDecision\":\"$WANT\""*'agent-guard'*) : ;;
   *) fail "The agent guard did NOT ask before a canary \`gh workflow run\` (merges, approvals and workflow dispatches would run without your yes). Response was: ${OUT:-<empty>}" ;;
 esac
 

@@ -1,0 +1,55 @@
+{
+  "description": "guard for Codex: secret guard and agent guard (self-test, block value-printing commands, block merges, approvals and workflow dispatches for the person to run (Codex has no ask), deny settings/credential/clipboard access, check apply_patch writes, redact shell and MCP output by blocking it with the redacted text), Cloudflare MCP guard (cloudflare pack), Doppler hint at session start. Claude Code uses hooks.json.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$PLUGIN_ROOT/secret-guard/selftest.sh\" --harness codex",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/scripts/doppler-context.mjs\"; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|Edit|Write|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/secret-guard/pretooluse.mjs\" --harness codex",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*[Cc]loudflare.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/scripts/cloudflare-mcp-guard.mjs\" --harness codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/secret-guard/posttooluse.mjs\" --harness codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
