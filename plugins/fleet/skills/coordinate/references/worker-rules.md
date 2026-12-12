@@ -70,8 +70,8 @@ Keep **`.fleet/park/<your-name>.md`** current (create `.fleet/park/` if missing;
 a commit, a remote job started or finished, a decision, a blocker. Don't wait to be told to park.
 Then a park order, a crash or a compaction loses nothing.
 
-- You run with `--autocompact 250000` and `FLEET_ROLE=worker`: near 200k tokens the checkpoint hook asks you
-  to bring `.fleet/park/<name>.md` up to date, then at 250k Claude compacts in place and you carry on in the
+- You run with `--autocompact 200000` and `FLEET_ROLE=worker`: near 160k tokens the checkpoint hook asks you
+  to bring `.fleet/park/<name>.md` up to date, then at 200k Claude compacts in place and you carry on in the
   same tab. Never hand off on your own. After a compaction, re-read your brief and your checkpoint before
   the next step.
 - Leave an archived file in `.fleet/park/done/` alone; the coordinator moves old saves there.

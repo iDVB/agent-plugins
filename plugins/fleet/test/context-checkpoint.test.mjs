@@ -105,7 +105,7 @@ describe('hook process', () => {
     return spawnSync(process.execPath, [HOOK, mode], {
       input: JSON.stringify(input),
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, ...env },
+      env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/nonexistent-fleet-test', CODEX_HOME: '/nonexistent-fleet-test', ...env },
     })
   }
   const transcriptAt = (dir, tokens) => {
@@ -194,3 +194,29 @@ describe('hook process', () => {
 })
 
 const require_text = (p) => readFileSync(p, 'utf8')
+
+import { compactWindow, thresholdTokens as threshold2 } from '../scripts/context-checkpoint.mjs'
+
+describe('checkpoint follows the compaction setting', () => {
+  const files = (map) => (p) => map[p] ?? null
+  it('reads Claude autoCompactWindow, local > project > user, env first', () => {
+    const read = files({
+      '/r/.claude/settings.json': '{"autoCompactWindow": 300000}',
+      '/home/.claude/settings.json': '{"autoCompactWindow": 200000}',
+    })
+    assert.equal(compactWindow({ harness: 'claude', cwd: '/r', env: { CLAUDE_CONFIG_DIR: '/home/.claude' }, read }), 300000)
+    assert.equal(compactWindow({ harness: 'claude', cwd: '/x', env: { CLAUDE_CONFIG_DIR: '/home/.claude' }, read }), 200000)
+    assert.equal(compactWindow({ harness: 'claude', env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '150000', CLAUDE_CONFIG_DIR: '/home/.claude' }, read }), 150000)
+    assert.equal(compactWindow({ harness: 'claude', env: { CLAUDE_CONFIG_DIR: '/none' }, read }), null)
+  })
+  it('reads Codex model_auto_compact_token_limit', () => {
+    const read = files({ '/c/config.toml': 'model = "x"\nmodel_auto_compact_token_limit = 200000\n' })
+    assert.equal(compactWindow({ harness: 'codex', env: { CODEX_HOME: '/c' }, read }), 200000)
+  })
+  it('checkpoints 40k under it; explicit env wins; unknown keeps the default', () => {
+    assert.equal(threshold2('claude-opus-5-5', {}, 200000), 160000)
+    assert.equal(threshold2('claude-opus-5-5', {}, 60000), 30000)
+    assert.equal(threshold2('claude-opus-5-5', { FLEET_CHECKPOINT_TOKENS: '123' }, 200000), 123)
+    assert.equal(threshold2('claude-opus-5-5', {}, null), 200000)
+  })
+})

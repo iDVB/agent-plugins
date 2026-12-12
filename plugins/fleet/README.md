@@ -55,12 +55,18 @@ Sessions don't hand off when the context fills; they compact in place and keep t
 Set the compaction size once for every session in `~/.claude/settings.json`:
 
 ```json
-{ "autoCompactWindow": 250000 }
+{ "autoCompactWindow": 200000 }
 ```
 
-(`--autocompact 250000` on the command line does the same for one session.) The plugin's hooks then
-checkpoint at about 200k (Stop), tell the summary what to keep (PreCompact), and point the compacted session
+(`--autocompact 200000` on the command line does the same for one session.) The plugin's hooks then
+checkpoint 40k under the compaction size, read from that same setting (Stop), tell the summary what to keep (PreCompact), and point the compacted session
 back at its checkpoint (SessionStart `compact`). `/handoff` is for when the person asks for a fresh pane.
+
+**Why 200k, not a percent of the window:** every call re-reads the whole context (at the cache rate), and a
+compaction has a fixed cost (summary, rewriting the post-compact base, re-reading files). The cheapest point is
+base + √(2 × growth per call × compaction cost), in tokens, whatever the window. Measured on a coordinator
+(1.2k tokens per call, 80k base) it is about 155k; 200k costs about 5% more per call, 250k about 17%, 400k about 60%.
+Raise it for one agent (`--autocompact 400000`) only for a long, tightly linked task.
 
 **Codex** gets the same checkpoints through its own plugin system and hooks. The repo carries a Codex
 marketplace (`.agents/plugins/marketplace.json`); fleet's root `plugin.json` points Codex at
@@ -73,7 +79,7 @@ codex plugin add fleet@idvb
 
 ```toml
 # ~/.codex/config.toml
-model_auto_compact_token_limit = 250000
+model_auto_compact_token_limit = 200000
 
 [features]
 hooks = true

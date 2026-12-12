@@ -16,7 +16,7 @@ tree, on the same branch, in a sibling pane of the same workspace.
 
 **Only when the person asks for it** ("handoff", `/handoff`, "start a fresh session"). A full context is
 **not** a reason to hand off: every session, coordinator or agent, compacts in place (Claude Code's own
-auto-compaction, `autoCompactWindow` 250k, README § Context). Before that, this plugin's Stop hook
+auto-compaction, `autoCompactWindow` 200k, README § Context). Before that, this plugin's Stop hook
 (`scripts/context-checkpoint.mjs`) asks the session to update its checkpoint file (this document for a
 coordinator, `.fleet/park/<name>.md` for an agent on a brief) and carry on in the same pane.
 

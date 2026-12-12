@@ -3,8 +3,8 @@
  * Context checkpoints: every session compacts in place (Claude Code's own auto-compaction), none hands off.
  *
  * Three hook modes, one per argument:
- *  - `stop` (Stop): when the context reaches the checkpoint threshold (default 200k tokens, a little under the
- *    250k `autoCompactWindow` the fleet README recommends), block the stop once with a reason that asks the
+ *  - `stop` (Stop): when the context reaches the checkpoint threshold (the compaction size minus 40k; 160k under
+ *    the 200k `autoCompactWindow` the fleet README recommends), block the stop once with a reason that asks the
  *    session to bring its checkpoint file up to date and then carry on. Re-arms after a compaction (the
  *    context drops under the threshold), so a long session checkpoints before every compaction.
  *  - `precompact` (PreCompact): print what the compaction summary must keep (branch, owned paths, PRs and
@@ -17,7 +17,10 @@
  * Works in Claude Code and Codex (same hook events and fields). Hooks don't get the context size, so `stop` reads the last usage from
  * the transcript: Claude's last assistant usage (input + cache + output), or Codex's last `token_count` event.
  *
- * Env: FLEET_CHECKPOINT_TOKENS (default 200000; 0 disables; FLEET_HANDOFF_TOKENS is read as a fallback).
+ * Default threshold: the session's compaction size minus 40k (CHECKPOINT_MARGIN), read from the harness's own
+ * setting: Claude `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `autoCompactWindow` (local > project > user settings),
+ * Codex `model_auto_compact_token_limit` (CODEX_HOME/config.toml). Unknown → 200000.
+ * Env: FLEET_CHECKPOINT_TOKENS (overrides; 0 disables; FLEET_HANDOFF_TOKENS is read as a fallback).
  * FLEET_CHECKPOINT_PCT / legacy FLEET_HANDOFF_PCT: a percent of the model's window, when no token count is
  * set (FLEET_CONTEXT_WINDOW overrides the window). State: ${CLAUDE_PLUGIN_DATA}/checkpoint/<session>.json.
  * Never fails the session: any error exits 0 silently.
@@ -33,11 +36,48 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const DEFAULT_THRESHOLD_TOKENS = 200_000
+/** Checkpoint this far below the compaction size, so the doc is current before the summary runs. */
+export const CHECKPOINT_MARGIN = 40_000
+
+const readText = (p) => {
+  try {
+    return readFileSync(p, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The compaction size this session runs with, from the harness's own setting, or null.
+ * @param {{ harness: 'claude' | 'codex', cwd?: string, env?: NodeJS.ProcessEnv, read?: (p: string) => string | null }} a
+ */
+export function compactWindow({ harness, cwd, env = process.env, read = readText }) {
+  if (harness === 'codex') {
+    const toml = read(join(env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml'))
+    const m = toml?.match(/^\s*model_auto_compact_token_limit\s*=\s*(\d+)/m)
+    return m ? Number(m[1]) : null
+  }
+  const fromEnv = num(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+  if (fromEnv) return fromEnv
+  const userDir = env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+  const files = [
+    ...(cwd ? [join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json')] : []),
+    join(userDir, 'settings.json'),
+  ]
+  for (const f of files) {
+    try {
+      const v = num(JSON.parse(read(f) ?? 'null')?.autoCompactWindow)
+      if (v) return v
+    } catch {}
+  }
+  return null
+}
 const MILLION = 1_000_000
 const DEFAULT_WINDOW = 200_000
 /** Models whose Claude Code context window is 1M tokens by default. */
@@ -59,11 +99,12 @@ const num = (v) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) ? 
  * window, else the default. 0 (or a negative number) disables.
  * @param {string | undefined} model @param {NodeJS.ProcessEnv} env
  */
-export function thresholdTokens(model, env = process.env) {
+export function thresholdTokens(model, env = process.env, compactAt = null) {
   const tokens = num(env.FLEET_CHECKPOINT_TOKENS) ?? num(env.FLEET_HANDOFF_TOKENS)
   if (tokens !== null) return tokens
   const pct = num(env.FLEET_CHECKPOINT_PCT) ?? num(env.FLEET_HANDOFF_PCT)
   if (pct !== null) return Math.round((pct / 100) * contextWindow(model, env))
+  if (compactAt) return Math.max(Math.round(compactAt / 2), compactAt - CHECKPOINT_MARGIN)
   return DEFAULT_THRESHOLD_TOKENS
 }
 
@@ -218,7 +259,8 @@ async function main(mode = process.argv[2] || 'stop') {
     usage.window && !process.env.FLEET_CONTEXT_WINDOW
       ? { ...process.env, FLEET_CONTEXT_WINDOW: String(usage.window) }
       : process.env
-  const threshold = thresholdTokens(usage.model, env)
+  const harness = usage.window ? 'codex' : 'claude'
+  const threshold = thresholdTokens(usage.model, env, compactWindow({ harness, cwd: input.cwd }))
   const { tokens } = usage
 
   const stateDir = join(
