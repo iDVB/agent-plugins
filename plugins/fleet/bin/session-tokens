@@ -1,0 +1,3 @@
+#!/bin/sh
+# session-tokens: context tokens a Claude session holds now (used by /park). See ../scripts/session-tokens.mjs.
+exec node "$(dirname "$0")/../scripts/session-tokens.mjs" "$@"

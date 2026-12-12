@@ -90,9 +90,15 @@ with these additions to the handoff doc:
 - Title line `# Parked — <branch> — <YYYY-MM-DD HH:MM TZ>`.
 - A **Parked fleet** table, one row per worker, which `/unpark` reads:
 
-  | name      | model           | workspace | worktree   | brief                      | save file                | status                                                | remote jobs             |
-  | --------- | --------------- | --------- | ---------- | -------------------------- | ------------------------ | ----------------------------------------------------- | ----------------------- |
-  | api-tests | claude-sonnet-5 | w1H       | /…/app-api | .fleet/briefs/api-tests.md | .fleet/park/api-tests.md | parked / parked (checkpoint) / force-saved / finished | CI run `cloudflare` #42 |
+  | name      | model           | workspace | worktree   | brief                      | save file                | status                                                | resume            | remote jobs             |
+  | --------- | --------------- | --------- | ---------- | -------------------------- | ------------------------ | ----------------------------------------------------- | ----------------- | ----------------------- |
+  | api-tests | claude-sonnet-5 | w1H       | /…/app-api | .fleet/briefs/api-tests.md | .fleet/park/api-tests.md | parked / parked (checkpoint) / force-saved / finished | session / fresh   | CI run `cloudflare` #42 |
+
+  **resume** (how `/unpark` brings it back): `session` for a Claude agent that was `working` when parked (mid-task)
+  and holds under 100k tokens of context; `fresh` otherwise (idle at a checkpoint, a bigger session, not Claude).
+  Read the size before closing its pane:
+  `${CLAUDE_PLUGIN_ROOT}/bin/session-tokens "$(herdr agent get <name> | jq -r '.result.agent.agent_session.value')"`
+  (no number → `fresh`).
 
   `finished` = the worker completed its task and has nothing to resume; unpark skips it. Archive its
   save file to `.fleet/park/done/<name>-<YYYYMMDD>.md`.
