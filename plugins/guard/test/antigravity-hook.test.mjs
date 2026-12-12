@@ -146,3 +146,29 @@ describe('antigravity adapter: session start', () => {
     assert.deepEqual(handle('session', { cwd: '/' }, {}, { runSelftest: () => '' }), {})
   })
 })
+
+describe('antigravity adapter: Cloudflare MCP guard (#196)', () => {
+  const cfDeny = JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'cloudflare-mcp-guard: no' },
+  })
+  const run = (name, runCloudflare, runPre = () => '') =>
+    handle('pre', { toolCall: { name, args: {} }, cwd: CWD }, process.env, { runCloudflare, runPre })
+
+  it('runs the Cloudflare guard on a Cloudflare MCP tool, and its deny wins', () => {
+    const seen = []
+    const out = run('mcp_cloudflare-observability_workers_list', (event) => (seen.push(event.tool_name), cfDeny))
+    assert.deepEqual(out, { decision: 'deny', reason: 'cloudflare-mcp-guard: no' })
+    assert.deepEqual(seen, ['mcp__cloudflare-observability_workers_list'])
+  })
+
+  it('falls through to the secret and agent guard when the Cloudflare guard has no objection', () => {
+    assert.deepEqual(run('mcp_cloudflare-observability_workers_list', () => '', () => ''), PASS)
+    assert.equal(run('mcp_cloudflare-observability_workers_list', () => '', () => cfDeny).decision, 'deny')
+  })
+
+  it('leaves other MCP tools to the secret and agent guard only', () => {
+    let called = false
+    run('mcp_github_get_issue', () => ((called = true), cfDeny))
+    assert.equal(called, false)
+  })
+})

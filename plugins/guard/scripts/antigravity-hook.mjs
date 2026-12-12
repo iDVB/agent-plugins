@@ -9,7 +9,8 @@
  * the agent's directory.
  *
  * The decisions come from the same scripts Claude Code runs: this maps the call to Claude's shape, runs
- * `secret-guard/pretooluse.mjs` in the agent's directory, and maps its answer back. A guard ask is
+ * `secret-guard/pretooluse.mjs` in the agent's directory (and `scripts/cloudflare-mcp-guard.mjs` for a Cloudflare MCP
+ * tool, #196), and maps the answer back. A guard ask is
  * `force_ask` (every time, ignoring "Always Allow": a merge needs a fresh yes); no objection is `ask`
  * (Antigravity has no "no opinion": `{}` is a deny). The guard never answers `allow`.
  *
@@ -22,10 +23,12 @@ import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { isCloudflareTool } from './cloudflare-mcp-guard.mjs'
 import { context as dopplerContext } from './doppler-context.mjs'
 
 const GUARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PRE = join(GUARD, 'secret-guard', 'pretooluse.mjs')
+const CLOUDFLARE = join(GUARD, 'scripts', 'cloudflare-mcp-guard.mjs')
 const SELFTEST = join(GUARD, 'secret-guard', 'selftest.sh')
 
 /** Antigravity tool names the PreToolUse hook is registered for (hooks.json matcher). */
@@ -132,6 +135,12 @@ export function handle(mode, input, env, deps = {}) {
       cwd,
       session_id: input.conversationId,
     }
+    // Cloudflare MCP tools also go through the Cloudflare guard, as in Claude Code's hooks.json; its deny wins.
+    if (isCloudflareTool(toolName)) {
+      const cf = (deps.runCloudflare ?? runCloudflare)(event, cwd, childEnv)
+      const answer = cf.trim() ? JSON.parse(cf) : {}
+      if (answer.hookSpecificOutput?.permissionDecision === 'deny') return fromClaude(answer, toolName)
+    }
     const raw = (deps.runPre ?? runPre)(event, cwd, childEnv)
     return fromClaude(raw.trim() ? JSON.parse(raw) : {}, toolName)
   }
@@ -148,7 +157,15 @@ export function handle(mode, input, env, deps = {}) {
 }
 
 function runPre(event, cwd, env) {
-  const r = spawnSync(process.execPath, [PRE], {
+  return runScript(PRE, event, cwd, env)
+}
+
+function runCloudflare(event, cwd, env) {
+  return runScript(CLOUDFLARE, event, cwd, env)
+}
+
+function runScript(script, event, cwd, env) {
+  const r = spawnSync(process.execPath, [script], {
     input: JSON.stringify(event),
     cwd,
     env,
@@ -156,7 +173,7 @@ function runPre(event, cwd, env) {
     timeout: 14000,
   })
   if (r.error || r.status !== 0)
-    throw new Error(`pretooluse failed: ${r.error?.message ?? `exit ${r.status}`}`)
+    throw new Error(`${script.split('/').pop()} failed: ${r.error?.message ?? `exit ${r.status}`}`)
   return r.stdout
 }
 

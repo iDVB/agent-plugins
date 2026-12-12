@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { accountsFrom, decide } from '../scripts/cloudflare-mcp-guard.mjs'
+import { accountsFrom, decide, shortName } from '../scripts/cloudflare-mcp-guard.mjs'
 
 const HOOK = fileURLToPath(new URL('../scripts/cloudflare-mcp-guard.mjs', import.meta.url))
 const PROD = 'a'.repeat(32)
@@ -133,5 +133,14 @@ describe('cloudflare-mcp-guard: hook process', () => {
     const off = mkdtempSync(join(tmpdir(), 'cf-mcp-guard-off-'))
     writeFileSync(join(off, 'fleet.config.json'), JSON.stringify({ packs: ['doppler'] }))
     assert.equal(run(event('workers_list', { account_id: PROD }), { CLAUDE_PROJECT_DIR: off }), null)
+  })
+})
+
+describe('shortName on Antigravity names (#196)', () => {
+  it('takes a known tool off the end of mcp__<server>_<tool>', () => {
+    assert.equal(shortName('mcp__cloudflare-observability__workers_list'), 'workers_list')
+    assert.equal(shortName('mcp__cloudflare-observability_workers_list'), 'workers_list')
+    assert.equal(shortName('mcp__cloudflare-docs_search_cloudflare_documentation'), 'search_cloudflare_documentation')
+    assert.equal(shortName('mcp__cloudflare-api_execute'), 'mcp__cloudflare-api_execute')
   })
 })

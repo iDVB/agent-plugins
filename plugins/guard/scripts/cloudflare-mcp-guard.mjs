@@ -87,8 +87,22 @@ export function accountsFrom(config, guard = {}) {
   return { dev, offLimits: [...ids] }
 }
 
-/** The tool's own name, without `mcp__<server>__`. */
-export const shortName = (toolName) => String(toolName).replace(/^mcp__.*?__/, '')
+/** Every tool name the rules know (to split Antigravity's `mcp_<server>_<tool>`, where `_` also joins words). */
+const KNOWN_TOOLS = [...NO_ACCOUNT_TOOLS, ...ACCOUNT_TOOLS, 'set_active_account']
+
+/**
+ * The tool's own name, without `mcp__<server>__` (Claude, Codex). Antigravity names MCP tools
+ * `mcp_<server>_<tool>` (the agy adapter passes `mcp__<server>_<tool>`), so a known tool name at the end is
+ * taken as the tool; any other name stays whole and falls to the fail-closed rules.
+ */
+export const shortName = (toolName) => {
+  const name = String(toolName)
+  if (/^mcp__.*?__/.test(name)) return name.replace(/^mcp__.*?__/, '')
+  return KNOWN_TOOLS.find((t) => name.endsWith(`_${t}`)) ?? name
+}
+
+/** Is this (Claude-shaped) tool name a Cloudflare MCP tool? Same test as the hooks.json matcher. */
+export const isCloudflareTool = (toolName) => /^mcp__.*[Cc]loudflare/.test(String(toolName))
 
 /**
  * @param {string} toolName

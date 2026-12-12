@@ -970,11 +970,13 @@ export const GIT_CONFIG_PATH = /(?:^|\/)(?:\.git\/(?:config(?:\.worktree)?|workt
 /** Claude Code settings (project, local, user): they register these hooks and set the repo-mode switch. */
 export const CLAUDE_SETTINGS_PATH = /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|fleet\.config\.json|\.config\/fleet\/(?:config\.json|board-reply\.pub)|secret-guard\/defaults\.json)$/
 /** The board pane's pinned reply key (#186): `board watch` trusts answers signed for it, so agents never write it. */
-const BOARD_REPLY_PUB = /(?:^|\/)\.config\/fleet\/board-reply\.pub$/
+export const BOARD_REPLY_PUB = /(?:^|\/)\.config\/fleet\/board-reply\.pub$/
 /** The keyring item that holds the board pane's private reply key. */
 const BOARD_REPLY_SERVICE = 'fleet-board-reply'
+/** Why the board reply key is the person's alone (the deny reason, after what was tried). */
+export const BOARD_REPLY_WHY = "the board pane's reply key signs the person's answers (\"yes\") to agents; only the person runs `board reply-setup`, and agents never read, replace or remove the key"
 const boardReplyDeny = (what) =>
-  deny('board-reply-key', `${what}: the board pane's reply key signs the person's answers ("yes") to agents; only the person runs \`board reply-setup\`, and agents never read, replace or remove the key`)
+  deny('board-reply-key', `${what}: ${BOARD_REPLY_WHY}`)
 
 /** Code that writes, copies, moves or links files. */
 const CODE_WRITES = /\b(?:open\s*\([^)]*["'`][wa+x]|write(?:File|FileSync|_text|_bytes)?|append(?:File|FileSync)?|copy(?:file|2|File)?|rename|move|symlink|link|truncate|fs\.\w*[Ww]rite|Path\s*\()/

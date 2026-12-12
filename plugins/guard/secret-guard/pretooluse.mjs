@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 
 import { spawnSync } from 'node:child_process'
 
-import { REPO_MODE_NAMES, checkCommand, credentialScope, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
+import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, REPO_MODE_NAMES, checkCommand, credentialScope, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
 import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
 import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
@@ -62,6 +62,9 @@ function checkFileWrite(toolName, target, written, structural, cwd) {
       `agent-guard: blocked (git-config-write) — ${target} is a git config file; a remote.<r>.push or branch merge ` +
         'mapping there sends pushes to main. Use `git config <key> <value>` for ordinary keys; push/remote/url keys are the human\'s.',
     )
+  }
+  if (target && isClaudeSettingsPath(target, cwd) && BOARD_REPLY_PUB.test(String(target))) {
+    deny(`agent-guard: blocked (board-reply-key) — writing ${target}: ${BOARD_REPLY_WHY}. Ask the human; don't retry another way.`)
   }
   if (target && isClaudeSettingsPath(target, cwd)) {
     deny(

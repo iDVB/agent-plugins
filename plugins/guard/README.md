@@ -43,7 +43,7 @@ agy plugin validate <path to plugins/guard>   # the hooks/hooks.json warning is 
 | Agent guard: merges, approvals, workflow runs, Doppler writes | yes/no prompt | denied; the person runs it | yes/no prompt (`force_ask`) | Codex has no `ask`, so the agent shows the person the details and they run the command. Antigravity asks every time, ignoring "Always Allow" |
 | File writes (settings, git config, credentials in text) | Write/Edit | `apply_patch` | `write_to_file`, `replace_file_content` | Codex: every file the patch adds, updates or moves to |
 | No objection | no output | no output | `ask` | Antigravity reads `{}` as a deny and has no "no opinion", so the guard answers `ask` (its normal approval flow) and never `allow` |
-| Cloudflare MCP guard | yes | yes | not yet | Same script, deny only; Antigravity MCP tool names (`mcp_<server>_<tool>`) not mapped yet |
+| Cloudflare MCP guard | yes | yes | yes | Same script, deny only; on Antigravity the adapter runs it for `mcp_*cloudflare*` tools and takes a known tool name off the end of `mcp_<server>_<tool>` (#196) |
 | Browser guard | yes | not yet | not yet | Only Claude's browser tools are covered |
 | Doppler reminder and skill | yes | yes | yes | |
 | Tools (`secret`, `agent-gh`, `cred-audit`) | yes | on PATH if you add `bin/` | on PATH if you add `bin/` | Plain CLIs |

@@ -77,6 +77,20 @@ describe('apply_patch on Codex', () => {
     }
   })
 
+  it('denies a write to the board reply key with its own reason, not the settings one (#195)', () => {
+    const file = `${process.env.HOME}/.config/fleet/board-reply.pub`
+    for (const [tool, input, harness] of [
+      ['Write', { file_path: file, content: 'x' }, undefined],
+      ['Edit', { file_path: file, old_string: 'a', new_string: 'b' }, undefined],
+      ['apply_patch', { command: patch(`*** Update File: ${file}\n@@\n-a\n+b`) }, 'codex'],
+    ]) {
+      const d = pre(tool, input, harness)
+      assert.equal(d.permissionDecision, 'deny', tool)
+      assert.match(d.permissionDecisionReason, /board-reply-key/, tool)
+      assert.doesNotMatch(d.permissionDecisionReason, /settings file/, tool)
+    }
+  })
+
   it('denies a patch that moves a file onto a git config', () => {
     const d = pre(
       'apply_patch',
