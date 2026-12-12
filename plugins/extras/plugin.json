@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "extras",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Optional agent extras: talk (spoken replies through a local voice server, with a speech-stop hook on each prompt) and idea (record an idea in the plan doc, optionally get an agent's opinion on it). Claude Code reads .claude-plugin/plugin.json; Codex and Antigravity read this file.",
   "license": "MIT",
   "extensions": {

@@ -7,12 +7,14 @@
           {
             "type": "command",
             "command": "sh \"$PLUGIN_ROOT/secret-guard/selftest.sh\" --harness codex",
-            "timeout": 20
+            "timeout": 20,
+            "statusMessage": "guard: self-test"
           },
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/scripts/doppler-context.mjs\"; exit 0",
-            "timeout": 5
+            "timeout": 5,
+            "statusMessage": "guard: Doppler hint"
           }
         ]
       }
@@ -24,7 +26,8 @@
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/secret-guard/pretooluse.mjs\" --harness codex",
-            "timeout": 15
+            "timeout": 15,
+            "statusMessage": "guard: secret and agent guard"
           }
         ]
       },
@@ -34,7 +37,8 @@
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/scripts/cloudflare-mcp-guard.mjs\" --harness codex",
-            "timeout": 5
+            "timeout": 5,
+            "statusMessage": "guard: Cloudflare MCP guard"
           }
         ]
       }
@@ -46,7 +50,8 @@
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/secret-guard/posttooluse.mjs\" --harness codex",
-            "timeout": 15
+            "timeout": 15,
+            "statusMessage": "guard: secret output check"
           }
         ]
       }
