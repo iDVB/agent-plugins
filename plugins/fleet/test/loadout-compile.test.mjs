@@ -34,7 +34,7 @@ describe('Claude compiler', () => {
     assert.deepEqual(c.errors, [])
     const s = c.settings
     assert.deepEqual(JSON.parse(c.args[1]), s)
-    assert.deepEqual(s.env, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord' })
+    assert.deepEqual(s.env, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_SPAWN: '', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord' })
     assert.deepEqual(s.enabledPlugins, { 'memory-plugin@example': false, 'fleet@market': true, 'guard@market': true, 'extras@market': false })
     assert.deepEqual(s.skillOverrides, { whatnow: 'off', platform: 'off', 'code-review': 'off', simplify: 'off', 'workflow-authoring': 'off', loop: 'off' })
     assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ReportFindings']).sort())
@@ -50,6 +50,11 @@ describe('Claude compiler', () => {
       for (const k of FORBIDDEN_SETTINGS) assert.ok(!(k in c.settings), k)
       for (const f of FORBIDDEN_FLAGS) assert.ok(!c.args.includes(f), f)
     }
+  })
+
+  it('passes the spawn list to the guard as FLEET_SPAWN (#240)', () => {
+    assert.equal(compileIn(fixture(), { role: 'coordinator' }).settings.env.FLEET_SPAWN, 'dev,big,security')
+    assert.equal(compileIn(fixture(), { role: 'worker' }).settings.env.FLEET_SPAWN, '')
   })
 
   it('compiles the repo dev loadout: memory plugin, skill modes, MCP by URL, env selectors', () => {
@@ -157,12 +162,31 @@ describe('loadout exec, compile and measure', () => {
         : { status: 0, stdout: JSON.stringify({ usage: { input_tokens: 2, cache_creation_input_tokens: 15000, cache_read_input_tokens: 8000 }, total_cost_usd: 0.003 }), stderr: '' }
     const out = []
     const code = await main(['measure', 'base', '--real'], ctxFor(fx, { run, cwd: fx.cwd, out: (s) => out.push(s) }))
-    assert.equal(code, 1, 'over the 21k base budget')
-    assert.match(out[0], /^base: \/context 14\.2k · 1 skills, 1 plugins, 0 servers, 1 tools · real 23\.0k \(over the base budget 21\.0k\)/)
+    assert.equal(code, 1, 'over the 19k base budget')
+    assert.match(out[0], /^base: \/context 14\.2k · 1 skills, 1 plugins, 0 servers, 1 tools · real 23\.0k \(over the base budget 19\.0k\)/)
     const rows = readFileSync(join(fx.cwd, METRICS_FILE), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     assert.deepEqual(rows.map((r) => r.kind), ['composition', 'real'])
     assert.equal(rows[0].rows['System prompt'], 4200)
     assert.equal(rows[1].tokens, 23002)
+  })
+
+  it('measure --report reads the metrics log, runs no probe, and exits 1 on a flag', async () => {
+    const fx = fixture({ user: null, repo: null })
+    mkdirSync(join(fx.cwd, '.fleet', 'metrics'), { recursive: true })
+    const rows = [
+      { date: '2026-12-01', harness: 'claude', loadout: 'base', kind: 'real', tokens: 18000 },
+      { date: '2026-12-02', harness: 'claude', loadout: 'base', kind: 'real', tokens: 19500 },
+      { date: '2026-12-02', harness: 'claude', loadout: 'base', kind: 'passive', turn: 'first', tokens: 20000 },
+    ]
+    writeFileSync(join(fx.cwd, METRICS_FILE), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+    const out = []
+    const run = () => assert.fail('report must not probe')
+    const code = await main(['measure', '--report'], ctxFor(fx, { run, cwd: fx.cwd, out: (s) => out.push(s) }))
+    assert.equal(code, 1)
+    assert.equal(out[0], ['base · first turn: — → 20.0k · 1 session', 'base · real: 18.0k → 19.5k (+8.3%) · 2 runs ⚠ regression over 5%; over the base budget 19.0k'].join('\n'))
+    out.length = 0
+    assert.equal(await main(['measure', '--report', 'dev'], ctxFor(fx, { run, cwd: fx.cwd, out: (s) => out.push(s) })), 0)
+    assert.equal(out[0], 'no real or passive rows yet')
   })
 
   it('parseProbe reads the init event and the /context rows', () => {

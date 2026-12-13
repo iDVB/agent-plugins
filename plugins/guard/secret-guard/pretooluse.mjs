@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 
 import { spawnSync } from 'node:child_process'
 
-import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, REPO_MODE_NAMES, checkCommand, credentialScope, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
+import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, checkCommand, credentialScope, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
 import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
 import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
@@ -68,12 +68,15 @@ function checkFileWrite(toolName, target, written, structural, cwd) {
   }
   if (target && isClaudeSettingsPath(target, cwd)) {
     deny(
-      `agent-guard: blocked (settings-write) — ${target} is a Claude Code settings file: it registers these guard hooks ` +
-        '(or this is the guard\'s own config). The human edits these files; tell them what to change.',
+      `agent-guard: blocked (settings-write) — ${target} is a settings or loadout file: it registers these guard hooks, ` +
+        `is the guard's own config or chooses what a session loads. The human edits these files; tell them what to change${dietHint(target)}.`,
     )
   }
-  if (target && isEnvFile(target) && written.some((v) => typeof v === 'string' && REPO_MODE_SET.test(v))) {
-    deny(`agent-guard: blocked (repo-mode) — this ${toolName} sets the repo-mode switch in ${target}; it switches the guard to allow pushes to main, so only the human sets it.`)
+  if (target && isEnvFile(target) && written.some((v) => typeof v === 'string' && HUMAN_ONLY_SET.test(v))) {
+    deny(
+      `agent-guard: blocked (repo-mode) — this ${toolName} sets a human-only switch in ${target} (the repo mode, a guard ` +
+        'switch or a loadout selector): it loosens the guard or picks what sessions load, so only the human sets it.',
+    )
   }
   if (target && credentialScope(target, cwd) === 'inside') {
     deny(`agent-guard: blocked (credential-store) — ${target} is a credential store (the human's logins); agents never write there.`)
@@ -103,8 +106,6 @@ function gitRead(args, cwd, env) {
   return r.status === 0 ? r.stdout.trim() || null : null
 }
 
-/** The repo-mode switch being set in content that is written. */
-const REPO_MODE_SET = new RegExp(`\\b(?:${REPO_MODE_NAMES.join('|')})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
 const SECRET = CONFIG.secretCommands[0] ?? '<your secret helper>'
 
 /** @param {{ id: string, why: string }} hit */

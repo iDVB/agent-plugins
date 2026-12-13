@@ -6,7 +6,8 @@
  *  - `stop` (Stop): when the context reaches the checkpoint threshold (the compaction size minus 40k; 160k under
  *    the 200k `autoCompactWindow` the fleet README recommends), block the stop once with a reason that asks the
  *    session to bring its checkpoint file up to date and then carry on. Re-arms after a compaction (the
- *    context drops under the threshold), so a long session checkpoints before every compaction.
+ *    context drops under the threshold), so a long session checkpoints before every compaction. Also runs the
+ *    passive loadout recorder (`loadout-record.mjs`), which never prints.
  *  - `precompact` (PreCompact): print what the compaction summary must keep (branch, owned paths, PRs and
  *    run ids, decisions, open questions, the checkpoint file).
  *  - `session` (SessionStart, `source` compact): tell the compacted session to re-read its checkpoint.
@@ -253,6 +254,11 @@ async function main(mode = process.argv[2] || 'stop') {
   }
 
   if (!input.transcript_path || !existsSync(input.transcript_path)) return
+  // Passive loadout recorder (#241): first-turn rows per loadout. Its own failures stay here.
+  try {
+    const { recordStop } = await import('./loadout-record.mjs')
+    recordStop(input)
+  } catch {}
   const usage = lastUsage(readTail(input.transcript_path))
   if (!usage) return
   const env =

@@ -69,6 +69,8 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   // env: the gate variables (#236) and the layers' selectors
   const hooksOn = r.items.hooks.filter((h) => h.on).map((h) => h.name)
   const out = { FLEET_LOADOUT: r.name, FLEET_LOADOUT_HOOKS: hooksOn.includes('*') ? '*' : hooksOn.join(',') }
+  // the loadouts this session may start (`*`: any); the guard checks `loadout exec <l>` against it (#240)
+  out.FLEET_SPAWN = (r.spawn ?? []).includes('*') ? '*' : (r.spawn ?? []).join(',')
   if (r.role) out.FLEET_ROLE = r.role
   if (agentName) out.FLEET_AGENT_NAME = agentName
   if (coordinator) out.FLEET_COORDINATOR = coordinator

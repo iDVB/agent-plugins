@@ -30,7 +30,7 @@ const LAYER_KEYS = {
   repo: ['use', 'roles', 'add', 'trim', 'never', 'catalog', 'define', 'portal', 'browser', 'memory', 'env', 'rules'],
   tree: ['use', 'add', 'trim', 'browser', 'memory', 'env', 'rules'],
 }
-const DEF_KEYS = ['describe', 'when', 'cost', 'extends', 'add', 'trim', 'browser', 'memory', 'env', 'spawn', 'rules']
+const DEF_KEYS = ['describe', 'when', 'cost', 'extends', 'add', 'trim', 'browser', 'memory', 'env', 'spawn', 'asks', 'rules']
 
 // ---------- reading ----------
 
@@ -194,6 +194,7 @@ export function validate({ layers, defs }) {
     for (const key of ['add', 'trim']) if (def[key] !== undefined) checkItems(def[key], `${where}.${key}`, errors)
     checkScalars(def, where, errors)
     if (def.spawn !== undefined && !(Array.isArray(def.spawn) && def.spawn.every((s) => typeof s === 'string'))) errors.push(`${where}.spawn: a list of loadout names`)
+    if (def.asks !== undefined && !(Array.isArray(obj(def.asks).from) && def.asks.from.every((s) => typeof s === 'string'))) errors.push(`${where}.asks: { "from": ["coordinator" | "*" | <loadout>] }`)
     for (const parent of list(def.extends)) if (parent !== 'base' && !defs.has(parent)) errors.push(`${where}: extends unknown loadout "${parent}"`)
   }
   return errors
@@ -328,6 +329,7 @@ export function resolveLoadout(loaded, session = {}) {
     env: scalars.env,
     rulesExclude: scalars.rulesExclude,
     spawn: chain.reduce((acc, c) => (Array.isArray(c.def.spawn) ? c.def.spawn : acc), []),
+    asks: { from: chain.reduce((acc, c) => (Array.isArray(obj(c.def.asks).from) ? c.def.asks.from : acc), ['coordinator']) },
     describe: chain.findLast?.((c) => c.def.describe)?.def.describe ?? null,
     catalog,
     portal,

@@ -55,7 +55,7 @@ pane has focus. Create the tab, read the id it prints, then pass that id as writ
   single quotes, so keep single quotes out of it (write session names bare or in double quotes).
 - **Fallback** when `pane run` can't be used: `herdr agent start <name> --kind claude --pane "$p"
 --timeout 20000 -- $(loadout compile <loadout> --role worker --name <name> --coordinator <you> --format shell)
---name <name> --model <model-id> --autocompact 200000 '<first prompt>'` (paste the printed flags literally). It **times out** (it waits for an idle prompt
+--name <name> --model <model-id> --autocompact 200000 '<first prompt>'` (keep the `$(loadout compile …)` substitution: the guard denies `--settings` typed literally). It **times out** (it waits for an idle prompt
   and the agent is already working) and leaves the Herdr name unset. Treat it as started when
   `herdr agent list` shows a `working` agent on `$p`, then `herdr agent rename "$p" <name>`. Last
   resort for an agent that takes no positional prompt: `herdr agent prompt <name> "<prompt>" --wait`

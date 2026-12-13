@@ -33,7 +33,7 @@
  *
  * Pure apart from `ctx.git` (current branch, git aliases), so it is unit-testable.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
@@ -128,12 +128,22 @@ const repoModeDeny = () => deny('repo-mode', `${REPO_MODE_NAMES.join(' / ')} swi
  */
 export const GUARD_SWITCH_NAMES = ['FLEET_BROWSER_GUARD', ...CONFIG.browserGuardEnv, 'FLEET_ALLOW_SUBAGENTS', ...CONFIG.allowSubagentsEnv]
 const GUARD_SWITCH_SET = new RegExp(`\\b(?:${alternation(GUARD_SWITCH_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
+/**
+ * Loadout selectors (#240): the fleet launcher (`loadout exec`) sets which loadout and zones a session holds. An
+ * agent setting one inline, exported or in an env file would pick a child's loadout or zones itself.
+ */
+export const LOADOUT_ENV_NAMES = ['FLEET_LOADOUT', 'FLEET_LOADOUT_HOOKS', 'FLEET_ZONES', 'FLEET_SPAWN']
+const LOADOUT_ENV_SET = new RegExp(`\\b(?:${alternation(LOADOUT_ENV_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
 /** A command that starts or drives an agent CLI: a switch set anywhere in it reaches that agent. */
-const AGENT_LAUNCH = /\b(?:claude|codex|agy|gemini|herdr)\b/
+const AGENT_LAUNCH = /\b(?:claude|codex|agy|gemini|herdr|loadout|fleet-claude)\b/
 const guardSwitchDeny = (name) => deny('guard-switch', `${name ?? GUARD_SWITCH_NAMES.join(' / ')} turns a guard off; only the human sets it, when starting their own session`)
-const HUMAN_ONLY_NAMES = [...REPO_MODE_NAMES, ...GUARD_SWITCH_NAMES]
-const envFileSwitchDeny = (state) => (GUARD_SWITCH_SET.test(state.raw) ? guardSwitchDeny() : repoModeDeny())
-const humanOnlyDeny = (name) => (REPO_MODE_NAMES.includes(name) ? repoModeDeny() : guardSwitchDeny(name))
+const loadoutEnvDeny = (name) =>
+  deny('loadout-env', `${name ?? LOADOUT_ENV_NAMES.join(' / ')} picks a session's loadout or zones; only \`loadout exec\` sets it. Start the agent with \`loadout exec <loadout> -- claude …\``)
+const HUMAN_ONLY_NAMES = [...REPO_MODE_NAMES, ...GUARD_SWITCH_NAMES, ...LOADOUT_ENV_NAMES]
+/** Any human-only name being set (repo mode, a guard switch, a loadout selector): for env-file writes. */
+export const HUMAN_ONLY_SET = new RegExp(`\\b(?:${alternation(HUMAN_ONLY_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
+const envFileSwitchDeny = (state) => (GUARD_SWITCH_SET.test(state.raw) ? guardSwitchDeny() : LOADOUT_ENV_SET.test(state.raw) ? loadoutEnvDeny() : repoModeDeny())
+const humanOnlyDeny = (name) => (REPO_MODE_NAMES.includes(name) ? repoModeDeny() : LOADOUT_ENV_NAMES.includes(name) ? loadoutEnvDeny(name) : guardSwitchDeny(name))
 /**
  * Files that set a session's environment: shell profiles, direnv/dotenv files, fish config, launchd
  * plists (Claude settings files are refused outright). Writing the switch into one of these is
@@ -246,7 +256,7 @@ export function checkCommand(command, ctx = {}) {
     },
     raw: String(command),
     /** the command writes the repo-mode switch somewhere: any file write but a markdown doc is refused */
-    repoModeWrite: REPO_MODE_SET.test(String(command)) || GUARD_SWITCH_SET.test(String(command)),
+    repoModeWrite: HUMAN_ONLY_SET.test(String(command)),
     vars: new Map(),
     env: new Map(),
     /** `for x in a b` loop variables with their (known) values */
@@ -264,6 +274,10 @@ export function checkCommand(command, ctx = {}) {
     // A switch set anywhere in a command that starts or drives an agent (`env X=off claude`, `--settings
     // '{"env":{"X":"off"}}'`, `herdr pane run <pane> "X=off claude"`) turns a guard off for that agent (#227).
     if (GUARD_SWITCH_SET.test(state.raw) && AGENT_LAUNCH.test(state.raw)) guardSwitchDeny()
+    // The same for the loadout selectors (#240): `--settings '{"env":{"FLEET_ZONES":"mail"}}'`, a pane run's text.
+    // Heredoc bodies are left out here: a doc being written about loadouts mentions both (its writes are still checked).
+    const noHeredocs = state.raw.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?:\n|$)/g, '')
+    if (LOADOUT_ENV_SET.test(noHeredocs) && AGENT_LAUNCH.test(noHeredocs)) loadoutEnvDeny()
     walk(String(command), state, 0)
     if (state.asks.length === 0) return null
     return { decision: 'ask', id: state.asks[0].id, why: state.asks.map((x) => x.why).join('; '), asks: state.asks }
@@ -657,6 +671,18 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       // xsel prints the selection unless told to set, append or clear it
       if (a.some((x) => /^(?:-o|--output)$/.test(x.text) || /^-[a-zA-Z]*o/.test(x.text)) || !a.some((x) => /^(?:-i|--input|-a|--append|-c|--clear|-d|--delete)$/.test(x.text))) clipboardDeny('xsel')
       return
+    case 'claude':
+    case 'claude-code':
+    case 'fleet-claude':
+      return checkHarnessLaunch('claude', a, allEnv, state)
+    case 'codex':
+      return checkHarnessLaunch('codex', a, allEnv, state)
+    case 'loadout':
+      return checkLoadout(a, allEnv, state)
+    case 'herdr':
+      return checkHerdr(a, allEnv, state, depth)
+    case 'herdr-wt':
+      return checkHerdrWt(a, allEnv, state)
     case 'gh':
       return checkGh(a, state, depth)
     case 'git':
@@ -688,6 +714,186 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       // git's own binaries (`/usr/libexec/git-core/git-push`, `git-send-pack`): same as `git <sub>`.
       if (/^git-[a-z][\w-]*$/.test(name)) return checkGit([{ text: name.slice(4), known: true }, ...a], env, state, depth)
       return
+  }
+}
+
+// ------------------------------------------------------------------------------- harness launches (#240)
+
+/**
+ * Claude Code flags that set a session's config: each can switch off this guard (`--bare`, `--safe-mode`,
+ * `--setting-sources`, `--settings '{"disableAllHooks":true}'`) or widen what the session loads or may do. The
+ * fleet launcher (`loadout exec`) sets the config flags itself; an agent never passes them.
+ */
+const CLAUDE_CONFIG_FLAGS = new Set([
+  '--settings', '--setting-sources', '--bare', '--safe-mode', '--mcp-config', '--strict-mcp-config', '--plugin-dir',
+  '--chrome', '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--allowedTools', '--allowed-tools',
+])
+/** Codex flags that override its config (`-c key=value`, a profile, feature switches) or drop its sandbox. */
+const CODEX_CONFIG_FLAGS = new Set(['-c', '--config', '-p', '--profile', '--enable', '--disable', '--dangerously-bypass-approvals-and-sandbox', '--yolo'])
+/** Pointing a harness at another config folder starts it without this guard's hooks. */
+const HARNESS_HOME_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']
+
+const launchDeny = (kind, what) =>
+  deny(
+    'launch-config',
+    `${kind} ${what}: an agent never starts a session with its own config (it can switch off this guard or widen the session). ` +
+      `Start agents with \`loadout exec <loadout> -- ${kind} …\` and no config flags; a different loadout is the coordinator's call`,
+  )
+
+/** The fleet launcher's options that take a value (`loadout.mjs` parseArgs). */
+const LOADOUT_VALUE_FLAGS = ['--loadout', '-l', '--role', '--add', '--trim', '--cwd', '--name', '--coordinator', '--model', '--format', '--shell', '--rc']
+
+/** `loadout <cmd> [name] [opts] [-- rest]` → its subcommand, loadout name (Arg or null), the options seen and `rest`. */
+function parseLoadoutArgs(a) {
+  const out = { cmd: null, name: null, flags: new Set(), rest: [] }
+  for (let i = 0; i < a.length; i++) {
+    const t = a[i].text
+    if (t === '--') {
+      out.rest = a.slice(i + 1)
+      break
+    }
+    const flag = t.startsWith('--') ? t.split('=')[0] : t
+    if (LOADOUT_VALUE_FLAGS.includes(flag)) {
+      const v = t.includes('=') ? { text: t.slice(t.indexOf('=') + 1), known: a[i].known } : a[++i]
+      out.flags.add(flag)
+      if ((flag === '--loadout' || flag === '-l') && v) out.name = v
+    } else if (t.startsWith('-')) out.flags.add(flag)
+    else if (out.cmd === null) out.cmd = a[i]
+    else if (out.name === null) out.name = a[i]
+  }
+  return out
+}
+
+/** A `$(…)` argument that is the fleet launcher's own compiled flags (`$(loadout compile <l> … --format shell)`): its args, else null. */
+function loadoutCompileArgs(text) {
+  const m = /^\$\((.*)\)$/s.exec(text.trim()) ?? /^`(.*)`$/s.exec(text.trim())
+  if (!m || /[;&|<>`$'"\\]/.test(m[1])) return null
+  const words = m[1].trim().split(/\s+/)
+  if (basename(words[0] ?? '') !== 'loadout' || words[1] !== 'compile') return null
+  return words.slice(1).map((w) => ({ text: w, known: true }))
+}
+
+/** The calling session's own environment (the hook's, which an agent's command cannot change). */
+const hookEnv = (state) => state.ctx.hookEnv ?? process.env
+
+/**
+ * The `spawn` rule (#240): a session started on a loadout (`FLEET_LOADOUT`) may start only the loadouts in its
+ * `FLEET_SPAWN` list (`*`: any). Each `+` part must be listed; widening it (`--add`, `--cwd` onto another repo's
+ * config) or leaving the name to the layers needs `*`. Sessions the person started by hand (no `FLEET_LOADOUT`)
+ * are not limited, nor (for now) sessions whose launcher predates `FLEET_SPAWN`.
+ * @param {{ name: Arg | null, flags: Set<string> }} parsed @param {string} via what the agent ran
+ */
+function checkSpawn(parsed, via, state) {
+  const env = hookEnv(state)
+  // FLEET_SPAWN missing (not empty): a session from a launcher older than #240, not limited until it is restarted
+  if (!env.FLEET_LOADOUT || env.FLEET_SPAWN === undefined) return
+  const list = String(env.FLEET_SPAWN).split(',').map((x) => x.trim()).filter(Boolean)
+  if (list.includes('*')) return
+  const mine = `this session's loadout (${env.FLEET_LOADOUT}) may start ${list.length ? list.join(', ') : 'no other loadout'}`
+  const why = (what) => deny('loadout-spawn', `${via} ${what}: ${mine}. Ask the coordinator to start it`)
+  if (!parsed.name) why('without naming a loadout')
+  if (!parsed.name.known) why(`with the loadout from ${parsed.name.text}`)
+  for (const part of parsed.name.text.split('+')) if (!part || !list.includes(part)) why(`on ${parsed.name.text}`)
+  for (const f of ['--add', '--cwd']) if (parsed.flags.has(f)) why(`with ${f}`)
+}
+
+/**
+ * A harness launch with no loadout, from a session that has one (`FLEET_LOADOUT`): it starts on today's full defaults,
+ * wider than any loadout. Commands that start no session (`claude mcp list`, `claude plugin …`, `-v`) are fine.
+ */
+const CLAUDE_NO_SESSION = new Set(['mcp', 'plugin', 'plugins', 'config', 'doctor', 'update', 'upgrade', 'install', 'auth', 'setup-token', 'migrate-installer', 'agents'])
+const CODEX_NO_SESSION = new Set(['mcp', 'login', 'logout', 'completion', 'apply', 'a', 'features', 'sandbox', 'debug', 'help'])
+function checkBareLaunch(kind, a, via, state) {
+  if (!hookEnv(state).FLEET_LOADOUT) return
+  if (a.some((x) => /^(?:-v|-V|--version|-h|--help)$/.test(x.text))) return
+  const first = a[0]
+  if (first?.known && (kind === 'claude' ? CLAUDE_NO_SESSION : CODEX_NO_SESSION).has(first.text)) return
+  deny('loadout-spawn', `${via} starts a ${kind} session without a loadout (today's full defaults) from a session on loadout ${hookEnv(state).FLEET_LOADOUT}. Start agents with \`loadout exec <loadout> -- ${kind} …\` (a loadout this session may start), or ask the coordinator`)
+}
+
+/**
+ * An agent-issued `claude` / `codex` launch (directly, after `loadout exec … --`, or in `herdr agent start`): refused
+ * when it carries config flags, flags from a substitution the guard can't read, or a different config folder; started
+ * without the launcher (`via: 'direct'`), also when the calling session has a loadout (checkBareLaunch).
+ * @param {'claude' | 'codex'} kind @param {Arg[]} a the harness's arguments @param {'direct' | 'loadout' | 'herdr'} via
+ */
+function checkHarnessLaunch(kind, a, env, state, via = 'direct') {
+  for (const name of HARNESS_HOME_ENV) if (env.has(name)) launchDeny(kind, `with ${name} set`)
+  if (kind === 'claude') {
+    const sub = a.find((x) => !x.text.startsWith('-'))
+    if (sub?.known && sub.text === 'config' && /^(?:set|add|remove)$/.test(a[a.indexOf(sub) + 1]?.text ?? '')) settingsWriteDeny(`claude config ${a[a.indexOf(sub) + 1].text}`)
+  }
+  let compiled = null
+  for (let i = 0; i < a.length; i++) {
+    const { text, known } = a[i]
+    if (text === '--') break
+    if (!known) {
+      if (/^["']?(?:\$\(|`)/.test(text)) {
+        const args = loadoutCompileArgs(text)
+        if (!args) launchDeny(kind, `with arguments from ${text.slice(0, 60)}`)
+        compiled = args
+      }
+      continue
+    }
+    const flag = text.startsWith('--') ? text.split('=')[0] : text
+    if (kind === 'claude') {
+      if (CLAUDE_CONFIG_FLAGS.has(flag)) launchDeny(kind, flag)
+      if (flag === '--permission-mode') {
+        const v = text.includes('=') ? { text: text.slice(text.indexOf('=') + 1), known } : a[i + 1]
+        if (!v?.known || !/^(?:default|plan)$/.test(v.text)) launchDeny(kind, `--permission-mode ${v?.text ?? ''}`.trim())
+      }
+    } else {
+      if (CODEX_CONFIG_FLAGS.has(flag) || /^-c./.test(text)) launchDeny(kind, flag.length > 12 ? flag.slice(0, 12) : flag)
+      if (flag === '-s' || flag === '--sandbox' || /^-s./.test(text)) {
+        const v = text.includes('=') ? text.slice(text.indexOf('=') + 1) : /^-s./.test(text) ? text.slice(2) : a[i + 1]?.text
+        if (!/^(?:read-only|workspace-write)$/.test(v ?? '')) launchDeny(kind, `--sandbox ${v ?? ''}`.trim())
+      }
+    }
+  }
+  if (compiled) checkSpawn(parseLoadoutArgs(compiled), '`$(loadout compile …)`', state)
+  else if (via !== 'loadout') checkBareLaunch(kind, a, via === 'herdr' ? '`herdr agent start`' : `\`${kind}\``, state)
+}
+
+/** `loadout exec [l] [opts] -- <harness> …`: the spawn rule, then the harness's own arguments get the same check. */
+function checkLoadout(a, env, state) {
+  const parsed = parseLoadoutArgs(a)
+  if (parsed.cmd?.text !== 'exec') return
+  checkSpawn(parsed, '`loadout exec`', state)
+  const harness = parsed.rest[0]?.known ? basename(parsed.rest[0].text) : null
+  if (harness === 'codex') return checkHarnessLaunch('codex', parsed.rest.slice(1), env, state, 'loadout')
+  // claude, and anything the launcher may treat as one: its arguments must not carry config either
+  checkHarnessLaunch('claude', parsed.rest.slice(1), env, state, 'loadout')
+}
+
+/** `herdr-wt <name> [--kind k] [--loadout l] [--no-agent] [-- agent args]` (not `rm`): starts an agent in a new tree. */
+function checkHerdrWt(a, env, state) {
+  if (a[0]?.text === 'rm' || a.some((x) => x.text === '--no-agent' || x.text === '-h' || x.text === '--help')) return
+  const i = a.findIndex((x) => x.text === '--')
+  const own = i === -1 ? a : a.slice(0, i)
+  const rest = i === -1 ? [] : a.slice(i + 1)
+  const kindArg = flagValue(own, ['--kind'])
+  const kind = !kindArg ? 'claude' : kindArg.known && (kindArg.text === 'claude' || kindArg.text === 'codex') ? kindArg.text : null
+  const loadout = flagValue(own, ['--loadout'])
+  if (kind && rest.length) checkHarnessLaunch(kind, rest, env, state, 'loadout')
+  // a bound tree starts a claude agent on its loadout; anything else starts on the full defaults
+  if (loadout && kind === 'claude') return checkSpawn({ name: loadout, flags: new Set() }, '`herdr-wt --loadout`', state)
+  if (kind === 'codex' && loadout) checkSpawn({ name: loadout, flags: new Set() }, '`herdr-wt --loadout`', state)
+  if (!loadout && hookEnv(state).FLEET_LOADOUT) deny('loadout-spawn', `\`herdr-wt\` without --loadout starts an agent on today's full defaults from a session on loadout ${hookEnv(state).FLEET_LOADOUT}. Add \`--loadout <l>\` (one this session may start), or \`--no-agent\``)
+}
+
+/** `herdr pane run <pane> <command…>` runs shell text; `herdr agent start … -- <args>` starts a harness. */
+function checkHerdr(a, env, state, depth) {
+  const pos = a.filter((x) => !x.text.startsWith('-'))
+  if (pos[0]?.text === 'pane' && pos[1]?.text === 'run') {
+    const at = a.indexOf(pos[1])
+    return walkArgs(a.slice(at + 2), state, depth)
+  }
+  if (pos[0]?.text === 'agent' && pos[1]?.text === 'start') {
+    const kind = flagValue(a, ['--kind'])
+    const i = a.findIndex((x) => x.text === '--')
+    const rest = i === -1 ? [] : a.slice(i + 1)
+    if (kind?.known && kind.text === 'codex') return checkHarnessLaunch('codex', rest, env, state, 'herdr')
+    if (!kind?.known || kind.text === 'claude') return checkHarnessLaunch('claude', rest, env, state, 'herdr')
   }
 }
 
@@ -983,8 +1189,27 @@ function graphqlCheck(text, via, denyId, state) {
  */
 export const GIT_CONFIG_PATH = /(?:^|\/)(?:\.git\/(?:config(?:\.worktree)?|worktrees\/[^/]+\/config(?:\.worktree)?)|\.gitconfig|git\/config|etc\/gitconfig)$/
 
-/** Claude Code settings (project, local, user): they register these hooks and set the repo-mode switch. */
-export const CLAUDE_SETTINGS_PATH = /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|fleet\.config\.json|\.config\/fleet\/(?:config\.json|board-reply\.pub)|secret-guard\/defaults\.json)$/
+/**
+ * Codex's home (`$CODEX_HOME`, default `~/.codex`) as a path pattern: the loadout profiles `fleet-*.config.toml`
+ * that `loadout sync codex` prints live there (#240).
+ */
+const CODEX_HOME_RE = (() => {
+  const dirs = ['\\.codex']
+  const env = process.env.CODEX_HOME
+  if (env && env.startsWith('/')) dirs.push(escapeRe(env.replace(/\/+$/, '').replace(/^\//, '')))
+  return `(?:${dirs.join('|')})`
+})()
+
+/**
+ * Settings and loadout files (Claude Code project, local and user settings; the fleet repo and user config; the
+ * user's loadout files, a tree's loadout binding and the Codex loadout profiles, #240): they register these hooks,
+ * set the repo-mode switch or choose what a session loads. The person edits them; agents draft elsewhere.
+ */
+export const CLAUDE_SETTINGS_PATH = new RegExp(
+  String.raw`(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|fleet\.config\.json|\.config\/fleet\/(?:config\.json|board-reply\.pub|loadouts(?:\/.*)?)|\.fleet\/loadout\.json|secret-guard\/defaults\.json|` +
+    CODEX_HOME_RE +
+    String.raw`\/fleet-[^/]*\.config\.toml)$`,
+)
 /** The board pane's pinned reply key (#186): `board watch` trusts answers signed for it, so agents never write it. */
 export const BOARD_REPLY_PUB = /(?:^|\/)\.config\/fleet\/board-reply\.pub$/
 /** The keyring item that holds the board pane's private reply key. */
@@ -1006,7 +1231,7 @@ function codePathLiterals(code, lang) {
   const out = []
   for (const q of quotes) {
     const body = `[^${q}\\n]*`
-    const re = new RegExp(`${q}(${body}(?:\\.git\\/(?:config|worktrees\\/${body})|\\.gitconfig|git\\/config|\\.claude\\/settings${body}|fleet\\.config\\.json|\\.config\\/fleet\\/(?:config\\.json|board-reply\\.pub))${body})${q}`, 'g')
+    const re = new RegExp(`${q}(${body}(?:\\.git\\/(?:config|worktrees\\/${body})|\\.gitconfig|git\\/config|\\.claude\\/settings${body}|fleet\\.config\\.json|\\.fleet\\/loadout\\.json|fleet-[^/${q}\\n]*\\.config\\.toml|\\.config\\/fleet\\/(?:config\\.json|board-reply\\.pub|loadouts))${body})${q}`, 'g')
     out.push(...code.matchAll(re))
   }
   return out
@@ -1035,6 +1260,8 @@ function inspectCode(code, state, depth, lang = '') {
   if (new RegExp(`\\b(?:${repoMode})\\b`).test(code) && (codeSetsVar(code, repoMode) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) repoModeDeny()
   const guardSwitch = alternation(GUARD_SWITCH_NAMES)
   if (new RegExp(`\\b(?:${guardSwitch})\\b`).test(code) && (codeSetsVar(code, guardSwitch) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) guardSwitchDeny()
+  const loadoutEnv = alternation(LOADOUT_ENV_NAMES)
+  if (new RegExp(`\\b(?:${loadoutEnv})\\b`).test(code) && (codeSetsVar(code, loadoutEnv) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) loadoutEnvDeny()
   // The human's gh token in the OS keyring.
   if (/\bkeyring\b/.test(code) && /\b(?:get_password|get_credential|getPassword|findCredentials|gh:github\.com)\b/.test(code)) {
     deny('keychain', 'inline code reads the OS keyring (it holds the human\'s GitHub login)')
@@ -1332,7 +1559,18 @@ export const isClaudeSettingsPath = (text, cwd) => pathMatches(CLAUDE_SETTINGS_P
 const gitConfigWriteDeny = (path) =>
   deny('git-config-write', `writing ${path} (a git config file, where a credential helper or include would run with the human's GitHub credential). Use \`git config <key> <value>\` for ordinary keys`)
 const settingsWriteDeny = (path) =>
-  BOARD_REPLY_PUB.test(String(path)) ? boardReplyDeny(`writing ${path}`) : deny('settings-write', `writing ${path} (Claude Code settings): it registers these guard hooks and sets the repo-mode switch; the human edits settings files`)
+  BOARD_REPLY_PUB.test(String(path))
+    ? boardReplyDeny(`writing ${path}`)
+    : deny('settings-write', `writing ${path} (a settings or loadout file): it registers these guard hooks, sets the repo-mode switch or chooses what a session loads; the human edits these files${dietHint(path)}`)
+/**
+ * A `/fleet:diet` draft under `.fleet/diet/` that kept the real file's name (#255): name the draft so no tool reads
+ * it as config (fleet finds `fleet.config.json` by walking up from the working folder, so a draft under that name
+ * would be the live config for anything started there).
+ */
+export const dietHint = (path) =>
+  /(?:^|\/)\.fleet\/diet\//.test(String(path))
+    ? '. Name a diet draft so nothing reads it as config: `.fleet/diet/fleet.config.draft.json`, `.fleet/diet/user-config.draft.json`, `.fleet/diet/<name>.json` (diet write.md § Writing)'
+    : ''
 
 /** A write to this path is refused when it is a git config or a Claude settings file. */
 function checkProtectedWrite(text, state) {
@@ -1364,11 +1602,24 @@ function checkProtectedFileArgs(name, a, state) {
   for (const x of targets) checkProtectedWrite(x.text, state)
   if (copier || name === 'ln') {
     // `cp evil .git/` and `cp settings.json .claude/`: the file lands under its own name
-    for (const src of operands.slice(0, -1)) if (dest) checkProtectedWrite(`${dest.text.replace(/\/+$/, '')}/${basename(src.text)}`, state)
+    // A destination named like a file (`.fleet/diet/fleet.config.draft.json`) is that file, unless it ends in `/` or is
+    // an existing folder; a dot-folder (`.claude`) or a plain name may be a folder.
+    const intoDir = dest && (/\/$/.test(dest.text) || !/^[^.][^/]*\.[^/]+$/.test(basename(dest.text)) || isDirectory(dest.text, state.cwd))
+    for (const src of operands.slice(0, -1)) if (intoDir) checkProtectedWrite(`${dest.text.replace(/\/+$/, '')}/${basename(src.text)}`, state)
     if (dest && /(?:^|\/)\.git(?:\/worktrees\/[^/]+)?\/?$/.test(dest.text)) gitConfigWriteDeny(`${dest.text} (a .git directory)`)
   }
   // The repo-mode switch written into a file through tee, sed -i, cp, dd, …
   if (state.repoModeWrite && /^(?:tee|sed|gsed|perl|dd|cp|mv|install|ed|ex)$/.test(name) && operands.some((x) => pathCandidates(x.text).some(isEnvFile))) envFileSwitchDeny(state)
+}
+
+/** Is this (known) path an existing folder? */
+function isDirectory(text, cwd) {
+  try {
+    const p = String(text).replace(/^~(?=\/|$)/, HOME)
+    return statSync(p.startsWith('/') ? p : resolve(cwd ?? process.cwd(), p)).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /** `$(find ~ -name credentials.json)`: a file listing over a store (or a parent of one) used as arguments. */

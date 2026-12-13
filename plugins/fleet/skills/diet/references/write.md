@@ -24,14 +24,18 @@ raw ids: add `catalog.plugins.<name>` / `catalog.mcp.<name>` (`{ "mcpJson": "<se
 ## Writing
 
 1. Write the agreed groups to `.fleet/diet/<date>.json` first (gitignored).
-2. Draft `.fleet/diet/fleet.config.json`: a copy of the repo's file with only `loadouts` changed (edit the text; don't
-   re-serialize the rest). Same for `~/.config/fleet/config.json` if `always`, `catalog` or `never` change, and one
-   `.fleet/diet/<name>.json` per personal add-on. Never touch this plugin's `loadouts/` folder (it ships data-free).
+2. Draft `.fleet/diet/fleet.config.draft.json`: a copy of the repo's file with only `loadouts` changed (edit the text;
+   don't re-serialize the rest). Same as `.fleet/diet/user-config.draft.json` for `~/.config/fleet/config.json` if
+   `always`, `catalog` or `never` change, and one `.fleet/diet/<name>.json` per personal add-on. Never name a draft
+   after the real file (`fleet.config.json`, `.config/fleet/config.json`): the guard refuses those, and fleet reads a
+   `fleet.config.json` it finds above the working folder as live config. Never touch this plugin's `loadouts/` folder
+   (it ships data-free).
 3. Show `git diff --no-index <current> <draft>` for each changed file, then hand the person one block to run:
 
    ```sh
    cd <abs repo path>
-   cp .fleet/diet/fleet.config.json fleet.config.json
+   cp .fleet/diet/fleet.config.draft.json fleet.config.json
+   cp .fleet/diet/user-config.draft.json ~/.config/fleet/config.json
    mkdir -p ~/.config/fleet/loadouts && cp .fleet/diet/<name>.json ~/.config/fleet/loadouts/<name>.json
    ```
 

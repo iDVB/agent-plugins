@@ -13,5 +13,6 @@ table: [`references/rules.md`](references/rules.md). CLI: `herdr --skill`, then 
   hidden `Agent` subagent. Exception: foreground read-only `Explore`, `web-fetch`, `claude-code-guide`.
 - Workers never spawn agents; they ask the coordinator. Commands and dev servers go in a sibling **pane**
   (`pane split --current --no-focus`); new branch work in a worktree via `/tree new`.
-- Never type into the focused pane; message agents with `SendMessage` or `fleet-msg send`.
+- Never type into the focused pane; message agents with `SendMessage` or `fleet-msg send`. Ask a live agent on
+  another loadout with `fleet-msg ask --loadout <l>`, answer with `fleet-msg reply <id>`; both arrive fenced as data.
 - One name per agent: tab label = Herdr name = Claude `--name`. Close only what you opened; never stop the server.

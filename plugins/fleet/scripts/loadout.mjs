@@ -9,6 +9,7 @@
  *   loadout exec [name] [--role R] [--name agent] [--coordinator c] -- <claude|codex|agy> [args…]
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
+ *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
  *   loadout setup <shell|status|write|off> [--shell zsh|bash|fish] [--rc file] [--yes]
  *                                          the portable claude() rc line (loadout-setup.mjs, /fleet:loadout)
  *
@@ -20,7 +21,8 @@ import { readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compileClaude, compileEnvOnly, ownedFlagsIn } from './loadout-compile.mjs'
-import { cachedInventory, compositionProbe, inventory, logMetric, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
+import { cachedInventory, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
+import { readMetrics, report } from './loadout-record.mjs'
 import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { setup } from './loadout-setup.mjs'
 
@@ -226,6 +228,14 @@ COMMANDS.inventory = ({ opts, ctx }) => {
 const fmtK = (n) => (n == null ? '?' : `${(n / 1000).toFixed(1)}k`)
 
 COMMANDS.measure = ({ opts, positional, ctx }) => {
+  if (opts.flags.has('report')) {
+    const cwd = ctx.cwd ?? process.cwd()
+    const rows = readMetrics(join(treeRoot(cwd) ?? cwd, METRICS_FILE))
+    const budget = resolveLoadout(loadLayers(ctx), sessionOf({ ...opts, loadout: 'base' })).budgets?.base
+    const r = report(rows, { budget, loadouts: [opts.loadout, ...positional].filter(Boolean) })
+    ctx.out(r.lines.join('\n'))
+    return r.flagged ? 1 : 0
+  }
   const names = [opts.loadout, ...positional].filter(Boolean)
   if (!names.length) names.push('base')
   const cwd = ctx.cwd ?? process.cwd()

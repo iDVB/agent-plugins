@@ -4,6 +4,8 @@
  * daemon, no MCP server, no hooks, nothing for the receiver to run.
  *
  *   fleet-msg send <to> [--from <name>] [--allow-typing] <text...>   (text on stdin with `-`)
+ *   fleet-msg ask --loadout <l> [--to <name>] [--wait <s>] <question...|->   ask a live agent on loadout <l>
+ *   fleet-msg reply <id> <answer...|->     answer an ask (run by the asked agent)
  *   fleet-msg selftest     post a marker line to this session's own inbox socket
  *
  * <to> is a Herdr agent name. `herdr agent get` says which harness it runs and its native session id:
@@ -11,17 +13,42 @@
  *   codex  -> `codex queue --thread <id> --message <text>`
  *   other  -> exit 2; with --allow-typing, `herdr agent prompt`, only when idle or done and unfocused
  *
- * Exit: 0 sent; 1 bad usage, name, target or text; 2 no native channel; 3 delivery failed.
+ * ask/reply (#243): the agent is found by its Herdr pane token `loadout=<l>`; the ask and the answer arrive
+ * fenced; the asked loadout's `asks.from` (default: coordinator only) is checked by `reply`, in the asked
+ * agent. Records, long answers and ask → reply times live in the asker's tree (lib/fleet-asks.mjs).
+ *
+ * Exit: 0 sent; 1 bad usage, name, target or text; 2 no native channel; 3 delivery failed;
+ * 4 --wait ran out (the answer still comes as a message); 5 the asked loadout doesn't take asks from you.
  * The Claude socket line format and the sessions registry are undocumented (Claude Code 2.1.224+).
  * Never opens the *.key files there and never reads CLAUDE_CODE_MESSAGING_TOKEN: not needed on
  * macOS/Linux.
  */
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+
+import {
+  DEFAULT_ASKS_FROM,
+  MAX_WAIT,
+  REPLY_CAP,
+  askMessage,
+  askPaths,
+  asksFrom,
+  hasLoadout,
+  logMetric,
+  mayAsk,
+  newId,
+  parseId,
+  readRecord,
+  refusalMessage,
+  replyMessage,
+  writeRecord,
+} from './lib/fleet-asks.mjs'
+
+import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
 export const MAX_TEXT = 8000
@@ -213,7 +240,21 @@ export async function send({
     toHarness: kind,
     claudeName: sender.claudeName,
   })
-  const msg = `${head}\n${body}`
+  return deliver({
+    target,
+    to,
+    msg: `${head}\n${body}`,
+    from: sender.from,
+    allowTyping,
+    run,
+    post,
+    dirs,
+  })
+}
+
+/** Deliver a finished message (envelope included) to one Herdr agent, by its harness's own channel. */
+async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) {
+  const kind = route(target.agent)
   const id = target.agent_session?.kind === 'id' ? target.agent_session.value : undefined
 
   if (kind === 'claude') {
@@ -226,7 +267,7 @@ export async function send({
     let last
     for (const path of paths) {
       try {
-        await post({ path, from: sender.from ?? 'fleet-msg', text: msg })
+        await post({ path, from: from ?? 'fleet-msg', text: msg })
         return `sent to ${to} (claude socket)`
       } catch (e) {
         last = e
@@ -261,11 +302,255 @@ export async function send({
     )
   }
   try {
-    run('herdr', ['agent', 'prompt', to, `${head} ${body.replace(/\s*\n\s*/g, ' ')}`])
+    run('herdr', ['agent', 'prompt', to, msg.replace(/\s*\n\s*/g, ' ')])
   } catch (e) {
     throw new Fail(3, `herdr agent prompt failed: ${String(e.stderr || e.message).trim()}`)
   }
   return `sent to ${to} (typed)`
+}
+
+// ---------- ask / reply ----------
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+const LOADOUT = /^[a-z][a-z0-9-]*$/
+
+/** asks.from of a loadout token (`comms`, `comms+browser`), from the loadout config seen from `cwd`. */
+function policyFromConfig(loadout, cwd, home = homedir()) {
+  if (!loadout) return DEFAULT_ASKS_FROM
+  try {
+    const loaded = loadLayers({ cwd, home })
+    return asksFrom(resolveLoadout(loaded, { loadout }), loaded.defs)
+  } catch {
+    return DEFAULT_ASKS_FROM
+  }
+}
+
+/** The caller's own Herdr entry (by HERDR_PANE_ID), its name and its loadout token. */
+function me({ from, run, env }) {
+  let self
+  try {
+    self = herdrAgents(run).find((a) => a.pane_id && a.pane_id === env.HERDR_PANE_ID)
+  } catch {
+    // Herdr unreachable
+  }
+  return {
+    name: from ?? self?.name,
+    loadout: self?.tokens?.loadout ?? env.FLEET_LOADOUT,
+    cwd: self?.cwd,
+    harness: self?.agent,
+  }
+}
+
+/** Pick the live agent on loadout `l`: --to if given, else the only one, else the one named `l`. */
+export function pickByLoadout(agents, l, { to, self } = {}) {
+  const live = agents.filter((a) => a.name && a.name !== self && hasLoadout(a.tokens?.loadout, l))
+  if (to) {
+    const hit = live.find((a) => a.name === to)
+    if (hit) return hit
+    throw new Fail(
+      1,
+      `${to} is not a live ${l} agent (live: ${live.map((a) => a.name).join(', ') || 'none'})`,
+    )
+  }
+  if (!live.length) throw new Fail(1, `no live ${l} agent — ask your coordinator`)
+  if (live.length === 1) return live[0]
+  const named = live.find((a) => a.name === l)
+  if (named) return named
+  throw new Fail(
+    1,
+    `several live ${l} agents (${live.map((a) => a.name).join(', ')}): ask your coordinator which, then --to <name>`,
+  )
+}
+
+/**
+ * Ask a live agent on another loadout one question. Without wait the answer comes later as a message;
+ * with wait (seconds, at most MAX_WAIT) it is printed, or the timeout is reported (exit 4), never retried.
+ */
+export async function ask({
+  loadout,
+  question,
+  to,
+  from,
+  wait,
+  allowTyping = false,
+  run = runDefault,
+  post = postSocket,
+  dirs = sessionDirs(),
+  env = process.env,
+  now = Date.now,
+  sleep = pause,
+  pollMs = 500,
+  cwd = process.cwd(),
+}) {
+  if (!LOADOUT.test(loadout ?? ''))
+    throw new Fail(1, `--loadout must be a loadout name, got: ${loadout ?? '(none)'}`)
+  if (to !== undefined) checkName(to, '--to')
+  if (from !== undefined) checkName(from, '--from')
+  if (wait !== undefined && !(Number.isFinite(wait) && wait > 0 && wait <= MAX_WAIT))
+    throw new Fail(1, `--wait takes seconds, 1 to ${MAX_WAIT}`)
+  const body = checkText(question)
+  const self = me({ from, run, env })
+  if (!self.name)
+    throw new Fail(
+      1,
+      'ask needs your Herdr name (run inside Herdr, or --from <name>) so the answer can come back',
+    )
+  let agents
+  try {
+    agents = herdrAgents(run)
+  } catch (e) {
+    throw new Fail(3, `can't list Herdr agents (${String(e.stderr || e.message).trim()})`)
+  }
+  const target = pickByLoadout(agents, loadout, { to, self: self.name })
+  const root = treeRoot(self.cwd ?? cwd) ?? cwd
+  const id = newId(self.name)
+  const p = askPaths(root, id)
+  const askedAt = now()
+  const rec = {
+    id,
+    from: self.name,
+    fromLoadout: self.loadout ?? null,
+    to: target.name,
+    loadout,
+    askedAt,
+  }
+  if (wait) rec.waitUntil = askedAt + wait * 1000
+  writeRecord(p.record, rec)
+  await deliver({
+    target,
+    to: target.name,
+    msg: askMessage({ id, from: self.name, fromLoadout: self.loadout, question: body }),
+    from: self.name,
+    allowTyping,
+    run,
+    post,
+    dirs,
+  })
+  logMetric(p.metrics, {
+    event: 'ask',
+    id,
+    from: self.name,
+    to: target.name,
+    loadout,
+    wait: wait ?? null,
+  })
+  if (!wait) return `asked ${target.name} (${loadout}), id ${id}: the answer comes as a message`
+
+  for (;;) {
+    const r = readRecord(p.record)
+    if (r?.status === 'answered') return r.message
+    if (r?.status === 'refused') throw new Fail(5, r.message)
+    if (now() >= rec.waitUntil) break
+    await sleep(pollMs)
+  }
+  logMetric(p.metrics, { event: 'timeout', id, to: target.name, ms: now() - askedAt })
+  throw new Fail(
+    4,
+    `no answer from ${target.name} within ${wait}s (ask ${id}); it will come as a message. Don't ask again.`,
+  )
+}
+
+/**
+ * Answer an ask. Runs in the asked agent: checks the ask was to it, then its own loadout's asks.from
+ * against the asker's live loadout token, then sends the answer fenced as data (over REPLY_CAP: a file).
+ */
+export async function reply({
+  id,
+  text,
+  run = runDefault,
+  post = postSocket,
+  dirs = sessionDirs(),
+  env = process.env,
+  now = Date.now,
+  policy = policyFromConfig,
+  cwd = process.cwd(),
+  home = homedir(),
+}) {
+  const parsed = parseId(id)
+  if (!parsed)
+    throw new Fail(1, `not an ask id: ${id ?? '(none)'} (it looks like <asker>.<6 chars>)`)
+  if (!text || !text.trim()) throw new Fail(1, 'empty answer')
+  const answer = text.trim()
+  const self = me({ run, env })
+  if (!self.name) throw new Fail(1, 'reply needs your Herdr name: run it inside Herdr')
+  const asker = getTarget(run, parsed.asker)
+  const root = treeRoot(asker.cwd ?? cwd) ?? asker.cwd ?? cwd
+  const p = askPaths(root, parsed.id)
+  const rec = readRecord(p.record)
+  if (!rec) throw new Fail(1, `no ask ${parsed.id} in ${parsed.asker}'s folder`)
+  if (rec.to !== self.name)
+    throw new Fail(1, `ask ${parsed.id} was for ${rec.to}, not ${self.name}`)
+  if (rec.status) throw new Fail(1, `ask ${parsed.id} is already ${rec.status}`)
+  const waiting = rec.waitUntil && now() < rec.waitUntil - 1000
+  const send = (msg) =>
+    deliver({
+      target: asker,
+      to: parsed.asker,
+      msg,
+      from: self.name,
+      allowTyping: false,
+      run,
+      post,
+      dirs,
+    })
+
+  const allowed = policy(self.loadout, cwd, home)
+  if (
+    !mayAsk(allowed, {
+      asker: parsed.asker,
+      askerLoadout: asker.tokens?.loadout,
+      coordinator: env.FLEET_COORDINATOR,
+    })
+  ) {
+    const message = refusalMessage({
+      id: parsed.id,
+      from: self.name,
+      loadout: self.loadout,
+      allowed,
+    })
+    writeRecord(p.record, { ...rec, status: 'refused', message, repliedAt: now() })
+    logMetric(p.metrics, {
+      event: 'refused',
+      id: parsed.id,
+      to: self.name,
+      ms: now() - rec.askedAt,
+    })
+    if (!waiting) await send(message).catch(() => {})
+    throw new Fail(
+      5,
+      `not sent: your loadout's asks.from allows ${allowed.join(', ')}; ${parsed.asker} (loadout ${asker.tokens?.loadout ?? 'unknown'}) is not on it. ${parsed.asker} was told; don't answer it another way.`,
+    )
+  }
+
+  let file
+  if (answer.length > REPLY_CAP) {
+    file = p.reply
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, `${answer}\n`)
+  }
+  const message = replyMessage({
+    id: parsed.id,
+    from: self.name,
+    fromLoadout: self.loadout,
+    answer,
+    file,
+  })
+  writeRecord(p.record, { ...rec, status: 'answered', message, repliedAt: now() })
+  logMetric(p.metrics, {
+    event: 'reply',
+    id: parsed.id,
+    to: self.name,
+    ms: now() - rec.askedAt,
+    chars: answer.length,
+    file: Boolean(file),
+  })
+  if (waiting) return `answered ${parsed.asker} (it is waiting and reads it from the ask record)`
+  try {
+    await send(message)
+  } catch (e) {
+    throw new Fail(3, `${e.message}; the answer is saved in ${p.record}`)
+  }
+  return `answered ${parsed.asker}${file ? ` (long: ${file})` : ''}`
 }
 
 /** Post a marker to this session's own inbox socket. */
@@ -297,8 +582,27 @@ async function stdinText() {
   return raw
 }
 
-const USAGE =
-  'usage: fleet-msg send <to> [--from <name>] [--allow-typing] <text...|->\n       fleet-msg selftest\n'
+const USAGE = [
+  'usage: fleet-msg send <to> [--from <name>] [--allow-typing] <text...|->',
+  '       fleet-msg ask --loadout <l> [--to <name>] [--wait <s>] [--from <name>] [--allow-typing] <question...|->',
+  '       fleet-msg reply <id> <answer...|->',
+  '       fleet-msg selftest',
+].join('\n')
+
+/** Flags before the text; everything after the first text word is text ("--from" in a message is a word). */
+function parseArgs(rest, flags, positional) {
+  const opts = {}
+  const pos = []
+  let i = 0
+  for (; i < rest.length; i++) {
+    const f = flags[rest[i]]
+    if (f === 'bool') opts[rest[i].slice(2)] = true
+    else if (f === 'value') opts[rest[i].slice(2)] = rest[++i]
+    else if (pos.length < positional) pos.push(rest[i])
+    else break
+  }
+  return { opts, pos, text: rest.slice(i) }
+}
 
 /** CLI. stdin and deps (send's run/post/dirs) are injectable for tests. */
 export async function main(
@@ -307,27 +611,54 @@ export async function main(
   { stdin = stdinText, ...deps } = {},
 ) {
   const [cmd, ...rest] = argv
+  const textOf = async (t) => (t.length === 1 && t[0] === '-' ? await stdin() : t.join(' '))
   try {
     if (cmd === 'selftest') {
       process.stdout.write(`${await selftest({ env })}\n`)
       return 0
     }
-    if (cmd !== 'send') throw new Fail(1, USAGE.trimEnd())
-    // Flags go before the text: send [flags] <to> [flags] <text...>. Everything after the first
-    // text word is text, so "--from" or "--allow-typing" inside a message are just words.
-    let from
-    let allowTyping = false
-    let to
-    let i = 0
-    for (; i < rest.length; i++) {
-      if (rest[i] === '--from') from = rest[++i]
-      else if (rest[i] === '--allow-typing') allowTyping = true
-      else if (to === undefined) to = rest[i]
-      else break
-    }
-    const t = rest.slice(i)
-    const text = t.length === 1 && t[0] === '-' ? await stdin() : t.join(' ')
-    process.stdout.write(`${await send({ to, from, text, allowTyping, env, ...deps })}\n`)
+    let out
+    if (cmd === 'send') {
+      const { opts, pos, text } = parseArgs(
+        rest,
+        { '--from': 'value', '--allow-typing': 'bool' },
+        1,
+      )
+      out = await send({
+        to: pos[0],
+        from: opts.from,
+        text: await textOf(text),
+        allowTyping: Boolean(opts['allow-typing']),
+        env,
+        ...deps,
+      })
+    } else if (cmd === 'ask') {
+      const { opts, text } = parseArgs(
+        rest,
+        {
+          '--loadout': 'value',
+          '--to': 'value',
+          '--wait': 'value',
+          '--from': 'value',
+          '--allow-typing': 'bool',
+        },
+        0,
+      )
+      out = await ask({
+        loadout: opts.loadout,
+        to: opts.to,
+        from: opts.from,
+        wait: opts.wait === undefined ? undefined : Number(opts.wait),
+        allowTyping: Boolean(opts['allow-typing']),
+        question: await textOf(text),
+        env,
+        ...deps,
+      })
+    } else if (cmd === 'reply') {
+      const { pos, text } = parseArgs(rest, {}, 1)
+      out = await reply({ id: pos[0], text: await textOf(text), env, ...deps })
+    } else throw new Fail(1, USAGE)
+    process.stdout.write(`${out}\n`)
     return 0
   } catch (e) {
     process.stderr.write(`fleet-msg: ${e.message}\n`)

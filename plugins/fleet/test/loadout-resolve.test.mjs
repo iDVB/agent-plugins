@@ -75,6 +75,15 @@ describe('loadout resolver', () => {
     assert.deepEqual(r.spawn, ['dev', 'big', 'security'])
   })
 
+  it('asks.from defaults to coordinator, takes the nearest def that sets it, and is validated', () => {
+    assert.deepEqual(resolveIn(fixture(), { role: 'coordinator' }).asks, { from: ['coordinator'] })
+    const repo = { ...REPO, define: { ...REPO.define, dev: { ...REPO.define.dev, asks: { from: ['*'] } }, bad: { asks: { from: 'x' } } } }
+    assert.deepEqual(resolveIn(fixture({ repo }), { role: 'coordinator' }).asks, { from: ['*'] })
+    const { errors } = doctorConfig(loadLayers(fixture({ repo })), { mcpJson: { mcpServers: {} } })
+    assert.ok(errors.some((e) => /\.asks: \{ "from"/.test(e)))
+    assert.ok(!errors.some((e) => /unknown key "asks"/.test(e)))
+  })
+
   it('the nearest layer wins item by item: tree trims, session adds back', () => {
     const fx = fixture({ tree: { use: 'big', trim: { mcp: ['cf-docs'] } } })
     let r = resolveIn(fx)
