@@ -12,7 +12,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { itemState, matches } from './loadout-resolve.mjs'
+import { compileCodexLaunch } from './loadout-codex.mjs'
+import { itemState, matches, resolveLoadout } from './loadout-resolve.mjs'
 
 /** Keys and flags a compiled launch must never carry: each would silence guard or widen the session. */
 export const FORBIDDEN_SETTINGS = ['disableAllHooks', 'defaultMode', 'allowManagedHooksOnly', 'apiKeyHelper']
@@ -194,11 +195,37 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   return { settings, args, env: out, warnings, errors }
 }
 
-/** Codex and Antigravity: env only for now (plan §7); the role line names what was not applied. */
+/**
+ * Antigravity (and any other harness): env only (plan §7). agy 1.5.19's `--settings` takes 38 keys and none switches
+ * plugins, skills, MCP servers or hooks (each such key is refused as unknown); those toggles are machine-wide
+ * (`agy plugin|mcp enable/disable`). So the loadout is reported, not silently ignored.
+ */
 export function compileEnvOnly(r, harness, opts = {}) {
-  const { env, warnings, errors } = compileClaude(r, null, opts)
-  return { settings: null, args: [], env, warnings: [...warnings, `loadout ${r.name}: not applied on ${harness} (plugins, skills, MCP, tools); env only`], errors }
+  // only the env is used: Claude's plugin warnings (no inventory here) don't apply
+  const { env, errors } = compileClaude(r, null, opts)
+  return { settings: null, args: [], env, warnings: [...r.warnings, `loadout ${r.name}: not applied on ${harness} (plugins, skills, MCP, tools); env only`], errors }
 }
+
+/**
+ * Codex: `--profile fleet-<main>` when `loadout sync codex` wrote a current file, plus `-c` overrides for add-ons,
+ * tree and session patches (loadout-codex.mjs). The env is the same as on Claude Code.
+ * @param {{ loaded: object, inventory: () => object, home?: string, env?: object }} opts
+ */
+export function compileCodex(r, { loaded, inventory, home, env = process.env, ...opts }) {
+  const base = compileClaude(r, null, { ...opts, env })
+  const rProfile = resolveLoadout(withoutTree(loaded), { loadout: r.main })
+  let launch
+  try {
+    launch = compileCodexLaunch(r, rProfile, inventory(), { home, env })
+  } catch (e) {
+    return { settings: null, args: [], env: base.env, warnings: [...r.warnings, `${e.message}; loadout ${r.name}: not applied on codex; env only`], errors: base.errors }
+  }
+  const uniq = (a) => [...new Set(a)]
+  return { settings: null, args: launch.args, env: base.env, warnings: uniq([...r.warnings, ...launch.warnings]), errors: uniq([...base.errors, ...launch.errors]), profile: launch.profile }
+}
+
+/** The layers a profile is compiled from: base, user, repo (no tree, no session). */
+export const withoutTree = (loaded) => ({ ...loaded, layers: { ...loaded.layers, tree: {}, session: {} } })
 
 /** The harness args a caller passed that the launcher owns. */
 export function ownedFlagsIn(args) {

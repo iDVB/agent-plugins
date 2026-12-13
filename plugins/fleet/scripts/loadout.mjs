@@ -12,15 +12,18 @@
  *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
  *   loadout setup <shell|status|write|off> [--shell zsh|bash|fish] [--rc file] [--yes]
  *                                          the portable claude() rc line (loadout-setup.mjs, /fleet:loadout)
+ *   loadout sync codex [loadout…] [--write] print (and with --write, write) $CODEX_HOME/fleet-<loadout>.config.toml
  *
  * `name` is `<loadout>[+<add-on>…]`; `+browser` alone keeps the default loadout and adds browser.
- * Nothing here writes a settings or config file (only the inventory cache and the metrics log under `.fleet/`).
+ * Nothing here writes a settings or config file (only the inventory cache and the metrics log under `.fleet/`),
+ * except `sync codex --write`, which the person runs.
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { compileClaude, compileEnvOnly, ownedFlagsIn } from './loadout-compile.mjs'
+import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
+import { compileClaude, compileCodex, compileEnvOnly, ownedFlagsIn, withoutTree } from './loadout-compile.mjs'
 import { cachedInventory, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
@@ -168,6 +171,12 @@ const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, 
 export function compileFor(ctx, opts, harness = 'claude') {
   const r = resolveLoadout(loadLayers(ctx), sessionOf(opts))
   const copts = { mcpJson: ctx.readMcpJson(), agentName: opts.name, coordinator: opts.coordinator ?? process.env.FLEET_COORDINATOR }
+  if (harness === 'codex') {
+    const cwd = ctx.cwd ?? process.cwd()
+    const home = ctx.codexHome ?? codexHome()
+    const loaded = loadLayers(ctx)
+    return { r, ...compileCodex(r, { ...copts, loaded, home, inventory: () => (ctx.codexInventory ?? codexInventory)({ cwd: treeRoot(cwd) ?? cwd, home }) }) }
+  }
   if (harness !== 'claude') return { r, ...compileEnvOnly(r, harness, copts) }
   let inv = null
   try {
@@ -195,6 +204,8 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
   const harness = basename(rest[0])
   const owned = ownedFlagsIn(rest.slice(1))
   if (harness === 'claude' && owned.length) throw new Error(`${owned.join(', ')}: the loadout sets these; change the loadout instead`)
+  const ownedCodex = harness === 'codex' ? ownedCodexFlags(rest.slice(1)) : []
+  if (ownedCodex.length) throw new Error(`${ownedCodex.join(', ')}: the loadout sets these; change the loadout instead`)
   opts.name ??= argValue(rest, '--name') ?? argValue(rest, '-n')
   const c = compileFor(ctx, opts, harness)
   for (const w of c.warnings) ctx.err(`loadout: ${w}`)
@@ -270,6 +281,60 @@ COMMANDS.measure = ({ opts, positional, ctx }) => {
     if (!opts.flags.has('no-log')) for (const row of rows) logMetric(row, { cwd })
     lines.push(text)
   }
+  ctx.out(lines.join('\n'))
+  return bad ? 1 : 0
+}
+
+// ---------- sync codex ----------
+
+/**
+ * One Codex profile per loadout, compiled from the base, user and repo layers (tree and session patches go on at
+ * launch as `-c`). Prints every file it would write, with its content, before writing anything; `--write` then
+ * writes the changed ones. Agents can't write there (guard); the person runs `--write`.
+ */
+COMMANDS.sync = ({ opts, positional, ctx }) => {
+  if (opts.loadout !== 'codex') throw new Error('usage: loadout sync codex [loadout…] [--write]')
+  const loaded = loadLayers(ctx)
+  const all = ['base', ...loaded.defs.keys()]
+  const names = positional.length ? positional : all
+  for (const n of names) if (!all.includes(n)) throw new Error(`unknown loadout "${n}" (one name each; add-ons stack at launch)`)
+  const cwd = ctx.cwd ?? process.cwd()
+  const home = ctx.codexHome ?? codexHome()
+  const inv = (ctx.codexInventory ?? codexInventory)({ cwd: treeRoot(cwd) ?? cwd, home })
+  const read = ctx.readFile ?? ((f) => readFileSync(f, 'utf8'))
+  const write = ctx.writeFile ?? ((f, s) => writeFileSync(f, s))
+  const lines = [`Codex ${inv.version}, CODEX_HOME ${home}: ${inv.plugins.length} plugins, ${inv.skills.length} skills, ${inv.mcp.length} servers`]
+  const changed = []
+  let bad = 0
+  for (const n of names) {
+    const r = resolveLoadout(withoutTree(loaded), { loadout: n })
+    const st = codexState(r, inv)
+    const file = profilePath(home, n)
+    if (st.errors.length) {
+      lines.push(`${file}: not written: ${[...new Set(st.errors)].join('; ')}`)
+      bad++
+      continue
+    }
+    const text = profileToml(n, st)
+    let now = null
+    try {
+      now = read(file)
+    } catch {}
+    const status = now === null ? 'new' : now === text ? 'unchanged' : 'changed'
+    const on = (o) => Object.keys(o).filter((k) => o[k] === true || o[k]?.enabled === true).length
+    lines.push(`${file}: ${status} (plugins on ${on(st.plugins)}/${inv.plugins.length}, skills on ${on(st.skills)}/${inv.skills.length}, servers on ${on(st.mcp)}/${Object.keys(st.mcp).length})`)
+    for (const w of new Set(st.warnings)) lines.push(`  warning: ${w}`)
+    if (status !== 'unchanged') {
+      changed.push({ file, text })
+      lines.push(...text.trimEnd().split('\n').map((l) => `  | ${l}`))
+    }
+  }
+  if (!positional.length) for (const o of existingProfiles(home)) if (!all.includes(o)) lines.push(`${profilePath(home, o)}: no loadout "${o}" here; left alone`)
+  if (!changed.length) lines.push('nothing to write')
+  else if (opts.flags.has('write')) {
+    for (const c of changed) write(c.file, c.text)
+    lines.push(`wrote ${changed.length} file(s)`)
+  } else lines.push(`nothing written: run \`loadout sync codex${positional.length ? ` ${positional.join(' ')}` : ''} --write\` to write the ${changed.length} file(s) above`)
   ctx.out(lines.join('\n'))
   return bad ? 1 : 0
 }

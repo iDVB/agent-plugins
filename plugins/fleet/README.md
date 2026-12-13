@@ -115,7 +115,12 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Signed pane replies                | yes                | yes                                     | yes                   | `board reply-setup` (the person): macOS Keychain, Linux `secret-tool` or a 0600 file                                      |
 | Board pane self-refresh            | yes                | yes                                     | yes                   | The pane's `refresh.mjs` redraws moved cards; the watch wakes only for answers, NEW, UNTRUSTED                            |
 | Passive loadout recorder           | Stop hook          | Stop hook (`token_count` events)        | no                    | Codex rows have no tool list; Antigravity has no Stop transcript (yet)                                                    |
-| Loadout launcher (`claude()`)      | yes                | no                                      | no                    | `loadout exec` gives Codex and `agy` the env only; no `codex()`/`agy()` function yet                                      |
+| Loadout launcher (`claude()`)      | yes                | no                                      | no                    | no `codex()`/`agy()` function yet: start them through `loadout exec`                                                    |
+| Loadout: launch (`loadout exec`)   | ✅ inline `--settings` | ✅ `--profile fleet-<l>` + `-c` patches | ◐ env only          | Codex profiles are files the person writes with `loadout sync codex --write`; missing or stale: all `-c`, with a warning |
+| Loadout: plugins per session       | ✅ `enabledPlugins` | ✅ `[plugins."<id>"] enabled`, both ways | ❌                  | `agy --settings` has no plugin key; `agy plugin enable/disable` is machine-wide                                         |
+| Loadout: skills per session        | ✅ `skillOverrides`, not one plugin skill | ✅ `[[skills.config]] name`, one plugin skill too | ❌ | Codex's name entry removes every copy of a listed name                                                                   |
+| Loadout: MCP per session           | ✅ allowlist by URL | ✅ `[mcp_servers.<n>] enabled`          | ❌                    | `agy mcp enable/disable` is machine-wide                                                                                  |
+| Loadout: rules and memory          | ✅ settings keys    | ◐ the `AGENTS.md` chain of the start folder | ❌                 | Antigravity: `rules.json` per workspace or global, no session key                                                         |
 
 Each harness reads its own files: Claude Code `.claude-plugin/plugin.json` + `hooks/hooks.json`; Codex the root
 `plugin.json` → `hooks/codex.json`; Antigravity the root `plugin.json` + root `hooks.json` (its named-hook format).
@@ -274,6 +279,7 @@ loadout exec [name] [--role worker] [--coordinator c] -- claude --name <agent> �
 loadout measure [name…] [--real]                              # /context composition; --real one Haiku turn
 loadout measure --report [name…]                              # before/after per loadout from the metrics log
 loadout setup <shell|status|write|off> [--yes]               # the portable claude() rc line (/fleet:loadout)
+loadout sync codex [loadout…] [--write]                       # print (with --write: write) $CODEX_HOME/fleet-<l>.config.toml
 ```
 
 **Launch (Claude Code).** `exec` compiles to one `--settings` value plus `--chrome`/`--no-chrome` (and
@@ -287,7 +293,28 @@ installed plugin, `skillOverrides` for every skill not added, `permissions.deny`
 emits `disableAllHooks`, `--bare`, `--safe-mode`, `--setting-sources`, `--strict-mcp-config` or a permission mode,
 and `exec` refuses those flags (and `--settings`) from the caller. A skill that teaches a tool stays on while its
 tool does (`workflow-authoring` with `Workflow`). Skills inside a plugin can't be switched one by one: switch the
-plugin. **Codex and Antigravity** get the env only; the loadout is not applied there yet.
+plugin.
+
+**Codex.** Codex 0.177 layers `$CODEX_HOME/<name>.config.toml` on its user config with `--profile <name>`, so each
+loadout compiles to one profile, `fleet-<loadout>.config.toml`: `[plugins."<id>"] enabled` for every plugin in
+Codex's `config.toml` (switches either way), `[[skills.config]] name = "<skill>" enabled = false` for every listed
+skill left off (unlike Claude Code this switches one plugin skill too, and every copy of a duplicated name; a
+plugin's skills follow the plugin unless a layer names them), and `[mcp_servers.<name>] enabled` for configured
+servers (a catalog entry matches a server by `codex: "<name>"`, its key, `mcpJson`, `match.name` or `match.serverUrl`;
+a portal bundle becomes a `url` server). The inventory comes from `codex debug prompt-input` (free, no model call),
+`codex mcp list --json` (names and transports only) and `config.toml`. `loadout sync codex [loadout…]` compiles
+them from the base, user and repo layers and prints each file with its content; only `--write` writes, and the
+person runs it (the guard denies agent writes there). It names `fleet-*` files no loadout here owns and leaves them.
+`exec -- codex` starts `codex --profile fleet-<main>` when the file holds exactly what sync would write now, plus
+`-c` overrides for add-ons, tree and session patches (inline-table forms; the dotted `plugins."x@y".enabled` form is
+silently ignored by Codex); otherwise it passes the whole loadout as `-c` and warns. Codex ignores a missing profile
+without an error, so the launcher checks the file. `exec` refuses a caller `--profile` or a `-c` for `plugins`,
+`skills`, `mcp_servers`, `hooks` or `features`. Built-in tools, browser and memory have no Codex switch here.
+Profiles live in one machine-wide `CODEX_HOME`, so sync from the repo whose loadouts you use.
+
+**Antigravity.** `agy --settings` (1.5.19) accepts 38 keys and refuses the rest as unknown; none switches plugins,
+skills, MCP servers or hooks (those toggles are machine-wide: `agy plugin|mcp enable/disable`). `exec -- agy` sets
+the env only and says "loadout <l>: not applied on agy (plugins, skills, MCP, tools); env only".
 
 **Herdr.** `herdr-wt <name> --loadout <l>` binds the new tree (`.fleet/loadout.json`), starts its claude agent on
 the compiled loadout and reports `loadout=<l>` as a pane token (source `fleet-loadout`): add `$loadout` to your
