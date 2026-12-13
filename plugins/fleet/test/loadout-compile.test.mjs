@@ -37,7 +37,7 @@ describe('Claude compiler', () => {
     assert.deepEqual(s.env, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord' })
     assert.deepEqual(s.enabledPlugins, { 'memory-plugin@example': false, 'fleet@market': true, 'guard@market': true, 'extras@market': false })
     assert.deepEqual(s.skillOverrides, { whatnow: 'off', platform: 'off', 'code-review': 'off', simplify: 'off', 'workflow-authoring': 'off', loop: 'off' })
-    assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree']).sort())
+    assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ReportFindings']).sort())
     assert.deepEqual(s.allowedMcpServers, [])
     assert.equal(s.disableClaudeAiConnectors, true)
     assert.deepEqual(c.args.slice(2), ['--no-chrome'])

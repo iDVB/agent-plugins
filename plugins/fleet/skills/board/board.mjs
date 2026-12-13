@@ -12,6 +12,7 @@ import { boardSettings, findConfig, keyOf, labelsForFiles, statusOption } from '
 import { createClient, ghTransport, runCommand, writerTransport } from './lib/github.mjs'
 import { ownWritesPath, recordOwnWrites } from './lib/own-writes.mjs'
 import { setupKeys } from './lib/replies.mjs'
+import { defaultStatePath, patchState } from './lib/state.mjs'
 import {
   agentFooter,
   cardLogins,
@@ -40,6 +41,9 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
   board hold <n> --reason T                              park for a person (hold label + comment)
   board list [--label a,b] [--status s,...] [--closed] [--json]
   board read <n>                                         the card and comments, fenced as untrusted data with each author's trust
+  board need <n> [--text T] [--rec T] [--where T] [--step T]... [--title T] [--state f] | <n> --clear
+                                                         what a card waits on the person for, kept with it in the pane
+                                                         (NEED YOUR VERDICT); --where alone notes an open card
   board watch <state.json> [--every 60] | --mark <state.json>
                                                          the /board watch (watch.mjs)
   board reply-setup [--force]                            the person, once: the key that signs answers from the board pane
@@ -51,8 +55,18 @@ Exit codes: 0 ok, 1 error, 2 needs a person, 4 possible duplicates.`
 export function parseArgs(argv) {
   const positional = []
   const flags = {}
-  const repeatable = new Set(['label'])
-  const booleans = new Set(['force', 'dry-run', 'json', 'help', 'pass', 'fail', 'closed', 'mark'])
+  const repeatable = new Set(['label', 'step'])
+  const booleans = new Set([
+    'force',
+    'dry-run',
+    'json',
+    'help',
+    'pass',
+    'fail',
+    'closed',
+    'mark',
+    'clear',
+  ])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (!arg.startsWith('--')) {
@@ -520,6 +534,72 @@ async function cmdRead(ctx, { positional }) {
   return EXIT.ok
 }
 
+const NOTE_MAX = 400
+
+/** The board state file: --state, else `.fleet/board/<branch>.json` at the checkout's top. */
+export function statePath(root, flags, git = spawnSync) {
+  if (flags.state) return path.resolve(flags.state)
+  const top = git('git', ['rev-parse', '--show-toplevel'], {
+    cwd: root ?? process.cwd(),
+    encoding: 'utf8',
+  })
+  const branch = git('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    cwd: root ?? process.cwd(),
+    encoding: 'utf8',
+  })
+  const t = top.stdout?.trim()
+  const b = branch.stdout?.trim()
+  if (!t || !b) throw new Error('not in a git checkout; pass --state <file>')
+  return defaultStatePath(t, b)
+}
+
+/**
+ * The model's words on a card, written once and kept with it: `need` (a question for the person), `rec` (the
+ * recommendation "yes" agrees to), `where`, `steps`. The pane's refresher draws them on every redraw.
+ */
+export function noteFrom(prev = {}, flags, now = new Date()) {
+  const clean = (k, value) => {
+    const v = String(value).replace(/\s+/g, ' ').trim()
+    if (!v) throw new Error(`--${k} is empty`)
+    if (v.length > NOTE_MAX) throw new Error(`--${k} is over ${NOTE_MAX} characters`)
+    return v
+  }
+  const { at: _at, ...was } = prev
+  const note = { ...was }
+  for (const [flag, key] of [
+    ['text', 'need'],
+    ['rec', 'rec'],
+    ['where', 'where'],
+    ['title', 'title'],
+  ])
+    if (flags[flag] !== undefined) note[key] = clean(flag, flags[flag])
+  if (flags.step) note.steps = flags.step.map((v) => clean('step', v))
+  if (note.rec && !note.need) throw new Error('--rec needs --text: the question it answers')
+  if (!['need', 'where', 'title', 'steps'].some((k) => note[k]))
+    throw new Error('give --text (and --rec), --where or --step; or --clear')
+  if (JSON.stringify(note) === JSON.stringify(was)) throw new Error('nothing to change')
+  return { ...note, at: now.toISOString() }
+}
+
+function cmdNeed(ctx, { positional, flags }) {
+  const [n] = numbers(positional.slice(0, 1))
+  const file = statePath(ctx.root, flags)
+  let note = null
+  patchState(file, (cur) => {
+    const notes = { ...(cur.notes ?? {}) }
+    if (flags.clear) delete notes[n]
+    else notes[n] = note = noteFrom(notes[n], flags)
+    return { notes }
+  })
+  ctx.print({
+    result: flags.clear ? 'cleared' : 'noted',
+    number: n,
+    state: file,
+    ...(note ? { note } : {}),
+  })
+  return EXIT.ok
+}
+
 function cmdWatch(ctx, { argv }) {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'watch.mjs')
   const r = spawnSync(process.execPath, [script, ...argv], { stdio: 'inherit' })
@@ -547,6 +627,7 @@ const COMMANDS = {
   hold: cmdHold,
   list: cmdList,
   read: cmdRead,
+  need: cmdNeed,
   watch: cmdWatch,
   'reply-setup': cmdReplySetup,
 }

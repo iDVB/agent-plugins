@@ -10,8 +10,10 @@ import { loadPrivateKey, repliesPath, signReply, unsignedReply } from './lib/rep
 import { configRepo } from './repo.mjs'
 
 // The /board watch pane: renders a JSON state file (see references/watch.md → State file schema) and answers cards.
-//   node status-pane.mjs <state.json>           full-screen pane that redraws when the file changes
+//   node status-pane.mjs <state.json> [--every 60] [--no-refresh]   full-screen pane; redraws when the file changes
 //   node status-pane.mjs --print <state.json>   the same board once, as Markdown, for chat outside Herdr
+// The full-screen pane starts refresh.mjs as a child (every 60 s, `--every <s>`; `--no-refresh` skips it), so the
+// card list stays current from GitHub with no model in the loop.
 // Keys: wheel, ↑/↓ or j/k, PgUp/PgDn or space/b, g/Home, G/End scroll; Tab/Shift-Tab or n/p select a card that
 // waits on you; y = yes; r = reply box (Enter sends, Esc cancels); m = mouse mode ([yes]/[reply] buttons, #n links
 // open from the pane); q or Ctrl+C quits. An answer is posted as your GitHub comment and appended, signed, to
@@ -57,6 +59,8 @@ export function printBoard(data, repo) {
         out.push(`  ${t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' ')}`)
       if (t.where) out.push(`  ${t.where}`)
       if (t.need) out.push(`  **YOU:** ${t.need}`)
+      if (t.need && t.rec) out.push(`  Recommend: ${t.rec}`)
+      if (t.replied) out.push(`  ↩ ${t.replied}`)
       for (const s of t.steps ?? []) out.push(`  - ${s}`)
     }
     out.push('')
@@ -108,8 +112,10 @@ export function buildPage(
         )
       if (t.where) push('  ' + wrap(t.where, width, 2))
       if (t.need) push('  ' + c(isSel ? '1;33;7' : '1;33', 'YOU:') + ' ' + wrap(t.need, width, 7))
+      if (t.need && t.rec) push('  ' + c('1;32', 'Recommend:') + ' ' + wrap(t.rec, width, 13))
       for (const s of t.steps ?? []) push('    ' + c('33', '•') + ' ' + wrap(s, width, 6))
       const s = t.n && sent[t.n]
+      if (t.replied && !s) push('  ' + c('1;35', '↩') + ' ' + t.replied)
       if (s) {
         const shown = s.text.length > width - 16 ? s.text.slice(0, width - 17) + '…' : s.text
         if (s.state === 'failed')
@@ -134,7 +140,7 @@ export function buildPage(
   return { header, body, anchors, hits, needs: needCards(data) }
 }
 
-export function footerText({ reply, mouse, signed, more = '' }) {
+export function footerText({ reply, mouse, signed, more = '', refresh = '' }) {
   if (reply)
     return (
       c('1', `reply #${reply.n}: `) +
@@ -143,12 +149,19 @@ export function footerText({ reply, mouse, signed, more = '' }) {
       c('2', '  Enter sends · Esc cancels')
     )
   const keys = `Tab/n p select · y yes · r reply · m mouse ${mouse ? 'ON (m: off)' : 'off'} · ↑↓ PgUp PgDn g G scroll · q quits`
-  return c('2', keys + (signed ? '' : ' · replies UNSIGNED (run board reply-setup)') + more)
+  return (
+    (refresh ? c('1;31', `${refresh} · `) : '') +
+    c('2', keys + (signed ? '' : ' · replies UNSIGNED (run board reply-setup)') + more)
+  )
 }
 
 function main(args) {
   const printMode = args.includes('--print')
-  const file = path.resolve(args.find((a) => !a.startsWith('--')) ?? 'status.json')
+  const everyAt = args.indexOf('--every')
+  const every = everyAt >= 0 ? Number(args[everyAt + 1]) : 60
+  const file = path.resolve(
+    args.find((a, i) => !a.startsWith('--') && (everyAt < 0 || i !== everyAt + 1)) ?? 'status.json',
+  )
   let repoName
   const load = () => JSON.parse(fs.readFileSync(file, 'utf8'))
   const repo = () =>
@@ -168,6 +181,41 @@ function main(args) {
 
   const out = process.stdout
   const key = loadPrivateKey()
+  // The refresher keeps the card list current from GitHub; the model only writes notes (`board need`).
+  let refreshError = ''
+  let refresher = null
+  if (!args.includes('--no-refresh')) {
+    refresher = spawn(
+      process.execPath,
+      [
+        path.join(path.dirname(fileURLToPath(import.meta.url)), 'refresh.mjs'),
+        file,
+        '--every',
+        String(every > 0 ? every : 60),
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'], cwd: path.dirname(file) },
+    )
+    let buf = ''
+    refresher.stderr.setEncoding('utf8')
+    refresher.stderr.on('data', (d) => {
+      buf += d
+      const lines = buf.split('\n')
+      buf = lines.pop()
+      const last = lines.filter(Boolean).pop()
+      if (last === undefined) return
+      const next = last === 'ok' ? '' : last.slice(0, 120)
+      if (next !== refreshError) {
+        refreshError = next
+        draw()
+      }
+    })
+    refresher.on('exit', (code) => {
+      if (code) {
+        refreshError = `refresher stopped (exit ${code})`
+        draw()
+      }
+    })
+  }
   let ui = { selected: null, reply: null, mouse: false }
   /** n → { text, state: 'sending' | 'sent' | 'failed', error, card: JSON of the card entry when sent } */
   const sent = {}
@@ -193,7 +241,13 @@ function main(args) {
       maxTop === 0
         ? ''
         : `  lines ${top + 1}–${end} of ${page.body.length}` + (top < maxTop ? '  ↓ more' : '')
-    const footer = footerText({ reply: ui.reply, mouse: ui.mouse, signed: Boolean(key), more })
+    const footer = footerText({
+      reply: ui.reply,
+      mouse: ui.mouse,
+      signed: Boolean(key),
+      more,
+      refresh: refreshError,
+    })
     // Overwrite each row in place (clear to end of line) rather than clearing the screen, so updates don't flicker.
     const lines = [page.header, ...slice, footer].map((l) => l + `${ESC}[0m${ESC}[K`)
     out.write(`${ESC}[H` + lines.join('\r\n'))
@@ -277,7 +331,10 @@ function main(args) {
 
   const mouseOn = `${ESC}[?1000h${ESC}[?1006h`
   const mouseOff = `${ESC}[?1006l${ESC}[?1000l`
-  const restore = () => out.write(`${mouseOff}${ESC}[?7h${ESC}[?1007l${ESC}[?25h${ESC}[?1049l`)
+  const restore = () => {
+    refresher?.kill()
+    out.write(`${mouseOff}${ESC}[?7h${ESC}[?1007l${ESC}[?25h${ESC}[?1049l`)
+  }
   function quit() {
     restore()
     process.exit(0)

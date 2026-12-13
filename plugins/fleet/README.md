@@ -112,6 +112,7 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Usage footer                       | yes                | no                                      | no                    | Claude accounts only                                                                                                      |
 | Board pane answers (`y`, `r`, `m`) | yes                | yes                                     | yes                   | The pane is a plain terminal program; the coordinator wakes when its `board watch` task exits on `REPLY #n by you (pane)` |
 | Signed pane replies                | yes                | yes                                     | yes                   | `board reply-setup` (the person): macOS Keychain, Linux `secret-tool` or a 0600 file                                      |
+| Board pane self-refresh            | yes                | yes                                     | yes                   | The pane's `refresh.mjs` redraws moved cards; the watch wakes only for answers, NEW, UNTRUSTED                            |
 
 Each harness reads its own files: Claude Code `.claude-plugin/plugin.json` + `hooks/hooks.json`; Codex the root
 `plugin.json` → `hooks/codex.json`; Antigravity the root `plugin.json` + root `hooks.json` (its named-hook format).

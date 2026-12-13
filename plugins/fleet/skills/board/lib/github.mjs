@@ -119,11 +119,12 @@ const ISSUE_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owne
   projectItems(first:50){nodes{id project{id}}}
 }}}`
 
+const ITEM_FIELDS =
+  'number title url state updatedAt author{login} repository{nameWithOwner} labels(first:20){nodes{name}} assignees(first:5){nodes{login}}'
 const ITEMS_QUERY = `query($p:ID!,$c:String){node(id:$p){... on ProjectV2{items(first:100,after:$c){
   pageInfo{hasNextPage endCursor}
   nodes{id status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
-    content{__typename ... on Issue{number title url state updatedAt repository{nameWithOwner} labels(first:20){nodes{name}}}
-      ... on PullRequest{number title url state updatedAt repository{nameWithOwner} labels(first:20){nodes{name}}}}}
+    content{__typename ... on Issue{${ITEM_FIELDS}} ... on PullRequest{${ITEM_FIELDS}}}}
 }}}}`
 
 const ADD_ITEM = `mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}`
@@ -214,6 +215,8 @@ export function createClient({ read, write = read, projectWrite = write }) {
             open: n.content.state === 'OPEN',
             updatedAt: n.content.updatedAt,
             labels: (n.content.labels?.nodes ?? []).map((l) => l.name),
+            author: n.content.author?.login ?? null,
+            assignees: (n.content.assignees?.nodes ?? []).map((a) => a.login),
             statusName: n.status?.name ?? 'No status',
           })
         }

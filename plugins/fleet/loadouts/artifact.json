@@ -1,0 +1,6 @@
+{
+  "describe": "add-on: the Artifact tools (publish pages to claude.ai)",
+  "when": "the task publishes a report, page or dashboard",
+  "cost": "+14k",
+  "add": { "tools": ["Artifact", "ArtifactComments", "ArtifactData"] }
+}

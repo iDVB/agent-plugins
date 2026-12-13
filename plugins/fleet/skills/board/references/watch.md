@@ -3,8 +3,9 @@
 Read this on `/board watch` (or `/board <labels>`) and `/board off`. `${CLAUDE_PLUGIN_ROOT}` is the **fleet** plugin
 root (three folders above this file).
 
-While this mode is on, the person reads card status in a **pane to the right**, not in chat. The session keeps the
-pane current every time a card moves and keeps chat replies short.
+While this mode is on, the person reads card status in a **pane to the right**, not in chat. The pane keeps itself
+current from GitHub through a script (`refresh.mjs`); the session only writes what a card needs from the person, once,
+with `board need`, and keeps chat replies short.
 
 Cards are this repo's GitHub issues and PRs. The repo, project board and label rule come from `fleet.config.json`
 (`repo`, `board`, `labelRule`); without one, use the checkout's own GitHub repo.
@@ -23,14 +24,16 @@ Remember the labels in the state file so a later `/board` with no arguments keep
 
 ## Turn it on
 
-1. **State file:** `.fleet/board/<branch>.json` at the git top level (`.fleet/` is gitignored). Create it from the
-   schema below if missing; set `title` to `<branch> test tickets`.
-2. **Fill it** from GitHub: open issues with those labels, plus PRs and issues the current work is about.
+1. **State file:** `.fleet/board/<branch>.json` at the git top level (`.fleet/` is gitignored). Create it if missing
+   with `title` (`<branch> test tickets`) and `labels`; the refresher fills the rest.
+2. **Notes:** for each card that waits on the person (live work to check, a sign-in, a decision), write once:
    ```bash
-   gh issue list --repo <repo> --state open --label <label> --json number,title,updatedAt
+   board need <n> --text "Pass or fail the search on dev?" --rec "pass" --step "Open [dev](https://…): …"
    ```
-   Read each with `gh issue view <n>` before writing its entry. Work that's live and needs the person's check goes
-   in **NEED YOUR VERDICT** with test steps; the rest goes in **OPEN TICKETS**.
+   `--text` is the question, `--rec` your recommendation (the pane's `y` agrees to it), `--step` repeats, `--where`
+   says where a card stands in plain words, `--title` names a card that isn't on the board (a PR). The note stays with
+   the card on every redraw; change it with another `board need`, remove it with `board need <n> --clear` once
+   answered. Read a card with `board read <n>` before writing its note.
 3. **Open the pane.**
    - **Inside Herdr (`HERDR_ENV=1`):** reuse a pane already running `status-pane.mjs` on this file
      (`herdr pane list --workspace "$HERDR_WORKSPACE_ID"`, then `herdr pane read <id> --lines 5`). Otherwise split a
@@ -42,27 +45,34 @@ Remember the labels in the state file so a later `/board` with no arguments keep
      ```bash
      herdr pane run <pane-id> "node ${CLAUDE_PLUGIN_ROOT}/skills/board/status-pane.mjs .fleet/board/<branch>.json"
      ```
-     Note the pane id. It redraws on its own when the file changes and keeps its scroll position; the person
-     scrolls with the wheel, ↑/↓, PgUp/PgDn or g/G, answers cards (below), and quits with q.
-   - **Outside Herdr:** there is no pane. Print the board inline instead, at the end of the first reply and whenever
-     it changes:
+     The pane starts the refresher (`refresh.mjs`, every 60 s; `--every <s>`), which lists the board's open cards under
+     the labels, orders them and draws them with the notes. It redraws when the file changes and keeps its scroll
+     position; the person scrolls with the wheel, ↑/↓, PgUp/PgDn or g/G, answers cards (below), and quits with q. A
+     failed refresh shows in red in the footer.
+   - **Outside Herdr:** there is no pane. Refresh, then print the board inline at the end of the first reply and
+     whenever it changes:
      ```bash
+     node ${CLAUDE_PLUGIN_ROOT}/skills/board/refresh.mjs --once .fleet/board/<branch>.json
      node ${CLAUDE_PLUGIN_ROOT}/skills/board/status-pane.mjs --print .fleet/board/<branch>.json
      ```
 4. **Watch** as a tracked background task (the Bash tool's `run_in_background`, never `&`):
+
    ```bash
    node ${CLAUDE_PLUGIN_ROOT}/skills/board/watch.mjs .fleet/board/<branch>.json
    ```
-   It polls GitHub every 60 s, and the pane's replies file every 2 s, and exits on the first report: `CHANGED #n`
-   for a card on the board, `NEW #n` for a new issue under the labels, `REPLY #n by @x` for a trusted person's
-   comment after an agent's, `REPLY #n by you (pane): <text>` for a signed answer from the pane (act on it; the
-   same text is also the person's GitHub comment, so the next GitHub poll may report that card again: `--mark`
-   after handling). A line from
-   someone without trust starts `UNTRUSTED`, carries no title and is **not acted on**: tell the person, who reads it
-   and `/approve`s it or acts. Held cards aren't reported as NEW. Handle it, update the pane, reply, run
-   `watch.mjs --mark <file>`, then start the watch again. Writes made through `board` are skipped by this session's
-   watch on their own; run `--mark` after other writes (a merge, a `gh` close). Every report ends with a one-line
-   reminder of the chat-reply rules below.
+
+   It polls GitHub every 60 s and the pane's replies file every 2 s, and exits only for what you must act on:
+   - `REPLY #n by you (pane): <text>`: a signed answer from the pane. Act on it, then update or `--clear` the note.
+   - `NEW #n`: a new issue (or PR) under the labels. Triage it.
+   - `UNTRUSTED …`: a new card, reply or edit from someone without trust. It carries no title and is **not acted on**:
+     tell the person, who reads it and `/approve`s it or acts.
+
+   A card that only moves (status, assignee, closed) is redrawn by the pane and never reported. A trusted person's
+   comment on GitHub shows on the card as `↩ @x commented on GitHub` instead of waking you; the pane's own answer is
+   not shown twice. Held cards aren't reported as NEW; writes this session made through `board` are skipped. The watch
+   records what it handled, so after a report just start it again (`watch.mjs --mark` is no longer needed). Every
+   report ends with a one-line reminder of the chat-reply rules below.
+
 5. Reply with one line: the pane is up, the labels, and the numbers.
 
 ## Answering from the pane
@@ -78,9 +88,9 @@ The person answers a card that waits on them (one with a `need`) without going t
 
 An answer goes two ways: a GitHub comment on the card **as the person** (`gh issue comment`, no agent footer; the
 record), and a line in `.fleet/board/<state>.replies.jsonl` **signed** with the pane's key, which the watch picks
-up within ~2 s. The card shows `sent ✓ <text>` until the agent changes that card's entry (or `not sent to GitHub:
-…` when gh fails; the signed line still went out). Write the `need` as a question with your recommendation, so
-"yes" means something.
+up within ~2 s. The card shows `sent ✓ <text>` until that card's entry changes (a new note, `--clear`, or a move on GitHub), or
+`not sent to GitHub: …` when gh fails (the signed line still went out). Write the `need` as a question and the `rec`
+as your recommendation, so "yes" means something.
 
 **Setup, once per machine (the person):** `board reply-setup` makes an Ed25519 keypair, keeps the private key in
 the macOS Keychain (service `fleet-board-reply`; on Linux the Secret Service through `secret-tool`, else a 0600
@@ -97,66 +107,40 @@ person could still read the Keychain item or type into the pane, so the guard is
 
 ## Turn it off (`/board off`)
 
-Stop the watch task. Close the pane only if you opened it (`herdr pane close <id>`). Keep the state file. Go back to
-normal replies.
+Stop the watch task. Close the pane only if you opened it (`herdr pane close <id>`); that stops its refresher. Keep
+the state file. Go back to normal replies.
 
-## State file schema
+## State file
 
 ```json
 {
   "title": "feat-search test tickets",
-  "updated": "2030-01-01 09:00 UTC",
-  "issueBase": "https://github.com/owner/repo/issues",
   "labels": ["api"],
-  "groups": [
-    {
-      "title": "NEED YOUR VERDICT",
-      "color": "1;33",
-      "empty": "Nothing right now.",
-      "cards": [
-        {
-          "n": 117,
-          "url": "https://github.com/owner/repo/pull/117",
-          "board": "api",
-          "title": "Release to prod",
-          "where": "Live on dev. One plain sentence on where it stands.",
-          "need": "Pass or fail:",
-          "steps": ["Open [the console](https://…): the map shows.", "Run `/mcp`: …"]
-        }
-      ]
-    },
-    {
-      "title": "OPEN TICKETS",
-      "color": "1;34",
-      "empty": "Nothing open.",
-      "cards": [
-        { "n": 106, "title": "…", "where": "Who has it and what comes next." },
-        { "title": "Not started", "cards": [103, 110] }
-      ]
+  "notes": {
+    "117": {
+      "need": "Pass or fail the map on dev?",
+      "rec": "pass",
+      "steps": ["Open [the console](https://…): the map shows."],
+      "at": "2030-01-01T09:00:00Z"
     }
-  ],
-  "seen": {},
-  "since": "2030-01-01T14:00:00Z"
+  }
 }
 ```
 
-- A card's `n` renders as a clickable `#n` (its `url`, else `issueBase`/n, default the repo's issues; give PRs a
-  `url`). An entry without `n` is a plain heading, and its `cards: [n…]` render as linked numbers.
-- In `where`, `need` and `steps`, `[text](url)` is a clickable link and `` `code` `` is highlighted. Use links
-  instead of bare URLs.
-- Each group is a full-width coloured bar (`color` is an ANSI SGR code); an empty group shows `empty`. Add a group
-  when the work needs one, e.g. `BLOCKED` in red (`1;31`).
-- `seen` and `since` belong to `watch.mjs`; leave them alone.
-- Edit the file with a short script (read, change, write the JSON) and bump `updated`.
+Each key has one writer, and each writer patches only its own keys on a fresh read:
 
-## What goes in the pane
+| Keys                                                               | Written by                                                          |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| `title`, `labels`                                                  | you, when turning the mode on (a short script: read, change, write) |
+| `notes`                                                            | `board need` (never by hand)                                        |
+| `groups`, `updated`, `repo`                                        | the refresher                                                       |
+| `seen`, `since`, `replyOffset`, `replySeen`, `paneAt`, `ghReplies` | `watch.mjs`                                                         |
 
-- **Only open cards.** When a card passes or closes, remove it; there is no Done group.
-- **NEED YOUR VERDICT:** everything the person must do: test steps with clickable links, a sign-in, a decision. An
-  action that isn't one card's goes here as an entry on the most relevant card, or as an entry without `n`.
-- **OPEN TICKETS:** cards the person doesn't need to act on: who has it and what happens next, in plain words, no
-  hashes or file paths unless they need them.
-- Short sentences, real numbers, no jargon; say "agent", not "worker".
+The refresher draws **NEED YOUR VERDICT** (cards with a `need`) and **OPEN TICKETS** (the rest: Fix requested,
+Landed, In progress, Todo, then the others), each card with its status, label and assignees. Only open cards show;
+when one closes it leaves the pane, note and all. A title shows only when its author is trusted. In `where`, `need`,
+`rec` and `steps`, `[text](url)` is a clickable link and `` `code` `` is highlighted; use links, not bare URLs.
+Short sentences, real numbers, no jargon; say "agent", not "worker".
 
 ## Chat replies while the mode is on
 
@@ -164,9 +148,7 @@ normal replies.
   pane's order:
   - `Need your verdict: 117, 120`
   - `Open tickets: 106, 110`
-  - plus any extra group the pane shows (`Blocked: 112`).
-- No steps or status in chat; the pane carries them. This overrides "repeat steps inline" while the mode is on. Outside Herdr, the `--print` board is the one exception: it goes at the end
-  of the reply.
-- A **decision** the person hasn't seen yet goes in chat as one short question with a recommendation; its context
-  goes in the pane entry.
-- Update the pane **before** replying, so the chat matches what's on screen.
+- No steps or status in chat; the pane carries them. This overrides "repeat steps inline" while the mode is on.
+  Outside Herdr, the `--print` board is the one exception: it goes at the end of the reply.
+- A **decision** the person hasn't seen yet goes in chat as one short question with a recommendation, and in the
+  pane as that card's `board need`.

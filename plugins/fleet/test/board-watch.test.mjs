@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { createTrust } from '../skills/board/lib/trust.mjs'
-import { REPLY_REMINDER, check, parseWatchArgs, reportLines } from '../skills/board/watch.mjs'
+import {
+  REPLY_REMINDER,
+  check,
+  nextSeen,
+  parseWatchArgs,
+  reportLines,
+} from '../skills/board/watch.mjs'
 
 const PERMS = { writer: 'write', stranger: 'read' }
 const trust = createTrust(
@@ -20,11 +26,12 @@ const state = (over = {}) => ({
   since,
   ...over,
 })
+// #1 is on the board from before `since`; other numbers are created after it.
 const issue = (n, over = {}) => ({
   number: n,
   title: `title ${n}`,
   state: 'open',
-  created_at: '2030-01-01T01:00:00Z',
+  created_at: n === 1 ? '2029-12-01T00:00:00Z' : '2030-01-01T01:00:00Z',
   updated_at: '2030-01-01T02:00:00Z',
   labels: [{ name: 'fleet' }],
   user: { login: 'writer' },
@@ -76,7 +83,7 @@ test('held cards and this session’s own writes are skipped and marked seen', a
   assert.deepEqual(Object.keys(quiet).sort(), ['1', '2'])
 })
 
-test('a trusted reply after an agent comment is a REPLY; a stranger’s is UNTRUSTED REPLY', async () => {
+test('a trusted GitHub reply goes to the pane, not the model; a stranger’s is UNTRUSTED REPLY', async () => {
   const agent = {
     id: 'a',
     at: '2030-01-01T01:30:00Z',
@@ -95,17 +102,26 @@ test('a trusted reply after an agent comment is a REPLY; a stranger’s is UNTRU
     body: 'still broken',
     editor: null,
   })
-  assert.deepEqual(
-    (await run([issue(1)], { 1: card(1, { comments: [agent, reply('writer')] }) })).lines,
-    ['REPLY #1 by @writer (issue, open) card 1'],
+  const trusted = await run([issue(1)], { 1: card(1, { comments: [agent, reply('writer')] }) })
+  assert.deepEqual(trusted.lines, [])
+  assert.deepEqual(trusted.ghReplies, { 1: { login: 'writer', at: '2030-01-01T02:00:00Z' } })
+  assert.deepEqual(trusted.quiet, { 1: '2030-01-01T02:00:00Z' })
+  // The pane's own answer, posted to GitHub too, was already reported as the pane REPLY.
+  const paneCopy = await run(
+    [issue(1)],
+    { 1: card(1, { comments: [agent, reply('writer')] }) },
+    {
+      paneAt: { 1: '2030-01-01T01:59:58Z' },
+    },
   )
+  assert.deepEqual(paneCopy.ghReplies, {})
   assert.match(
     (await run([issue(1)], { 1: card(1, { comments: [agent, reply('stranger')] }) })).lines[0],
     /^UNTRUSTED REPLY #1 .* comment by @stranger/,
   )
 })
 
-test('CHANGED on an untrusted card names it without its title; seen and unlabelled issues stay quiet', async () => {
+test('a change on an untrusted card is UNTRUSTED CHANGED, without its title; seen and unlabelled issues stay quiet', async () => {
   const { lines } = await run(
     [issue(1), issue(9, { labels: [] }), issue(4)],
     { 1: card(1, { author: 'stranger' }) },
@@ -114,17 +130,49 @@ test('CHANGED on an untrusted card names it without its title; seen and unlabell
   assert.equal(lines.length, 1)
   assert.match(
     lines[0],
-    /^CHANGED #1 \(issue, open\) https:\/\/github.com\/o\/r\/issues\/1 — card NOT TRUSTED/,
+    /^UNTRUSTED CHANGED #1 https:\/\/github.com\/o\/r\/issues\/1 — card NOT TRUSTED/,
   )
 })
 
-test('a PR title shows only for an author with write access', async () => {
-  const pr = (n, login) => issue(n, { pull_request: {}, user: { login } })
-  const { lines } = await run([pr(5, 'writer'), pr(6, 'stranger')], {})
+test('a PR title shows only for an author with write access; a PR on the board that moves stays quiet', async () => {
+  const pr = (n, login, over) => issue(n, { pull_request: {}, user: { login }, ...over })
+  const { lines, quiet } = await run(
+    [
+      pr(5, 'writer'),
+      pr(6, 'stranger', { html_url: 'https://github.com/o/r/pull/6' }),
+      pr(1, 'writer'),
+    ],
+    {},
+  )
   assert.deepEqual(lines, [
     'NEW #5 (PR, open) title 5',
-    'NEW #6 (PR, open) (title hidden: @stranger has read access)',
+    'UNTRUSTED NEW #6 (PR, open) https://github.com/o/r/pull/6 — title hidden: @stranger has read access; not acted on',
   ])
+  assert.ok(quiet[1])
+})
+
+test('a card on the board that changes (even to closed) never wakes the model', async () => {
+  const { lines, quiet } = await run([issue(1, { state: 'closed' })], {
+    1: card(1, { open: false }),
+  })
+  assert.deepEqual(lines, [])
+  assert.deepEqual(quiet, { 1: '2030-01-01T02:00:00Z' })
+})
+
+test('a new labelled issue is NEW even when the refresher already drew it', async () => {
+  const { lines } = await run([issue(1, { created_at: '2030-01-01T01:00:00Z' })], { 1: card(1) })
+  assert.deepEqual(lines, ['NEW #1 (issue) card 1'])
+})
+
+test('nextSeen keeps only entries the next poll can still return', () => {
+  assert.deepEqual(
+    nextSeen(
+      { 1: '2030-01-01T00:00:00Z', 2: '2030-01-02T00:00:00Z' },
+      { 3: '2030-01-03T00:00:00Z' },
+      '2030-01-01T12:00:00Z',
+    ),
+    { 2: '2030-01-02T00:00:00Z', 3: '2030-01-03T00:00:00Z' },
+  )
 })
 
 test('parseWatchArgs: the state file is found with or without --every', () => {
@@ -148,7 +196,8 @@ test('reportLines: every report ends with the one-line chat-reply reminder; no r
   assert.deepEqual(out.slice(0, 2), ['CHANGED #5', 'NEW #6'])
   assert.equal(out.at(-1), REPLY_REMINDER)
   assert.match(REPLY_REMINDER, /^-- reply:/)
-  assert.match(REPLY_REMINDER, /--mark/)
+  assert.match(REPLY_REMINDER, /board need <n> --text/)
+  assert.doesNotMatch(REPLY_REMINDER, /--mark|update the pane/)
   assert.match(REPLY_REMINDER, /UNTRUSTED/)
   assert.ok(!REPLY_REMINDER.includes('\n'))
 })
