@@ -9,18 +9,20 @@
  *   loadout exec [name] [--role R] [--name agent] [--coordinator c] -- <claude|codex|agy> [args…]
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
- *   loadout setup shell                    print the line that starts hand-started sessions on a loadout
+ *   loadout setup <shell|status|write|off> [--shell zsh|bash|fish] [--rc file] [--yes]
+ *                                          the portable claude() rc line (loadout-setup.mjs, /fleet:loadout)
  *
  * `name` is `<loadout>[+<add-on>…]`; `+browser` alone keeps the default loadout and adds browser.
  * Nothing here writes a settings or config file (only the inventory cache and the metrics log under `.fleet/`).
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { compileClaude, compileEnvOnly, ownedFlagsIn } from './loadout-compile.mjs'
 import { cachedInventory, compositionProbe, inventory, logMetric, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
+import { setup } from './loadout-setup.mjs'
 
 export const COMMANDS = {}
 
@@ -47,6 +49,8 @@ export function parseArgs(argv) {
     else if (a === '--coordinator') opts.coordinator = val()
     else if (a === '--model') opts.model = val()
     else if (a === '--format') opts.format = val()
+    else if (a === '--shell') opts.shell = val()
+    else if (a === '--rc') opts.rc = val()
     else if (a.startsWith('--')) opts.flags.add(a.slice(2))
     else positional.push(a)
   }
@@ -262,18 +266,7 @@ COMMANDS.measure = ({ opts, positional, ctx }) => {
 
 // ---------- setup ----------
 
-COMMANDS.setup = ({ positional, opts, ctx }) => {
-  if ((opts.loadout ?? positional[0]) !== 'shell') throw new Error('usage: loadout setup shell')
-  const bin = resolve(fileURLToPath(import.meta.url), '..', '..', 'bin', 'loadout')
-  ctx.out(
-    [
-      '# Starts hand-started Claude sessions on the resolved loadout. Add it to your shell rc yourself;',
-      '# `command claude` skips it for one session.',
-      `claude() { ${shellQuote(bin)} exec -- claude "$@"; }`,
-    ].join('\n'),
-  )
-  return 0
-}
+COMMANDS.setup = setup
 
 /** Inventory checks for doctor (cached inventory only; doctor never probes). */
 export function doctorInventory(loaded, inv) {

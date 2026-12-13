@@ -1,0 +1,203 @@
+/**
+ * loadout setup — the portable `claude()` line for hand-started sessions (#256).
+ *
+ *   loadout setup shell [--shell zsh|bash|fish]      print the lines (nothing written)
+ *   loadout setup status [--shell s] [--rc file]     what is in the rc now, and which fleet the launcher would use
+ *   loadout setup write [--shell s] [--rc file] [--yes]   copy the launcher, add or replace the rc block
+ *   loadout setup off [--shell s] [--rc file] [--yes]     remove the rc block and the launcher copy
+ *
+ * Without --yes, write and off only show what they would change. The rc block sits between marker lines; an older
+ * fleet `claude()` line (a hard-coded `…/plugins/fleet/bin/loadout exec` one) is replaced in place.
+ */
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+export const BEGIN = '# >>> fleet loadout >>>'
+export const END = '# <<< fleet loadout <<<'
+export const LAUNCHER_SRC = resolve(
+  fileURLToPath(import.meta.url),
+  '..',
+  '..',
+  'bin',
+  'fleet-claude.mjs',
+)
+const SHELLS = ['zsh', 'bash', 'fish']
+// A fleet claude() line written by hand or by an older `loadout setup shell`.
+const OLD_LINE =
+  /^\s*(claude\s*\(\)\s*\{|function\s+claude\b).*(plugins\/fleet\/bin\/loadout\b|fleet-claude)/
+
+export function detectShell(env = process.env) {
+  const s = basename(env.SHELL ?? '')
+  return SHELLS.includes(s) ? s : 'zsh'
+}
+
+export function rcFile(shell, home = homedir()) {
+  if (shell === 'fish') return join(home, '.config', 'fish', 'config.fish')
+  if (shell === 'bash') return join(home, '.bashrc')
+  return join(home, '.zshrc')
+}
+
+/** The stable launcher copy, as written in the rc ($HOME-relative when it can be) and as an absolute path. */
+export function launcherPath(env = process.env, home = homedir()) {
+  const abs = join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'fleet', 'fleet-claude.mjs')
+  const inRc = abs.startsWith(`${home}/`) ? `$HOME/${abs.slice(home.length + 1)}` : abs
+  return { abs, inRc }
+}
+
+/** The managed block for one shell. */
+export function block(shell, inRc) {
+  const q = `"${inRc}"`
+  const body =
+    shell === 'fish'
+      ? `function claude; if test -f ${q}; and command -q node; node ${q} $argv; else; command claude $argv; end; end`
+      : `claude() { if [ -f ${q} ] && command -v node >/dev/null 2>&1; then node ${q} "$@"; else command claude "$@"; fi; }`
+  return [
+    BEGIN,
+    '# Hand-started Claude sessions start on the fleet loadout (/fleet:loadout). `command claude` skips it.',
+    body,
+    END,
+  ].join('\n')
+}
+
+/** rc text → { text, changed, found: 'block'|'old'|null } with the block added or replaced. */
+export function addBlock(rc, blk) {
+  const lines = rc.split('\n')
+  const b = lines.indexOf(BEGIN)
+  const e = b >= 0 ? lines.indexOf(END, b) : -1
+  if (b >= 0 && e > b) {
+    const next = [...lines.slice(0, b), ...blk.split('\n'), ...lines.slice(e + 1)].join('\n')
+    return { text: next, changed: next !== rc, found: 'block' }
+  }
+  const old = lines.findIndex((l) => OLD_LINE.test(l))
+  if (old >= 0) {
+    // Drop the old line and a fleet comment right above it (the two that `setup shell` used to print).
+    let start = old
+    while (start > 0 && /^#.*(loadout|`command claude`)/.test(lines[start - 1])) start--
+    const kept = lines.filter((l, i) => i < start || (i > old && !OLD_LINE.test(l)))
+    kept.splice(start, 0, ...blk.split('\n'))
+    return { text: kept.join('\n'), changed: true, found: 'old' }
+  }
+  const sep = rc === '' ? '' : rc.endsWith('\n') ? '\n' : '\n\n'
+  return { text: `${rc}${sep}${blk}\n`, changed: true, found: null }
+}
+
+/** rc text → { text, changed } with the block and any old fleet line removed. */
+export function removeBlock(rc) {
+  const lines = rc.split('\n')
+  const b = lines.indexOf(BEGIN)
+  const e = b >= 0 ? lines.indexOf(END, b) : -1
+  let kept = b >= 0 && e > b ? [...lines.slice(0, b), ...lines.slice(e + 1)] : lines
+  kept = kept.filter((l) => !OLD_LINE.test(l))
+  if (b > 0 && kept[b - 1] === '' && (kept[b] === '' || kept[b] === undefined))
+    kept.splice(b - 1, 1)
+  const text = kept.join('\n')
+  return { text, changed: text !== rc }
+}
+
+const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '')
+
+export async function setup({ positional, opts, ctx }) {
+  const sub = opts.loadout ?? positional[0] ?? 'status'
+  const env = ctx.env ?? process.env
+  const home = ctx.home ?? homedir()
+  const shell = opts.shell ?? detectShell(env)
+  if (!SHELLS.includes(shell)) throw new Error(`--shell must be one of ${SHELLS.join(', ')}`)
+  const rc = opts.rc ?? rcFile(shell, home)
+  const lp = launcherPath(env, home)
+  const blk = block(shell, lp.inRc)
+  const yes = opts.flags.has('yes')
+
+  if (sub === 'shell') {
+    ctx.out(
+      `# ${shell}: add to ${rc} (or run \`loadout setup write --yes\`); the launcher copy goes to ${lp.abs}\n${blk}`,
+    )
+    return 0
+  }
+  if (sub === 'status') {
+    const text = read(rc)
+    const has = text.split('\n').includes(BEGIN)
+    const old = text.split('\n').find((l) => OLD_LINE.test(l))
+    const copy = existsSync(lp.abs)
+      ? read(lp.abs) === read(LAUNCHER_SRC)
+        ? 'current'
+        : 'older than this fleet'
+      : 'missing'
+    // Imported here, not at the top: the launcher imports loadout.mjs, so a static import would be a cycle.
+    const { findFleet } = await import(pathToFileURL(LAUNCHER_SRC).href)
+    const fleet = findFleet({ cwd: ctx.cwd ?? process.cwd(), env, home })
+    const state = has
+      ? addBlock(text, blk).changed
+        ? 'set up (block differs; write updates it)'
+        : 'set up'
+      : old
+        ? 'old fleet line (write replaces it)'
+        : 'not set up'
+    ctx.out(
+      [
+        `shell: ${shell} · rc: ${rc}`,
+        `rc: ${state}`,
+        `launcher: ${lp.abs} (${copy})`,
+        `fleet here: ${fleet ? `${fleet.root} (${fleet.from})` : 'not found; claude would start plain'}`,
+      ].join('\n'),
+    )
+    return 0
+  }
+  if (sub === 'write') {
+    const before = read(rc)
+    const r = addBlock(before, blk)
+    const copyStale = read(lp.abs) !== read(LAUNCHER_SRC)
+    if (!r.changed && !copyStale) {
+      ctx.out(`already set up: ${rc}`)
+      return 0
+    }
+    if (!yes) {
+      ctx.out(
+        [
+          `would ${copyStale ? `copy the launcher to ${lp.abs} and ` : ''}${r.changed ? `${r.found === 'block' ? 'update the block in' : r.found === 'old' ? 'replace the old fleet line in' : 'add to'} ${rc}:` : 'leave the rc as is'}`,
+          ...(r.changed ? [blk] : []),
+          'run again with --yes to write',
+        ].join('\n'),
+      )
+      return 0
+    }
+    if (copyStale) {
+      mkdirSync(dirname(lp.abs), { recursive: true })
+      writeFileSync(lp.abs, read(LAUNCHER_SRC))
+      chmodSync(lp.abs, 0o755)
+    }
+    if (r.changed) {
+      mkdirSync(dirname(rc), { recursive: true })
+      writeFileSync(rc, r.text)
+    }
+    ctx.out(
+      `${r.changed ? `wrote ${rc}` : `${rc} unchanged`}${copyStale ? `; launcher at ${lp.abs}` : ''}. Open a new shell (or \`source ${rc}\`).`,
+    )
+    return 0
+  }
+  if (sub === 'off') {
+    const before = read(rc)
+    const r = removeBlock(before)
+    const hasCopy = existsSync(lp.abs)
+    if (!r.changed && !hasCopy) {
+      ctx.out(`nothing to remove: ${rc}`)
+      return 0
+    }
+    if (!yes) {
+      ctx.out(
+        `would ${r.changed ? `remove the fleet claude() lines from ${rc}` : `leave ${rc} as is`}${hasCopy ? ` and delete ${lp.abs}` : ''}; run again with --yes`,
+      )
+      return 0
+    }
+    if (r.changed) writeFileSync(rc, r.text)
+    if (hasCopy) rmSync(lp.abs)
+    ctx.out(
+      `removed. Open a new shell, or \`unfunction claude\` (zsh) / \`unset -f claude\` (bash) / \`functions -e claude\` (fish).`,
+    )
+    return 0
+  }
+  throw new Error(
+    'usage: loadout setup <shell|status|write|off> [--shell zsh|bash|fish] [--rc file] [--yes]',
+  )
+}
