@@ -63,6 +63,12 @@ test('github.agentApp: its Doppler project is agent-only and its scope dir a cre
   assert.deepEqual(load(temp({ 'fleet.config.json': { dev: { cloudflareAccountIds: ['a'] } } })).dev.cloudflareAccountIds, ['a'])
 })
 
+test('pluginMarketplaces: empty by default, unioned across layers (#259)', () => {
+  assert.deepEqual(load(temp()).pluginMarketplaces, [])
+  const floor = join(temp({ 'defaults.json': { guard: { pluginMarketplaces: ['m1'] } } }), 'defaults.json')
+  assert.deepEqual(load(temp({ 'fleet.config.json': { guard: { pluginMarketplaces: ['m2', 7] } } }), temp(), floor).pluginMarketplaces, ['m1', 'm2'])
+})
+
 test('a merge nested in an MCP payload (a JSON string field with PUT /pulls/N/merge) still asks', () => {
   const body = JSON.stringify({ method: 'PUT', path: '/repos/o/r/pulls/1/merge', body: { merge_method: 'squash' } })
   assert.equal(checkMcp('mcp__x__call', { request: body })?.decision, 'ask')

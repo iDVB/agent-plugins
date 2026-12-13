@@ -127,6 +127,10 @@ const ITEMS_QUERY = `query($p:ID!,$c:String){node(id:$p){... on ProjectV2{items(
     content{__typename ... on Issue{${ITEM_FIELDS}} ... on PullRequest{${ITEM_FIELDS}}}}
 }}}}`
 
+const FIELD_QUERY = `query($p:ID!,$f:String!){node(id:$p){... on ProjectV2{field(name:$f){__typename ... on ProjectV2SingleSelectField{id name options{id name}}}}}}`
+const BOARDS_FIELDS = 'projectsV2(first:50){nodes{number title url closed}}'
+const BOARDS_QUERY = `query($o:String!){repositoryOwner(login:$o){__typename ... on User{${BOARDS_FIELDS}} ... on Organization{${BOARDS_FIELDS}}}}`
+
 const ADD_ITEM = `mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}`
 const SET_STATUS = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}`
 
@@ -195,6 +199,23 @@ export function createClient({ read, write = read, projectWrite = write }) {
         f: project.status.fieldId,
         o: optionId,
       })
+    },
+
+    /** A single-select field on the board by name: { id, name, options } or null (missing, or not single-select). */
+    async field(project, name) {
+      const data = await read.graphql(FIELD_QUERY, { p: project.id, f: name })
+      const f = data?.node?.field
+      return f?.options ? { id: f.id, name: f.name, options: f.options } : null
+    },
+
+    async setField(project, itemId, fieldId, optionId) {
+      await projectWrite.graphql(SET_STATUS, { p: project.id, i: itemId, f: fieldId, o: optionId })
+    },
+
+    /** The owner's boards: [{ number, title, url, closed }]. */
+    async boards(owner) {
+      const data = await read.graphql(BOARDS_QUERY, { o: owner })
+      return data?.repositoryOwner?.projectsV2?.nodes ?? []
     },
 
     async listItems(project, { maxPages = 20 } = {}) {

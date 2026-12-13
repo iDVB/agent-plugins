@@ -48,6 +48,27 @@ const CODEX_ASK =
   'Codex has no yes/no hook prompt, so the guard blocks this instead of asking. Show the person the lines above in chat ' +
   'and ask them to run it themselves. Do not retry it or run it another way.'
 
+/**
+ * What Codex's hooks name a shell call. 0.177 runs shell commands as `exec_command` (`{ cmd, workdir }`), often nested
+ * in its JavaScript `exec` tool; older builds and the docs say `Bash` (`{ command }`). All are checked alike (#264).
+ */
+const CODEX_SHELL_TOOLS = new Set(['Bash', 'exec_command', 'shell', 'local_shell', 'unified_exec', 'container.exec'])
+/** Codex: text typed into a process an earlier call left running (an open shell reads it as a command). */
+const CODEX_STDIN_TOOLS = new Set(['write_stdin'])
+
+const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'"'"'`)}'`)
+
+/** A shell call's command text: a string, or an argv (`["zsh", "-lc", "<script>"]` is the script). Null: unreadable. */
+function shellCommandOf(input) {
+  const c = input?.command ?? input?.cmd
+  if (typeof c === 'string') return c
+  if (Array.isArray(c) && c.length && c.every((x) => typeof x === 'string')) {
+    if (c.length >= 3 && /(?:^|\/)(?:ba|z|da|k)?sh$/.test(c[0]) && /^-[a-z]*c[a-z]*$/.test(c[1])) return c[2]
+    return c.map(shellQuote).join(' ')
+  }
+  return null
+}
+
 const eventCwd = (event) => (typeof event.cwd === 'string' ? event.cwd : process.cwd())
 
 /**
@@ -163,7 +184,17 @@ function deny(reason) {
  * docs, "PreToolUse updatedInput in auto mode".) Permission rules are matched against the wrapped
  * command, so a narrow `Bash(<cmd>)` allow rule may now prompt; that is the safe direction.
  */
-function rewrite(toolInput, command) {
+function rewrite(toolInput, command, why) {
+  // Codex can't rewrite a shell call (0.177: "updatedInput without permissionDecision:allow", and no rewrite of an
+  // exec_command payload); the hook then counts as failed and the command runs unfiltered. So deny and hand the agent
+  // the filtered form to run instead; sent back verbatim, the guard unwraps and checks it, then lets it run (#264).
+  if (HARNESS === 'codex') {
+    deny(
+      `secret-guard: this command can print a secret${typeof why === 'string' && why ? ` (${why})` : ''}, so its output must ` +
+        'pass through the redaction filter, and Codex hooks cannot rewrite a shell call. Run exactly this instead (the same ' +
+        `command, output filtered):\n\n${command}\n\nDo not run the original another way.`,
+    )
+  }
   respond({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -271,10 +302,20 @@ try {
     pass()
   }
 
-  if (toolName !== 'Bash') pass()
+  const codexShell = HARNESS === 'codex' && CODEX_SHELL_TOOLS.has(toolName)
+  const typed = HARNESS === 'codex' && CODEX_STDIN_TOOLS.has(toolName)
+  if (toolName !== 'Bash' && !codexShell && !typed) pass()
 
-  let command = typeof toolInput.command === 'string' ? toolInput.command : ''
-  if (!command) pass()
+  let command
+  if (typed) {
+    command = typeof toolInput.chars === 'string' ? toolInput.chars : typeof toolInput.input === 'string' ? toolInput.input : null
+    if (command === null) deny('secret-guard: could not read the text sent to the running process, so the call is denied (fail-closed).')
+  } else {
+    command = HARNESS === 'codex' ? shellCommandOf(toolInput) : typeof toolInput.command === 'string' ? toolInput.command : ''
+    // Codex: a shell call whose command the guard can't find (a new payload shape) is denied, not waved through
+    if (command === null) deny(`secret-guard: could not read the command of this ${toolName} call, so it is denied (fail-closed). Report the payload shape; don't retry another way.`)
+  }
+  if (!command.trim()) pass()
 
   // Already wrapped by this hook (a re-entrant rewrite would nest filters): check the original
   // command inside, then wrap it once. Only the exact wrapper around OUR runner counts — a pasted
@@ -324,12 +365,17 @@ try {
   // Only a command that can print a secret (lib/filter.mjs). The filter is content-based, so
   // pipes, subshells, heredocs, a python one-liner, curl -v and stack traces are filtered alike.
   // A call that arrives already wrapped (re-sent verbatim) runs as sent.
-  const wrapped = inner === null && wrapReason(command, { cwd }) ? buildWrapper(command, { node: process.execPath, runner: RUNNER }) : null
+  const why = inner === null ? wrapReason(command, { cwd }) : null
+  const wrapped = why ? buildWrapper(command, { node: process.execPath, runner: RUNNER }) : null
+  // typed into a running process: the filter can't wrap it there; run it as its own command
+  if (typed && (wrapped || inner !== null || verdict?.decision === 'ask')) {
+    deny(`secret-guard: text typed into a running process can print a secret${why ? ` (${why})` : ''} and the output filter can't reach it there. Run it as its own shell command instead.`)
+  }
   if (verdict?.decision === 'ask') {
     const prompt = askPrompt(verdict.asks, { run: ghRead, cwd, gates: loadGates(process.env.CLAUDE_PROJECT_DIR || cwd) })
     if (prompt) askFirst(toolInput, wrapped, prompt)
   }
-  if (wrapped) rewrite(toolInput, wrapped)
+  if (wrapped) rewrite(toolInput, wrapped, why)
   pass()
 } catch (err) {
   deny(

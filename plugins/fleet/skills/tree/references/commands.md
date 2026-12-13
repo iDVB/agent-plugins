@@ -16,6 +16,10 @@ examples below, then stop.
 ### `new <name>`
 
 1. **No name given?** Ask for one (short, kebab-case, names the work). Do not invent it.
+   **Branch:** `<name>` becomes `<prefix><name>` (`branchPrefix`, default `feat-`). A full branch name
+   (`feat-x`, `rc-x`) is used as-is, folder `<repo>-x`. With no `<prefix><name>`, one existing branch with
+   another prefix (`rc-<name>`, local or on origin) is reused; several are refused (pass the full name). A branch
+   already checked out in a worktree reuses that worktree.
 2. Map the arguments and run:
 
    | `/tree` flag | `herdr-wt`                                                  |
@@ -60,8 +64,8 @@ examples below, then stop.
 "$wt" rm <name> [--force] [--keep-branch] --yes
 ```
 
-Before running it: `git -C <worktree> status --short` and `git log --oneline <prefix><name> --not
---remotes`. If the tree is dirty or has unpushed commits, show that and ask before passing
+Before running it: `git -C <worktree> status --short` and `git log --oneline <branch> --not
+--remotes` (`<branch>` = the one the tree is on; `rm` deletes that local branch). If the tree is dirty or has unpushed commits, show that and ask before passing
 `--force` or removing. Only remove trees you (or your coordinator) created, or ones the user
 named. The remote branch is never touched.
 

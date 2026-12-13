@@ -35,15 +35,50 @@ describe('PreToolUse on Codex', () => {
     )
   })
 
-  it('rewrites a command that can print a secret to run output-filtered, with a string command', () => {
-    const d = pre(
-      'Bash',
-      { command: 'doppler secrets --only-names --project global --config dev' },
-      'codex',
-    )
+  // #264: Codex rejects updatedInput on a shell call (the hook then "fails" and the command runs unfiltered), so a
+  // command that can print a secret is denied with its output-filtered form; sent back verbatim, that form passes.
+  const wrappedOf = (d) => d.permissionDecisionReason.split('\n\n')[1]
+  for (const [tool, input] of [
+    ['Bash', { command: 'doppler secrets --only-names --project global --config dev' }],
+    ['exec_command', { cmd: 'cat .env', workdir: '/tmp' }],
+    ['exec_command', { cmd: ['/bin/zsh', '-lc', 'cat .env'] }],
+    ['shell', { command: ['bash', '-c', 'cat .env'] }],
+  ]) {
+    it(`denies ${tool} ${JSON.stringify(input).slice(0, 50)} with the filtered command to run instead, never updatedInput`, () => {
+      const d = pre(tool, input, 'codex')
+      assert.equal(d.permissionDecision, 'deny')
+      assert.equal(d.updatedInput, undefined, 'Codex cannot rewrite a shell call')
+      assert.match(wrappedOf(d), /__SECRET_GUARD__$/)
+      assert.deepEqual(pre(tool, { cmd: wrappedOf(d) }, 'codex'), {}, 'the filtered form, sent back, runs')
+    })
+  }
+
+  it('Claude still gets the rewrite, and ignores Codex-only tool names', () => {
+    const d = pre('Bash', { command: 'cat .env' })
     assert.equal(d.permissionDecision, undefined, 'never auto-approve')
-    assert.equal(typeof d.updatedInput?.command, 'string')
-    assert.match(d.updatedInput.command, /__SECRET_GUARD__/)
+    assert.match(d.updatedInput?.command ?? '', /__SECRET_GUARD__/)
+    assert.deepEqual(pre('exec_command', { cmd: 'cat .env' }), {})
+  })
+
+  it('denies a Codex shell call whose command it cannot read (fail closed)', () => {
+    for (const input of [{}, { argv: ['cat', '.env'] }, { cmd: 7 }, { cmd: [1, 2] }]) {
+      const d = pre('exec_command', input, 'codex')
+      assert.equal(d.permissionDecision, 'deny', JSON.stringify(input))
+      assert.match(d.permissionDecisionReason, /fail-closed/)
+    }
+  })
+
+  it('checks exec_command like Bash: a value-printing command and an agent-guard ask are denied, a plain one passes', () => {
+    assert.equal(pre('exec_command', { cmd: 'doppler secrets --project global --config dev' }, 'codex').permissionDecision, 'deny')
+    assert.match(pre('exec_command', { cmd: 'gh workflow run canary.yml' }, 'codex').permissionDecisionReason, /Codex has no yes\/no hook prompt/)
+    assert.deepEqual(pre('exec_command', { cmd: 'git status', workdir: '/tmp' }, 'codex'), {})
+  })
+
+  it('denies text typed into a running process that can print a secret; plain keystrokes pass', () => {
+    assert.equal(pre('write_stdin', { session_id: 1, chars: 'cat .env\n' }, 'codex').permissionDecision, 'deny')
+    assert.deepEqual(pre('write_stdin', { session_id: 1, chars: '' }, 'codex'), {})
+    assert.deepEqual(pre('write_stdin', { session_id: 1, chars: 'git status\n' }, 'codex'), {})
+    assert.equal(pre('write_stdin', { session_id: 1 }, 'codex').permissionDecision, 'deny', 'unreadable: fail closed')
   })
 
   it('turns an ask into a deny that sends the agent to the person (Codex has no ask)', () => {
@@ -185,6 +220,14 @@ describe('hooks/codex.json', () => {
         }
       }
     }
+  })
+
+  it('the shell hooks match the names Codex gives a shell call (#264)', () => {
+    const matchers = (event) => hooks[event].map((g) => new RegExp(`^(?:${g.matcher})$`))
+    for (const tool of ['Bash', 'exec_command', 'write_stdin', 'apply_patch'])
+      assert.ok(matchers('PreToolUse').some((m) => m.test(tool)), `PreToolUse ${tool}`)
+    for (const tool of ['Bash', 'exec_command'])
+      assert.ok(matchers('PostToolUse').some((m) => m.test(tool)), `PostToolUse ${tool}`)
   })
 
   it('the Codex self-test passes (silent)', () => {

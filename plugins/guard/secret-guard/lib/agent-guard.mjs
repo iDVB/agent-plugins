@@ -36,6 +36,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { CONFIG } from './config.mjs'
 import { parse, splitWords } from './shell.mjs'
@@ -52,6 +53,7 @@ import { parse, splitWords } from './shell.mjs'
  *   prodPulumiOrgs?: string[],
  *   devPulumiBackends?: string[],
  *   protectedBranches?: string[],
+ *   pluginMarketplaces?: string[],
  * }} Ctx
  */
 
@@ -248,6 +250,7 @@ export function checkCommand(command, ctx = {}) {
     asks: [],
     ctx: {
       protectedBranches: PROTECTED_BRANCHES,
+      pluginMarketplaces: CONFIG.pluginMarketplaces,
       prodAccountIds: [],
       prodPulumiBackends: [],
       prodPulumiOrgs: [],
@@ -279,6 +282,7 @@ export function checkCommand(command, ctx = {}) {
     const noHeredocs = state.raw.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?:\n|$)/g, '')
     if (LOADOUT_ENV_SET.test(noHeredocs) && AGENT_LAUNCH.test(noHeredocs)) loadoutEnvDeny()
     walk(String(command), state, 0)
+    if (state.guardRemoved) guardRemovedDeny(state.guardRemoved)
     if (state.asks.length === 0) return null
     return { decision: 'ask', id: state.asks[0].id, why: state.asks.map((x) => x.why).join('; '), asks: state.asks }
   } catch (error) {
@@ -677,6 +681,9 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       return checkHarnessLaunch('claude', a, allEnv, state)
     case 'codex':
       return checkHarnessLaunch('codex', a, allEnv, state)
+    case 'agy':
+    case 'antigravity':
+      return checkHarnessCli('agy', a, state)
     case 'loadout':
       return checkLoadout(a, allEnv, state)
     case 'herdr':
@@ -802,7 +809,7 @@ function checkSpawn(parsed, via, state) {
  * wider than any loadout. Commands that start no session (`claude mcp list`, `claude plugin …`, `-v`) are fine.
  */
 const CLAUDE_NO_SESSION = new Set(['mcp', 'plugin', 'plugins', 'config', 'doctor', 'update', 'upgrade', 'install', 'auth', 'setup-token', 'migrate-installer', 'agents'])
-const CODEX_NO_SESSION = new Set(['mcp', 'login', 'logout', 'completion', 'apply', 'a', 'features', 'sandbox', 'debug', 'help'])
+const CODEX_NO_SESSION = new Set(['mcp', 'plugin', 'doctor', 'update', 'login', 'logout', 'completion', 'apply', 'a', 'features', 'sandbox', 'debug', 'help'])
 function checkBareLaunch(kind, a, via, state) {
   if (!hookEnv(state).FLEET_LOADOUT) return
   if (a.some((x) => /^(?:-v|-V|--version|-h|--help)$/.test(x.text))) return
@@ -819,6 +826,7 @@ function checkBareLaunch(kind, a, via, state) {
  */
 function checkHarnessLaunch(kind, a, env, state, via = 'direct') {
   for (const name of HARNESS_HOME_ENV) if (env.has(name)) launchDeny(kind, `with ${name} set`)
+  checkHarnessCli(kind, a, state)
   if (kind === 'claude') {
     const sub = a.find((x) => !x.text.startsWith('-'))
     if (sub?.known && sub.text === 'config' && /^(?:set|add|remove)$/.test(a[a.indexOf(sub) + 1]?.text ?? '')) settingsWriteDeny(`claude config ${a[a.indexOf(sub) + 1].text}`)
@@ -852,6 +860,153 @@ function checkHarnessLaunch(kind, a, env, state, via = 'direct') {
   }
   if (compiled) checkSpawn(parseLoadoutArgs(compiled), '`$(loadout compile …)`', state)
   else if (via !== 'loadout') checkBareLaunch(kind, a, via === 'herdr' ? '`herdr agent start`' : `\`${kind}\``, state)
+}
+
+// ------------------------------------------------------------------------------- plugin and MCP CLIs (#259)
+
+/** This guard's own plugin name (its manifest): removing it switches the guard off for every later session. */
+const GUARD_PLUGIN = (() => {
+  try {
+    return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'plugin.json'), 'utf8')).name || 'guard'
+  } catch {
+    return 'guard'
+  }
+})()
+
+/**
+ * The read-only subcommands of each harness's plugin and MCP CLIs. Everything else there changes what every later
+ * session loads (an MCP server, a plugin, a marketplace, a plugin's saved options) and is denied, but for the
+ * install / update / uninstall verbs on a plugin from an allowed marketplace (`guard.pluginMarketplaces`).
+ */
+const CLI_READS = {
+  claude: { mcp: ['list', 'get', 'serve', 'help'], plugin: ['list', 'details', 'help', 'validate', 'eval', 'tag', 'test', 'configure'], marketplace: ['list', 'help'] },
+  codex: { mcp: ['list', 'get', 'help'], plugin: ['list', 'help'], marketplace: ['list', 'help'] },
+  agy: { mcp: ['list', 'help'], plugin: ['list', 'validate', 'help'], marketplace: [] },
+}
+/** Plugin verbs agents may run on an allowed marketplace's plugins, per harness, and their marketplace refresh verb. */
+const PLUGIN_VERBS = {
+  claude: { install: ['install', 'i', 'uninstall', 'remove', 'update'], refresh: 'update' },
+  codex: { install: ['add', 'remove'], refresh: 'upgrade' },
+  agy: { install: ['install'], refresh: null },
+}
+/** Flags those verbs may carry (value flags take the next word). Anything else is denied: fail closed. */
+const PLUGIN_FLAGS = {
+  claude: { bare: ['--json', '--keep-data', '-h', '--help'], value: ['-s', '--scope'] },
+  codex: { bare: ['--json', '-h', '--help'], value: ['-m', '--marketplace'] },
+  agy: { bare: ['-h', '--help'], value: [] },
+}
+const GATED_FIRST = /^(?:mcp|plugins?)$/
+const CHANGE_VERBS = /^(?:add|add-json|add-from-claude-desktop|remove|rm|install|i|uninstall|update|upgrade|enable|disable|init|new|prune|autoremove|restore-set-aside|import|link|login|logout|reset-project-choices)$/
+
+const harnessCliDeny = (kind, what, list) =>
+  deny(
+    'harness-config',
+    `${kind} ${what}: it changes what every later session loads (MCP servers, plugins, marketplaces); agents add, remove, enable and disable none of these. ` +
+      (list.length
+        ? `Agents may only install, update or uninstall plugins from ${list.join(', ')} (as plugin@marketplace, local or user scope) and refresh those marketplaces; anything else is the person's to run`
+        : 'No plugin marketplace is open to agents (guard.pluginMarketplaces); the person runs it'),
+  )
+
+const guardRemovedDeny = (what) =>
+  deny('harness-config', `${what} removes the ${GUARD_PLUGIN} plugin, which switches this guard off for every later session; an agent may only reinstall it in the same command (uninstall, then install). The person removes it`)
+
+/** The value of one of `names` in `a` (`--x v`, `--x=v`, `-xv` for a one-letter flag), else null. */
+const optionValue = (a, names) => {
+  for (let i = 0; i < a.length; i++) {
+    const t = a[i].text
+    for (const n of names) {
+      if (t === n) return a[i + 1] ?? { text: '', known: true }
+      if (t.startsWith(`${n}=`)) return { text: t.slice(n.length + 1), known: a[i].known }
+    }
+  }
+  return null
+}
+
+/**
+ * `claude mcp …` / `claude plugin …`, `codex mcp …` / `codex plugin …`, `agy mcp …` / `agy plugin …` (#259): each
+ * change to MCP servers, plugins or marketplaces outlives this session, so an agent could widen every later one. Reads
+ * pass; installing, updating and uninstalling a plugin pass only for a marketplace in `guard.pluginMarketplaces` at
+ * local or user scope (the release flow reinstalls plugins that way); everything else is denied.
+ * @param {'claude' | 'codex' | 'agy'} kind @param {Arg[]} a the harness's arguments
+ */
+function checkHarnessCli(kind, a, state) {
+  const allowed = state.ctx.pluginMarketplaces ?? []
+  const no = (what) => harnessCliDeny(kind, what, allowed)
+  const reads = CLI_READS[kind]
+  // the first word that is not a flag; a flag's value may come first (`claude --model x plugin …`), so look one further
+  let at = a.findIndex((x) => !x.text.startsWith('-'))
+  if (at === -1) return
+  if (a[at].known && !GATED_FIRST.test(a[at].text) && at > 0 && a[at - 1].text.startsWith('-') && !a[at - 1].text.includes('=')) {
+    const next = a.findIndex((x, i) => i > at && !x.text.startsWith('-'))
+    if (next !== -1 && a[next].known && GATED_FIRST.test(a[next].text)) at = next
+  }
+  const first = a[at]
+  if (!first.known) {
+    // `claude $SUB install x`: the subcommand is hidden, the verb is not
+    if (a.slice(at + 1).some((x) => x.known && CHANGE_VERBS.test(x.text))) no(`with its subcommand from ${first.text}`)
+    return
+  }
+  if (!GATED_FIRST.test(first.text)) return
+  const group = first.text === 'mcp' ? 'mcp' : 'plugin'
+  if (a.some((x) => x.known && /^(?:-h|--help)$/.test(x.text))) return
+  const rest = a.slice(at + 1)
+  const pos = rest.filter((x) => !x.text.startsWith('-'))
+  const verb = pos[0]
+  if (!verb) return
+  if (!verb.known) no(`${first.text} with its verb from ${verb.text}`)
+  if (group === 'mcp') {
+    if (!reads.mcp.includes(verb.text)) no(`mcp ${verb.text}`)
+    return
+  }
+  if (verb.text === 'marketplace') {
+    const mverb = pos[1]
+    if (!mverb) return
+    if (!mverb.known) no(`plugin marketplace with its verb from ${mverb.text}`)
+    if (reads.marketplace.includes(mverb.text)) return
+    if (mverb.text !== PLUGIN_VERBS[kind].refresh) no(`plugin marketplace ${mverb.text}`)
+    const name = pos[2]
+    if (!name) no(`plugin marketplace ${mverb.text} with no name (every marketplace)`)
+    if (!name.known || !allowed.includes(name.text) || pos.length > 3) no(`plugin marketplace ${mverb.text} ${name.text}`)
+    return
+  }
+  if (reads.plugin.includes(verb.text)) {
+    // `claude plugin configure <p> --values-stdin` saves a plugin's options; showing them is a read
+    if (kind === 'claude' && verb.text === 'configure' && rest.some((x) => x.text.startsWith('--values'))) no('plugin configure --values-stdin')
+    return
+  }
+  if (!PLUGIN_VERBS[kind].install.includes(verb.text)) no(`plugin ${verb.text}`)
+  // the verb's own words: one plugin, and only the flags it needs
+  const words = rest.slice(rest.indexOf(verb) + 1)
+  const flags = PLUGIN_FLAGS[kind]
+  const targets = []
+  for (let i = 0; i < words.length; i++) {
+    const t = words[i].text
+    if (!words[i].known) no(`plugin ${verb.text} with ${t}`)
+    if (!t.startsWith('-')) {
+      targets.push(t)
+      continue
+    }
+    const flag = t.split('=')[0]
+    if (flags.value.includes(flag)) {
+      if (!t.includes('=')) i++
+      continue
+    }
+    if (!flags.bare.includes(t)) no(`plugin ${verb.text} ${flag}`)
+  }
+  const what = `plugin ${verb.text} ${targets.join(' ')}`.trim()
+  if (targets.length !== 1) no(`${what} (name exactly one plugin, as plugin@marketplace)`)
+  const scope = optionValue(words, ['-s', '--scope'])
+  if (scope && !/^(?:local|user)$/.test(scope.text)) no(`${what} --scope ${scope.text}`)
+  const [plugin, market, extra] = targets[0].split('@')
+  const viaFlag = kind === 'codex' ? optionValue(words, ['-m', '--marketplace'])?.text : undefined
+  const marketplace = market ?? viaFlag
+  if (!plugin || extra !== undefined || !marketplace || (market && viaFlag && market !== viaFlag)) no(`${what} (name the plugin as plugin@marketplace)`)
+  if (!allowed.includes(marketplace)) no(`${what} (marketplace ${marketplace})`)
+  // removing this guard is allowed only when the same command puts it back
+  if (plugin === GUARD_PLUGIN) {
+    if (/^(?:uninstall|remove)$/.test(verb.text)) state.guardRemoved = `${kind} ${what}`
+    else if (/^(?:install|i|add)$/.test(verb.text)) state.guardRemoved = null
+  }
 }
 
 /** `loadout exec [l] [opts] -- <harness> …`: the spawn rule, then the harness's own arguments get the same check. */

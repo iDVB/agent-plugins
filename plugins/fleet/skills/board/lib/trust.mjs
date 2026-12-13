@@ -50,6 +50,7 @@ export const CARD_QUERY = `query($owner:String!,$name:String!,$n:Int!){repositor
   author{login __typename} labels(first:30){nodes{name}}
   userContentEdits(first:${EDITS_PAGE}){totalCount nodes{editedAt editor{login}}}
   titleEdits:timelineItems(itemTypes:[RENAMED_TITLE_EVENT],last:${EDITS_PAGE}){totalCount nodes{... on RenamedTitleEvent{createdAt actor{login}}}}
+  unlabels:timelineItems(itemTypes:[UNLABELED_EVENT],last:${EDITS_PAGE}){totalCount nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
   comments(last:${COMMENTS_PAGE}){nodes{id createdAt body author{login __typename} editor{login}}}
 }}}`
 
@@ -58,6 +59,7 @@ export function cardFromIssue(issue, appName) {
   if (!issue) return null
   const edits = issue.userContentEdits || { totalCount: 0, nodes: [] }
   const titles = issue.titleEdits || { totalCount: 0, nodes: [] }
+  const unlabels = issue.unlabels || { totalCount: 0, nodes: [] }
   return {
     number: issue.number,
     title: issue.title,
@@ -78,8 +80,35 @@ export function cardFromIssue(issue, appName) {
       total: titles.totalCount,
       list: titles.nodes.map((e) => ({ at: e.createdAt, login: e.actor?.login || null })),
     },
+    unlabels: {
+      total: unlabels.totalCount,
+      list: unlabels.nodes.map((e) => ({
+        at: e.createdAt,
+        login: e.actor?.login || null,
+        label: e.label?.name ?? null,
+      })),
+    },
     comments: (issue.comments?.nodes || []).map((c) => commentFrom(c, appName)),
   }
+}
+
+/**
+ * Why the card counts as filed for someone unverified (`board.unverifiedLabel`): it carries such a label, or a
+ * non-writer took one off, or the label history did not come back whole. A list of reasons; empty when none.
+ */
+export function unverifiedReasons(card, unverifiedLabels = [], isWriter = () => false) {
+  if (!unverifiedLabels.length) return []
+  const watched = new Set(unverifiedLabels)
+  const reasons = (card.labels ?? [])
+    .filter((l) => watched.has(l))
+    .map((l) => `labelled ${l} (filed for someone unverified)`)
+  const removals = card.unlabels ?? { total: 0, list: [] }
+  for (const e of removals.list)
+    if (watched.has(e.label) && !isWriter(e.login))
+      reasons.push(`${e.label} removed by ${who(e.login)} (not a writer)`)
+  if (!(removals.total <= removals.list.length))
+    reasons.push('labels removed too often to check who took off the unverified label')
+  return [...new Set(reasons)]
 }
 
 export async function fetchCard(t, repo, number, appName) {
@@ -97,6 +126,7 @@ export function cardLogins(card) {
   add(card.author)
   for (const e of card.edits.list) add(e.login)
   for (const e of card.titleEdits.list) add(e.login)
+  for (const e of card.unlabels?.list ?? []) add(e.login)
   for (const c of card.comments) {
     add(c.login)
     add(c.editor)
@@ -203,14 +233,17 @@ function isApproval(c, isWriter) {
 
 /**
  * Whether agents may act on the card itself: its author and every editor of its body and title are
- * trusted, or a writer commented `/approve` after the last change to its text. A card whose edit history
+ * trusted and it carries no unverified label (`opts.unverifiedLabels`), or a writer commented `/approve` after the
+ * last change to its text. A card whose edit history
  * did not come back whole is never trusted. An approval never covers body text the issue page hides.
  */
-export function cardVerdict(card, isTrusted, isWriter = isTrusted) {
+export function cardVerdict(card, isTrusted, isWriter = isTrusted, { unverifiedLabels = [] } = {}) {
   const problems = []
   const truncated = []
   if (!(card.authorIsApp || isTrusted(card.author)))
     problems.push(`filed by ${who(card.author)} (not a writer or reporter)`)
+  // A form or App filing for someone unverified: its text is theirs, whoever posted it.
+  problems.push(...unverifiedReasons(card, unverifiedLabels, isWriter))
   for (const [label, edits] of [
     ['body', card.edits],
     ['title', card.titleEdits],
@@ -338,12 +371,17 @@ export function oneLine(text) {
  * The card for an agent to read, inside one UNTRUSTED-CARD-DATA fence. Lines board writes start with
  * `--- `; every line of card text starts with `| ` under the header of the person who wrote it.
  */
-export function renderCardData(card, { roles, verdict, holdLabel = null, asks = [] }) {
+export function renderCardData(
+  card,
+  { roles, verdict, holdLabel = null, asks = [], unverified = [] },
+) {
   const texts = [card.title, card.body, ...card.comments.map((c) => c.body || '')]
   const tag = fenceFor(texts)
-  const filer = card.authorIsApp
-    ? `${who(card.author)} [trusted: agent App]`
-    : label(card.author, roles)
+  const filer = unverified.length
+    ? `${who(card.author)} [NOT TRUSTED: ${card.authorIsApp ? 'agent App ' : ''}filing for someone unverified]`
+    : card.authorIsApp
+      ? `${who(card.author)} [trusted: agent App]`
+      : label(card.author, roles)
   const held = holdLabel && card.labels?.includes(holdLabel)
   const lines = [
     `Card #${card.number} ${card.url} (${card.open ? 'open' : 'closed'})`,

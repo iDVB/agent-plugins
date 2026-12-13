@@ -9,7 +9,10 @@ import path from 'node:path'
  *     "owner": "owner", "number": 1,                       the GitHub project (user or org)
  *     "status": { "todo": "Todo", "building": "In Progress", "done": "Done" },   optional: key → option name
  *     "reporters": { "org": "my-org", "team": "triagers" }, optional: a team whose members' cards are trusted
- *     "holdLabel": "agent:hold"                            optional
+ *     "holdLabel": "agent:hold",                           optional
+ *     "unverifiedLabel": "fb:unverified"                   optional (string or list): a card carrying it was filed
+ *                                                          for someone unverified (a form, through an App) and is
+ *                                                          NOT TRUSTED whoever filed it, until a writer /approves it
  *   },
  *   "github": { "agentApp": { "name": "my-agent" } }       optional: the App whose comments are agent comments
  *
@@ -31,6 +34,7 @@ export const STATUS_NAMES = {
   building: ['In Progress', 'Building', 'Doing'],
   landed: ['Landed', 'In review', 'Review', 'Ready for review', 'QA'],
   fixRequested: ['Fix requested', 'Needs fix', 'Reopened'],
+  banked: ['Banked', 'Icebox', 'Later', 'Parked'],
   done: ['Done', 'Closed', 'Complete'],
 }
 
@@ -40,7 +44,13 @@ export const STATUS_FALLBACK = {
   building: ['building'],
   landed: ['landed', 'building'],
   fixRequested: ['fixRequested', 'todo'],
+  banked: ['banked', 'todo'],
   done: ['done'],
+}
+
+/** A label setting as a list: a string, a list of strings, or nothing. */
+export function labelList(v) {
+  return (Array.isArray(v) ? v : v ? [v] : []).map((l) => String(l).trim()).filter(Boolean)
 }
 
 export function boardSettings(config) {
@@ -53,6 +63,7 @@ export function boardSettings(config) {
     status: b.status ?? {},
     reporters: b.reporters ?? null,
     holdLabel: b.holdLabel ?? HOLD_LABEL,
+    unverifiedLabels: labelList(b.unverifiedLabel ?? b.unverifiedLabels),
     appName: config.github?.agentApp?.name ?? null,
   }
 }

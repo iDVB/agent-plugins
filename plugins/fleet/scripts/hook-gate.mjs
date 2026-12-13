@@ -7,7 +7,7 @@
  * A hook whose id is not listed prints nothing. Protections (PreToolUse guards, checkpoint hooks) are never gated:
  * only context text is. No FLEET_LOADOUT_HOOKS (a session started without a loadout) means every hook prints, as today.
  *
- * Text hook ids: `trials`, `usage`, `role`. Run as a script it prints the role line (SessionStart).
+ * Text hook ids: `trials`, `usage`, `role`. Run as a script it prints the role line and the skills-off line (SessionStart).
  */
 export function hookOn(id, env = process.env) {
   const list = env.FLEET_LOADOUT_HOOKS
@@ -24,9 +24,19 @@ export function roleLine(env = process.env) {
   return `Fleet: ${who}loadout ${env.FLEET_LOADOUT}${coord}. Missing a skill, MCP or plugin? Ask the coordinator; never widen your own.`.slice(0, 200)
 }
 
+/**
+ * One line for plugin skills this loadout switched off (`FLEET_SKILLS_OFF`, #228), e.g. a repo with its own board.
+ * Not gated: it keeps the session off a skill whose Skill call is denied. Empty when none.
+ */
+export function skillsOffLine(env = process.env) {
+  const off = (env.FLEET_SKILLS_OFF ?? '').split(/[\s,]+/).filter((s) => /^[\w.-]+:[\w.-]+$/.test(s))
+  if (!off.length) return ''
+  return `Fleet: ${off.join(', ')} ${off.length > 1 ? 'are' : 'is'} off in this repo; use the repo's own skill for that instead.`.slice(0, 200)
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   try {
-    const out = roleLine()
+    const out = [roleLine(), skillsOffLine()].filter(Boolean).join('\n')
     if (out) console.log(out)
   } catch {}
 }

@@ -101,7 +101,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   for (const [id, on] of Object.entries(enabled)) if (on) onPlugins.push(known.get(id) ?? { id, name: id.split('@')[0] })
   settings.enabledPlugins = enabled
 
-  // skills: plugin skills can't be switched one by one (only with their plugin)
+  // skills: skillOverrides can't switch plugin skills; they follow their plugin unless named off (below)
   const pluginNames = new Set([...known.values()].map((p) => p.name))
   const isPluginSkill = (s) => s.includes(':') && pluginNames.has(s.split(':')[0])
   const overrides = {}
@@ -111,10 +111,17 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
     if (!st.on) overrides[s] = 'off'
     else if (st.mode && st.mode !== 'on') overrides[s] = st.mode
   }
+  // A plugin skill a layer names off (`fleet:board=off`, #228): skillOverrides ignores plugin skills, so it is
+  // denied as `Skill(<plugin>:<skill>)` and listed in FLEET_SKILLS_OFF for the session line and the plugin's own CLIs.
+  const skillsOff = []
   for (const item of r.items.skills) {
     if (item.name.includes('*')) continue
-    if (isPluginSkill(item.name)) warnings.push(`skill "${item.name}" belongs to a plugin: switch the plugin, not the skill`)
-    else if (item.on && inv.skills?.length && !inv.skills.includes(item.name)) warnings.push(`skill "${item.name}" matches no skill on this path`)
+    if (isPluginSkill(item.name)) {
+      const st = itemState(r, 'skills', item.name)
+      if (!st.on) skillsOff.push(item.name)
+      else if (item.on && item.mode && item.mode !== 'on') warnings.push(`skill "${item.name}" belongs to a plugin: only =off switches one plugin skill`)
+      else if (item.on) warnings.push(`skill "${item.name}" belongs to a plugin: it follows its plugin; switch the plugin`)
+    } else if (item.on && inv.skills?.length && !inv.skills.includes(item.name)) warnings.push(`skill "${item.name}" matches no skill on this path`)
     else if (!inv.skills?.includes(item.name)) {
       // not in the inventory (e.g. none cached): still honour what the loadout said explicitly
       if (!item.on) overrides[item.name] = 'off'
@@ -135,6 +142,10 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
     }
   }
   settings.skillOverrides = overrides
+  for (const n of r.never ?? []) if (n.kind === 'skills' && !n.pattern.includes('*') && isPluginSkill(n.pattern)) skillsOff.push(n.pattern)
+  const offSkills = [...new Set(skillsOff)].filter((s) => enabled[idOf(s.split(':')[0])] !== false).sort()
+  for (const s of offSkills) deny.add(`Skill(${s})`)
+  if (offSkills.length) out.FLEET_SKILLS_OFF = offSkills.join(',')
   if (deny.size) settings.permissions = { deny: [...deny] }
 
   // MCP: an allowlist by URL or command ([] = none)

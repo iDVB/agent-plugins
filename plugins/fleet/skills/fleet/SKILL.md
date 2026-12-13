@@ -6,7 +6,8 @@ description: 'Agent fleet: coordinate or fan out agents, Herdr tabs/panes, new o
 # Fleet
 
 Pick the row, then **read that file and follow it** (`${CLAUDE_PLUGIN_ROOT}` = the fleet plugin root, two folders
-above this file). The person can also type the command.
+above this file). The person can also type the command. A skill the session line says is off in this repo: skip its
+row and use the repo's own.
 
 | Request | Command | Read |
 | --- | --- | --- |

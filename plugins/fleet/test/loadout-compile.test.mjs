@@ -86,9 +86,35 @@ describe('Claude compiler', () => {
     assert.ok(c.warnings.some((w) => /kept skill workflow-authoring/.test(w)))
   })
 
-  it('warns on plugin skills switched one by one', () => {
+  it('warns on plugin skills switched on one by one', () => {
     const c = compileIn(fixture(), { add: ['skills:extras:talk'] })
-    assert.ok(c.warnings.some((w) => /extras:talk" belongs to a plugin/.test(w)))
+    assert.ok(c.warnings.some((w) => /extras:talk" belongs to a plugin: it follows its plugin/.test(w)))
+    assert.equal(c.settings.env.FLEET_SKILLS_OFF, undefined)
+  })
+
+  it('denies one plugin skill a repo trims or nevers, and lists it in FLEET_SKILLS_OFF (#228)', () => {
+    for (const repo of [{ trim: { skills: ['fleet:board=off'] } }, { never: { skills: ['fleet:board'] } }]) {
+      const c = compileIn(fixture({ repo }))
+      assert.ok(c.settings.permissions.deny.includes('Skill(fleet:board)'), JSON.stringify(repo))
+      assert.equal(c.settings.env.FLEET_SKILLS_OFF, 'fleet:board')
+      assert.equal(c.settings.enabledPlugins['fleet@market'], true)
+      assert.equal(c.settings.skillOverrides['fleet:board'], undefined)
+      assert.ok(!c.warnings.some((w) => /fleet:board/.test(w)), c.warnings.join('\n'))
+    }
+  })
+
+  it('a session trim of a plugin skill works too; a plugin that is off needs no deny', () => {
+    const c = compileIn(fixture(), { trim: ['skills:fleet:board'] })
+    assert.ok(c.settings.permissions.deny.includes('Skill(fleet:board)'))
+    const off = compileIn(fixture(), { trim: ['skills:extras:talk'] })
+    assert.equal(off.settings.enabledPlugins['extras@market'], false)
+    assert.ok(!(off.settings.permissions?.deny ?? []).includes('Skill(extras:talk)'))
+    assert.equal(off.settings.env.FLEET_SKILLS_OFF, undefined)
+  })
+
+  it('a plugin-skill mode other than off is refused with a warning', () => {
+    const c = compileIn(fixture(), { add: ['skills:fleet:board=name-only'] })
+    assert.ok(c.warnings.some((w) => /only =off switches one plugin skill/.test(w)))
   })
 
   it('memory off / folder and rules excludes', () => {

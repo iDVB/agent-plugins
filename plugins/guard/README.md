@@ -37,15 +37,17 @@ agy plugin validate <path to plugins/guard>   # the hooks/hooks.json warning is 
 | Piece | Claude Code | Codex | Antigravity | Notes |
 | --- | --- | --- | --- | --- |
 | Self-test at session start | `hooks/hooks.json` | `hooks/codex.json` | `hooks.json` | Same script; Codex with `--harness codex`, Antigravity through the adapter (a system message only if it fails) |
-| Secret guard: block value-printing commands, filter output | yes | yes | yes | Each rewrites the shell command to run through the filter (`updatedInput`; Antigravity `overwrite.CommandLine`) |
+| Secret guard: block value-printing commands, filter output | yes | deny + filtered form | yes | Claude Code and Antigravity rewrite the shell command to run through the filter (`updatedInput`; `overwrite.CommandLine`). Codex can't rewrite a shell call (0.177 runs it as `exec_command`, and a rewrite there makes the hook fail and the command run unfiltered), so the guard denies it and hands the agent the filtered command; sent back verbatim it runs (#264) |
 | Secret guard: redact tool output | `updatedOutput` | block with the redacted text | no | Codex can't replace a result, so the hook blocks it and its reason is the result with values replaced (shell and MCP results; Codex reads files through the shell). Antigravity's PostToolUse can neither change nor block a result; the shell rewrite above still filters commands that can print a secret |
-| Agent guard: deny settings, prod, credential stores, clipboard | yes | yes | yes | Codex: shell, `apply_patch`, MCP. Antigravity: `run_command`, file tools (`write_to_file`, `replace_file_content`, `view_file`, `grep_search`, `list_dir`, …), `mcp_*` |
+| Agent guard: deny settings, prod, credential stores, clipboard | yes | yes | yes | Codex: shell (`Bash`, `exec_command` with `cmd` as a string or argv, `shell`; a call whose command it can't read is denied), text typed into a running process (`write_stdin`), `apply_patch`, MCP. Antigravity: `run_command`, file tools (`write_to_file`, `replace_file_content`, `view_file`, `grep_search`, `list_dir`, …), `mcp_*` |
 | Agent guard: merges, approvals, workflow runs, Doppler writes | yes/no prompt | denied; the person runs it | yes/no prompt (`force_ask`) | Codex has no `ask`, so the agent shows the person the details and they run the command. Antigravity asks every time, ignoring "Always Allow" |
 | File writes (settings and loadout files, git config, credentials in text) | Write/Edit | `apply_patch` | `write_to_file`, `replace_file_content` | Codex: every file the patch adds, updates or moves to |
 | No objection | no output | no output | `ask` | Antigravity reads `{}` as a deny and has no "no opinion", so the guard answers `ask` (its normal approval flow) and never `allow` |
 | Cloudflare MCP guard | yes | yes | yes | Same script, deny only; on Antigravity the adapter runs it for `mcp_*cloudflare*` tools and takes a known tool name off the end of `mcp_<server>_<tool>` (#196) |
 | Browser guard | yes | not yet | not yet | Only Claude's browser tools are covered |
+| Plugin and MCP CLIs (#259) | `claude mcp`, `claude plugin` | `codex mcp`, `codex plugin` | `agy mcp`, `agy plugin` | Reads pass; agents may install, update and uninstall only `plugin@marketplace` from `guard.pluginMarketplaces` and refresh those marketplaces. Antigravity: install only (`agy plugin uninstall` names carry no marketplace, so it is denied), and installs from a folder are denied |
 | Doppler reminder and skill | yes | yes | yes | |
+| Live check | n/a | `scripts/codex-live-check.mjs` | not yet | Real headless `codex exec` runs against a throwaway repo with a fake credential: reports each hook event, failed hooks and any leak. `--bypass-hook-trust` tells "Codex hasn't trusted the updated hooks" apart from a guard failure |
 | Tools (`secret`, `agent-gh`, `cred-audit`) | yes | on PATH if you add `bin/` | on PATH if you add `bin/` | Plain CLIs |
 
 ## What's in it
@@ -53,7 +55,7 @@ agy plugin validate <path to plugins/guard>   # the hooks/hooks.json warning is 
 | Part | What |
 | --- | --- |
 | Secret guard | Self-test at session start, blocks commands that print secret values, redacts tool output ([details](secret-guard/README.md)) |
-| Agent guard | Asks before a merge, an approval, a workflow dispatch or a Doppler write (`secret set\|create\|delete\|import\|create-project`, `doppler secrets set\|delete\|upload` with the value on stdin); refuses values on a command line, repo settings, credential stores and the clipboard; refuses writes to settings and loadout files (`.claude/settings*.json`, `fleet.config.json`, `~/.config/fleet/config.json` and `loadouts/**`, `.fleet/loadout.json`, `$CODEX_HOME/fleet-*.config.toml`), and agent-issued `claude`/`codex` launches with config flags (`--settings`, `--bare`, `--safe-mode`, `--setting-sources`, `codex -c`, …), another config folder or an inline `FLEET_LOADOUT`/`FLEET_ZONES`/`FLEET_SPAWN` (start agents with `loadout exec`); a session on a loadout may start only the loadouts in its `spawn` list (`FLEET_SPAWN`, via `loadout exec`, `herdr-wt --loadout`, `$(loadout compile …)`) and no bare `claude`/`codex` session |
+| Agent guard | Asks before a merge, an approval, a workflow dispatch or a Doppler write (`secret set\|create\|delete\|import\|create-project`, `doppler secrets set\|delete\|upload` with the value on stdin); refuses values on a command line, repo settings, credential stores and the clipboard; refuses writes to settings and loadout files (`.claude/settings*.json`, `fleet.config.json`, `~/.config/fleet/config.json` and `loadouts/**`, `.fleet/loadout.json`, `$CODEX_HOME/fleet-*.config.toml`), and agent-issued `claude`/`codex` launches with config flags (`--settings`, `--bare`, `--safe-mode`, `--setting-sources`, `codex -c`, …), another config folder or an inline `FLEET_LOADOUT`/`FLEET_ZONES`/`FLEET_SPAWN` (start agents with `loadout exec`); a session on a loadout may start only the loadouts in its `spawn` list (`FLEET_SPAWN`, via `loadout exec`, `herdr-wt --loadout`, `$(loadout compile …)`) and no bare `claude`/`codex` session; refuses agent changes to what later sessions load (`claude|codex|agy mcp add/remove/…`, `plugin enable/disable/init`, `plugin marketplace add/remove`), but for installing, updating and uninstalling a plugin from a marketplace in `guard.pluginMarketplaces` (local or user scope) and refreshing those marketplaces; removing the guard plugin itself passes only when the same command reinstalls it |
 | Browser guard | Keeps browser tools off gate-settings pages and secret-value pages |
 | Vendor packs | Prod rules for Doppler, Cloudflare, Pulumi and AWS; off until configured (Doppler also turns on by itself when the repo has a `doppler.yaml`) |
 | Cloudflare MCP guard | With the `cloudflare` pack: Cloudflare MCP tools only on the dev account (`dev.cloudflareAccountIds`), never prod ids, never Worker source |
@@ -135,7 +137,8 @@ can't be parsed turns every pack on. The fleet and extras plugins read the same 
     "pulumiBackendRequired": false,
     "repoModeEnv": [],
     "browserGuardEnv": [],
-    "allowSubagentsEnv": []
+    "allowSubagentsEnv": [],
+    "pluginMarketplaces": []
   }
 }
 ```
@@ -154,6 +157,7 @@ can't be parsed turns every pack on. The fleet and extras plugins read the same 
 | `pulumiBackendRequired` | Every Pulumi command must name a self-managed state backend |
 | `repoModeEnv` | Aliases of `FLEET_REPO_MODE=autosync` (a sync job owns main: no worktrees) |
 | `browserGuardEnv`, `allowSubagentsEnv` | Aliases of `FLEET_BROWSER_GUARD` and (fleet) `FLEET_ALLOW_SUBAGENTS` |
+| `pluginMarketplaces` | Marketplaces whose plugins agents may install, update and uninstall (`plugin@marketplace`, local or user scope), and refresh by name. Empty: none. The one list that grants rather than protects |
 | `planDocs` | Project name → plan doc, for `idea` (extras) |
 
 A plugin that vendors the guard can pin a floor of rules in `secret-guard/defaults.json`; config only
@@ -165,4 +169,10 @@ Environment: `FLEET_BROWSER_GUARD=off` (set by the person when starting a sessio
 
 ```
 node --test test/*.test.mjs
+node scripts/codex-live-check.mjs            # Codex, live: after installing or updating guard for Codex (calls the model)
+node scripts/codex-live-check.mjs --bypass-hook-trust   # same, with Codex's hook trust bypassed for this run
 ```
+
+Codex runs a plugin's hooks only once their current content is trusted (`hooks.state` in its config), so after an
+update the hooks may not guard anything until trusted again. If the live check fails without `--bypass-hook-trust` and
+passes with it, re-trust the hooks in Codex; if it fails both ways, it is a guard bug.

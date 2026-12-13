@@ -80,11 +80,21 @@ const ghUpdatedSince = (repo, since) =>
  * (`REPLY #n by @x (GitHub)`) when that card has an open `board need`.
  * Returns { lines, quiet, ghReplies }: `quiet` is every processed item's update time (reported or not), to record as
  * seen. deps: { updatedSince(repo, since), cardFor(n), trust: { resolve, role }, own: { [n]: iso }, holdLabel,
+ * unverifiedLabels (a card carrying one is NOT TRUSTED whoever filed it),
  * paneAt: { [n]: iso } (the last signed pane answer per card: its GitHub copy isn't a new reply) }.
  */
 export async function check(
   s,
-  { repo, updatedSince, cardFor, trust, own = {}, holdLabel = 'agent:hold', paneAt = {} },
+  {
+    repo,
+    updatedSince,
+    cardFor,
+    trust,
+    own = {},
+    holdLabel = 'agent:hold',
+    unverifiedLabels = [],
+    paneAt = {},
+  },
 ) {
   const since = s.since ?? new Date(Date.now() - 864e5).toISOString()
   const ours = cardNumbers(s)
@@ -116,7 +126,7 @@ export async function check(
     if (isNew && it.labels?.some((l) => l.name === holdLabel)) continue
     const card = await cardFor(it.number)
     const { isTrusted, isWriter } = await trust.resolve(cardLogins(card))
-    const v = cardVerdict(card, isTrusted, isWriter)
+    const v = cardVerdict(card, isTrusted, isWriter, { unverifiedLabels })
     if (isNew) {
       lines.push(
         v.trusted
@@ -138,7 +148,8 @@ export async function check(
       // The pane posts its answer to GitHub too; that copy is already reported as the pane REPLY.
       if (pane && Math.abs(Date.parse(at) - Date.parse(pane)) < 10 * 60 * 1000) continue
       // A card waiting on the person (`board need`) is answered: wake. Any other comment only redraws the card.
-      if (s.notes?.[it.number]?.need) lines.push(`REPLY #${it.number} by @${r.comment.login} (GitHub)`)
+      if (s.notes?.[it.number]?.need)
+        lines.push(`REPLY #${it.number} by @${r.comment.login} (GitHub)`)
       else ghReplies[it.number] = { login: r.comment.login, at }
     }
   }
@@ -262,6 +273,7 @@ async function main(args) {
       trust: trusts.get(repo),
       own: readOwnWrites(ownWritesPath(root)),
       holdLabel: settings.holdLabel,
+      unverifiedLabels: settings.unverifiedLabels,
       paneAt: s.paneAt ?? {},
     })
     // Everything this poll handled is seen, reported or not, so nothing wakes the model twice and --mark isn't needed.

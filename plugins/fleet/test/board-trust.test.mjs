@@ -240,3 +240,26 @@ test('isOwnWrite: an update within the slack after this session wrote the card',
   assert.equal(isOwnWrite(own, 5, '2030-01-01T00:01:00Z'), false)
   assert.equal(isOwnWrite(own, 6, '2030-01-01T00:00:12Z'), false)
 })
+
+test('cardVerdict: an unverified label overrides the App; the label history must come back whole', () => {
+  const app = card({ author: 'bot', authorIsApp: true, labels: ['fb:unverified'] })
+  const opts = { unverifiedLabels: ['fb:unverified'] }
+  assert.equal(cardVerdict(app, trusted('writer')).trusted, true)
+  assert.match(
+    cardVerdict(app, trusted('writer'), trusted('writer'), opts).why,
+    /labelled fb:unverified/,
+  )
+  const writerCard = card({ labels: ['fb:unverified'] })
+  assert.equal(cardVerdict(writerCard, trusted('writer'), trusted('writer'), opts).trusted, false)
+  const truncated = card({
+    author: 'bot',
+    authorIsApp: true,
+    labels: [],
+    unlabels: { total: 60, list: [] },
+  })
+  assert.match(
+    cardVerdict(truncated, trusted('writer'), trusted('writer'), opts).why,
+    /labels removed too often/,
+  )
+  assert.equal(cardVerdict(truncated, trusted('writer')).trusted, true)
+})

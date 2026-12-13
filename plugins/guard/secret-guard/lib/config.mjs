@@ -5,7 +5,9 @@
  *   floor   `defaults.json` next to the guard, if present (a vendoring plugin pins its own rules there)
  *   layer   `fleet.config.json` at or above the project dir, else `~/.config/fleet/config.json`
  *
- * Lists are unioned, so neither layer can remove what the floor turns on. A config file that exists
+ * Lists are unioned, so neither layer can remove what the floor turns on. One list grants instead of protects:
+ * `guard.pluginMarketplaces`, the marketplaces whose plugins agents may install, update and uninstall (#259); it is
+ * empty unless a layer names one, and agents can't write any layer. A config file that exists
  * but can't be read turns every vendor pack on (fail closed). Agents can't write either file
  * (`isGuardConfigPath` in agent-guard.mjs).
  */
@@ -22,6 +24,8 @@ const DEFAULTS_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'defau
 const LISTS = [
   'secretCommands', 'githubWrappers', 'credAuditCommands', 'agentOnlyDopplerProjects', 'credentialDirs',
   'tmpCredentialDirPrefixes', 'ciOnlyEnv', 'repoModeEnv', 'browserGuardEnv', 'allowSubagentsEnv', 'protectedBranches', 'gateApplyScripts',
+  // the one allowlist: plugin marketplaces agents may install, update and uninstall from (#259); empty = none
+  'pluginMarketplaces',
 ]
 /** Keys under `prod`. */
 const PROD_LISTS = ['cloudflareAccountIds', 'pulumiBackends', 'pulumiOrgs', 'awsProfiles', 'awsAccountIds']

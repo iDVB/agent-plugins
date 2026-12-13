@@ -1,3 +1,7 @@
 #!/bin/sh
 # board: card commands for the project board. See ../skills/board/board.mjs.
+# A loadout that switched fleet:board off (a repo with its own board, #228) lists it in FLEET_SKILLS_OFF.
+case ",${FLEET_SKILLS_OFF:-}," in
+  *,fleet:board,*) echo "board: fleet:board is off in this repo (FLEET_SKILLS_OFF); use the repo's own board" >&2; exit 3 ;;
+esac
 exec node "$(dirname "$0")/../skills/board/board.mjs" "$@"

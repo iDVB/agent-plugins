@@ -28,8 +28,17 @@ export const OPEN_GROUP = { title: 'OPEN TICKETS', color: '1;34', empty: 'Nothin
  */
 export function buildGroups(
   items,
-  { repo, labels = [], notes = {}, roles = {}, statusKey = () => null, ghReplies = {} },
+  {
+    repo,
+    labels = [],
+    notes = {},
+    roles = {},
+    statusKey = () => null,
+    ghReplies = {},
+    unverifiedLabels = [],
+  },
 ) {
+  const unverified = new Set(unverifiedLabels)
   const want = new Set(labels)
   const mine = items.filter((i) => !repo || i.repo?.toLowerCase() === repo.toLowerCase())
   const byN = new Map(mine.map((i) => [i.number, i]))
@@ -44,9 +53,12 @@ export function buildGroups(
   const entries = []
   for (const i of shown) {
     const k = statusKey(i.statusName)
-    const title = isTrustedRole(roles[i.author])
-      ? oneLine(i.title)
-      : `(title hidden: @${i.author ?? 'unknown'} has ${roles[i.author] ?? 'no'} access)`
+    const unverifiedLabel = i.labels.find((l) => unverified.has(l))
+    const title = unverifiedLabel
+      ? `(title hidden: ${unverifiedLabel}, filed for someone unverified)`
+      : isTrustedRole(roles[i.author])
+        ? oneLine(i.title)
+        : `(title hidden: @${i.author ?? 'unknown'} has ${roles[i.author] ?? 'no'} access)`
     const label = i.labels.find((l) => want.has(l)) ?? null
     const who = i.assignees?.length ? ` · ${i.assignees.map((a) => `@${a}`).join(' ')}` : ''
     entries.push({
@@ -88,7 +100,15 @@ export function buildGroups(
  */
 export async function refreshOnce(
   file,
-  { client, project, trust, repo, statusOverrides = {}, now = () => new Date() },
+  {
+    client,
+    project,
+    trust,
+    repo,
+    statusOverrides = {},
+    unverifiedLabels = [],
+    now = () => new Date(),
+  },
 ) {
   const items = await client.listItems(project)
   const roles = {}
@@ -105,6 +125,7 @@ export async function refreshOnce(
       roles,
       statusKey: (name) => keyOf(project.status.options, name, statusOverrides),
       ghReplies: cur.ghReplies ?? {},
+      unverifiedLabels,
     })
     if (cur.repo && JSON.stringify(groups) === JSON.stringify(cur.groups)) return null
     changed = true
@@ -148,7 +169,14 @@ async function main(args) {
       repo ??= readState(file).repo ?? settings.repo ?? configRepo()
       project ??= await client.project(settings.owner, settings.number)
       trust ??= createTrust(t, { repo, reporters: settings.reporters, appName: settings.appName })
-      await refreshOnce(file, { client, project, trust, repo, statusOverrides: settings.status })
+      await refreshOnce(file, {
+        client,
+        project,
+        trust,
+        repo,
+        statusOverrides: settings.status,
+        unverifiedLabels: settings.unverifiedLabels,
+      })
       if (!once) console.error('ok')
     } catch (e) {
       console.error(`refresh failed: ${String(e.message).split('\n')[0]}`)

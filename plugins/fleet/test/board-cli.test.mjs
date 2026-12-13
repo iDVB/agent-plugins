@@ -90,6 +90,7 @@ function fakeGitHub({
                 labels: { nodes: state.issue.labels.map((name) => ({ name })) },
                 userContentEdits: { totalCount: c.edits.length, nodes: c.edits },
                 titleEdits: { totalCount: c.titleEdits.length, nodes: c.titleEdits },
+                unlabels: { totalCount: (c.unlabels ?? []).length, nodes: c.unlabels ?? [] },
                 comments: { nodes: c.comments },
               },
             },
@@ -247,7 +248,7 @@ test('file: possible duplicates stop it (exit 4) before anything is written; --f
 test('file: no project label is an error naming the rule; --body-file - reads stdin', async () => {
   await assert.rejects(
     board(['file', '--title', 'x', '--body', 'y'], fakeGitHub()),
-    /--label or --files/,
+    /--label, --project or --files/,
   )
   const gh = fakeGitHub()
   await board(['file', '--title', 'x', '--body-file', '-', '--label', 'repo', '--force'], gh)
@@ -424,6 +425,77 @@ test('read: a writer’s own card gets no hold hint', async () => {
     fakeGitHub({ card: { author: node('writer'), body: 'Rotate the secrets.' } }),
   )
   assert.doesNotMatch(r.out, /Asks for/)
+})
+
+const formCard = {
+  author: node('bot', 'Bot'),
+  body: 'Rotate the secrets.\n\nFiled via the form for @writer',
+}
+
+test('read: an App-filed card with the unverified label is NOT TRUSTED until a writer /approves it', async () => {
+  const cwd = checkout({ unverifiedLabel: 'fb:unverified' })
+  const gh = () => fakeGitHub({ issue: { labels: ['fb:unverified'] }, card: formCard })
+  let r = await board(['read', '7'], gh(), { cwd })
+  assert.match(r.out, /Card verdict: NOT TRUSTED \(labelled fb:unverified/)
+  assert.match(r.out, /--- filed by @bot \[NOT TRUSTED: agent App filing for someone unverified\]/)
+  assert.match(r.out, /Asks for secrets changes/)
+  // The same card with no unverified label configured: the App's card, trusted (today's behaviour).
+  r = await board(['read', '7'], gh())
+  assert.match(r.out, /Card verdict: trusted/)
+  const approve = {
+    id: 'c1',
+    createdAt: '2030-01-02T00:00:00Z',
+    body: '/approve',
+    author: node('writer'),
+    editor: null,
+  }
+  r = await board(
+    ['read', '7'],
+    fakeGitHub({
+      issue: { labels: ['fb:unverified'] },
+      card: { ...formCard, comments: [approve] },
+    }),
+    { cwd },
+  )
+  assert.match(r.out, /Card verdict: trusted \(approved by @writer\)/)
+})
+
+test('read: a non-writer taking the unverified label off does not release the card; a writer doing it does', async () => {
+  const cwd = checkout({ unverifiedLabel: ['fb:unverified'] })
+  const off = (login) => ({
+    createdAt: '2030-01-02T00:00:00Z',
+    actor: { login },
+    label: { name: 'fb:unverified' },
+  })
+  let r = await board(
+    ['read', '7'],
+    fakeGitHub({ card: { ...formCard, unlabels: [off('stranger')] } }),
+    { cwd },
+  )
+  assert.match(
+    r.out,
+    /Card verdict: NOT TRUSTED \(fb:unverified removed by @stranger \(not a writer\)/,
+  )
+  r = await board(['read', '7'], fakeGitHub({ card: { ...formCard, unlabels: [off('writer')] } }), {
+    cwd,
+  })
+  assert.match(r.out, /Card verdict: trusted/)
+})
+
+test('land: an unverified card is not handed back to its "Filed for" name', async () => {
+  const gh = fakeGitHub({
+    issue: { author: node('bot', 'Bot'), labels: ['fb:unverified'] },
+    card: formCard,
+  })
+  const r = await board(['land', '7', '--stage', 'dev', '--sha', 'abc1234'], gh, {
+    cwd: checkout({ unverifiedLabel: 'fb:unverified' }),
+  })
+  assert.equal(r.json().cards[0].reporter, null)
+  const trusted = await board(
+    ['land', '7', '--stage', 'dev', '--sha', 'abc1234'],
+    fakeGitHub({ issue: { author: node('bot', 'Bot') }, card: formCard }),
+  )
+  assert.equal(trusted.json().cards[0].reporter, 'writer')
 })
 
 test('unknown command prints usage and fails', async () => {

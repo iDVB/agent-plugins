@@ -8,6 +8,9 @@
 #          reuses) its Herdr workspace labelled <prefix><name>, then starts an agent in its
 #          root pane (default: claude). Idempotent: an existing branch, worktree
 #          directory, or open workspace is reused as-is.
+#          <name> may be a full branch name (feat-x, rc-x: folder <repo>-x). With no <prefix><name>, one
+#          existing branch with another prefix (rc-<name>) is reused; several are refused. A branch
+#          already checked out in a worktree reuses that worktree.
 #          --base defaults to the branch checked out where you run this (from a popup,
 #          that is the focused workspace's checkout); falls back to main when detached.
 #          --install runs `pnpm install` in the root pane before the agent starts; off by
@@ -100,7 +103,8 @@ if [[ "$mode" == "menu" ]]; then
 
   echo "herdr-wt — $repo"
   echo
-  [[ -n "$current" ]] && echo "  currently in worktree: $current (${prefix}$current)"
+  cur_branch=$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)
+  [[ -n "$current" ]] && echo "  currently in worktree: $current ($cur_branch)"
   echo "  [c] create a new worktree"
   (( ${#current} )) && echo "  [d] delete this worktree ($current)"
   echo "  [o] delete another worktree (pick from list)"
@@ -110,7 +114,7 @@ if [[ "$mode" == "menu" ]]; then
   read -r choice
   case "$choice" in
     c|C)
-      printf "worktree name (%s<name>): " "$prefix"
+      printf "worktree name (<name> for %s<name>, or a full branch name): " "$prefix"
       read -r n
       [[ -z "$n" ]] && exit 0
       exec "$script_path" "$n"
@@ -139,8 +143,40 @@ if [[ "$mode" == "ls" ]]; then
   exit 0
 fi
 
-branch="${prefix}$name"
-wt_path="$(dirname "$main_root")/$repo-$name"
+# <name> -> branch and folder. In order: an existing <prefix><name>; a full name with the configured
+# prefix (feat-x -> feat-x, folder x); an existing branch named exactly <name> (rc-x -> rc-x, folder x);
+# one existing branch <other-prefix><name> (x -> rc-x); else a new <prefix><name>. Several other-prefix
+# matches: refuse and list them. A branch already checked out in a worktree reuses that worktree.
+has_ref() { git -C "$main_root" show-ref --verify --quiet "refs/heads/$1" \
+            || git -C "$main_root" show-ref --verify --quiet "refs/remotes/origin/$1"; }
+short="$name"; branch=""
+if has_ref "${prefix}$name"; then
+  branch="${prefix}$name"
+elif [[ "$name" == "$prefix"?* ]]; then
+  branch="$name"; short="${name#"$prefix"}"
+elif has_ref "$name"; then
+  branch="$name"
+  [[ "$name" =~ '^[A-Za-z0-9]+[-/](.+)$' ]] && short="$match[1]"
+else
+  typeset -a cands; cands=()
+  for b in $( { git -C "$main_root" for-each-ref --format='%(refname:lstrip=2)' refs/heads
+                git -C "$main_root" for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin; } | sort -u); do
+    [[ "$b" != HEAD && "$b" == ?*"$name" && "${b%"$name"}" =~ '^[A-Za-z0-9]+[-/]$' ]] && cands+=("$b")
+  done
+  if (( ${#cands} == 1 )); then
+    branch="$cands[1]"; note "no ${prefix}$name; reusing existing branch $branch"
+  elif (( ${#cands} > 1 )); then
+    die "'$name' matches several branches (${(j:, :)cands}); pass the full branch name"
+  else
+    branch="${prefix}$name"
+  fi
+fi
+short="${short//\//-}"
+wt_path="$(dirname "$main_root")/$repo-$short"
+# The branch is checked out somewhere already: that worktree is the tree.
+wt_of_branch=$(git -C "$main_root" worktree list --porcelain \
+  | awk -v b="branch refs/heads/$branch" '/^worktree /{p=substr($0,10)} $0==b{print p; exit}')
+[[ -n "$wt_of_branch" ]] && wt_path="$wt_of_branch"
 confirm() {  # confirm <prompt>
   (( yes )) && return 0
   local ans; read -r "ans?$1 [y/N] "; [[ "$ans" == [yY]* ]]
@@ -151,6 +187,11 @@ if [[ "$mode" == "rm" ]]; then
   ws_id=$(herdr worktree list --cwd "$main_root" \
           | jq -r --arg p "$wt_path" '.result.worktrees[] | select(.path==$p) | .open_workspace_id // empty')
   registered=$(git -C "$main_root" worktree list --porcelain | grep -Fx "worktree $wt_path" || true)
+  # A registered tree removes the branch it actually has checked out.
+  if [[ -n "$registered" && -d "$wt_path" ]]; then
+    on=$(git -C "$wt_path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    [[ -n "$on" ]] && branch="$on"
+  fi
   has_branch=0; git -C "$main_root" show-ref --verify --quiet "refs/heads/$branch" && has_branch=1
 
   [[ -z "$registered" && ! -e "$wt_path" && $has_branch -eq 0 ]] && die "nothing to remove for '$name' ($wt_path, $branch)"
@@ -209,10 +250,10 @@ elif [[ -e "$wt_path" ]]; then
 else
   if git -C "$main_root" show-ref --verify --quiet "refs/heads/$branch"; then
     note "branch $branch already exists; checking it out (ignoring --base)"
-    git -C "$main_root" worktree add "$wt_path" "$branch"
+    git -C "$main_root" worktree add "$wt_path" "$branch" >&2
   elif git -C "$main_root" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
     note "branch $branch exists on origin; creating a tracking branch"
-    git -C "$main_root" worktree add --track -b "$branch" "$wt_path" "origin/$branch"
+    git -C "$main_root" worktree add --track -b "$branch" "$wt_path" "origin/$branch" >&2
   else
     if [[ -z "$base" ]]; then
       base=$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
@@ -224,7 +265,7 @@ else
     fi
     git -C "$main_root" rev-parse --verify --quiet "$base^{commit}" >/dev/null \
       || die "base ref '$base' does not exist"
-    git -C "$main_root" worktree add -b "$branch" "$wt_path" "$base"
+    git -C "$main_root" worktree add -b "$branch" "$wt_path" "$base" >&2
   fi
 fi
 
