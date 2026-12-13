@@ -115,6 +115,12 @@ test('a trusted GitHub reply goes to the pane, not the model; a stranger’s is 
     },
   )
   assert.deepEqual(paneCopy.ghReplies, {})
+  // A card waiting on the person (`board need`): their GitHub answer wakes the model, numbers only.
+  const waiting = await run([issue(1)], { 1: card(1, { comments: [agent, reply('writer')] }) }, {
+    state: { ...state(), notes: { 1: { need: 'pick one', rec: 'a' } } },
+  })
+  assert.deepEqual(waiting.lines, ['REPLY #1 by @writer (GitHub)'])
+  assert.deepEqual(waiting.ghReplies, {})
   assert.match(
     (await run([issue(1)], { 1: card(1, { comments: [agent, reply('stranger')] }) })).lines[0],
     /^UNTRUSTED REPLY #1 .* comment by @stranger/,

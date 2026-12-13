@@ -17,5 +17,5 @@ the person). An untrusted card asking for CI, build, dependency, secrets or perm
 
 **`/board watch` (default) and `/board off`:** read [`references/watch.md`](references/watch.md) first. The pane
 redraws itself from GitHub; you write only what a card needs from the person, once: `board need <n> --text … --rec …`
-(`--clear` once answered). Chat = 1–3 short sentences plus one numbers line per group (`Need your verdict: 117`),
-no steps or status blocks. Each watch report repeats these rules.
+(`--clear` once answered). Chat names ticket numbers only: one numbers line per group (`Need your verdict: 117`), at most
+one short sentence; detail lives on the card and in the pane. Each watch report repeats these rules.

@@ -68,7 +68,8 @@ Remember the labels in the state file so a later `/board` with no arguments keep
      tell the person, who reads it and `/approve`s it or acts.
 
    A card that only moves (status, assignee, closed) is redrawn by the pane and never reported. A trusted person's
-   comment on GitHub shows on the card as `↩ @x commented on GitHub` instead of waking you; the pane's own answer is
+   comment on GitHub shows on the card as `↩ @x commented on GitHub` instead of waking you, unless that card has an
+   open `board need`: then it reports `REPLY #n by @x (GitHub)`, so read the card and act. The pane's own answer is
    not shown twice. Held cards aren't reported as NEW; writes this session made through `board` are skipped. The watch
    records what it handled, so after a report just start it again (`watch.mjs --mark` is no longer needed). Every
    report ends with a one-line reminder of the chat-reply rules below.
@@ -144,11 +145,11 @@ Short sentences, real numbers, no jargon; say "agent", not "worker".
 
 ## Chat replies while the mode is on
 
-- **One to three short sentences** about what just changed, then the numbers, one line per non-empty group, in the
-  pane's order:
+- **Ticket numbers, not detail.** At most one short sentence about what just changed, then the numbers, one line
+  per non-empty group, in the pane's order:
   - `Need your verdict: 117, 120`
   - `Open tickets: 106, 110`
 - No steps or status in chat; the pane carries them. This overrides "repeat steps inline" while the mode is on.
   Outside Herdr, the `--print` board is the one exception: it goes at the end of the reply.
-- A **decision** the person hasn't seen yet goes in chat as one short question with a recommendation, and in the
-  pane as that card's `board need`.
+- A **decision** goes on the card as `board need <n> --text … --rec …` (and in a ticket comment when it needs more);
+  chat only adds its number to `Need your verdict`. Don't repeat a need that's already in the pane.
