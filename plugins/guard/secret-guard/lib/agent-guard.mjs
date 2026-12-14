@@ -33,9 +33,9 @@
  *
  * Pure apart from `ctx.git` (current branch, git aliases), so it is unit-testable.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { CONFIG } from './config.mjs'
@@ -156,6 +156,64 @@ const humanOnlyDeny = (name) => (REPO_MODE_NAMES.includes(name) ? repoModeDeny()
  * refused; a doc, test table or script comment that mentions it is fine.
  */
 const ENV_FILE = /(?:^|\/)(?:\.(?:zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|profile|kshrc|mkshrc|envrc|env(?:\.[\w.-]+)?)|config\.fish|[^/]+\.plist|etc\/(?:zshenv|zprofile|zshrc|profile|bashrc|environment|launchd\.conf))$/
+/**
+ * Docs Markdown an agent may reword when it names a guard switch (#306): a `.md` file under the repo's `plugins/`
+ * folder or any `docs/` folder, judged by its real path (a symlinked file or folder counts where it really is).
+ */
+const DOCS_MARKDOWN = /^(?:plugins\/|(?:[^/]+\/)*docs\/)(?:[^/]+\/)*[^/]+\.md$/
+const countSwitchSets = (text) => (String(text).match(new RegExp(GUARD_SWITCH_SET.source, 'g')) ?? []).length
+
+/**
+ * The whole command is one exact heredoc write into a docs Markdown file (#306): optionally `cd <dir> &&`, then
+ * `cat > f.md` / `cat >> f.md` / `tee [-a] f.md` with a quoted delimiter (no expansion, so the body is the exact
+ * text), and the file after the write holds no more guard-switch assignments than it does now (a new file: none).
+ * Then the switch text is prose in a doc, not a setting. Anything else (python, sed, perl, an unquoted heredoc, a
+ * second command) stays under the strict check: what they write can't be read off the command.
+ */
+function docsMarkdownRewrite(state) {
+  try {
+    const { commands, errors } = parse(state.raw)
+    if (errors.length || !state.cwd || !isAbsolute(state.cwd)) return false
+    const lit = (w) => (w.length === 1 && w[0].t === 'lit' ? w[0].v : null)
+    let dir = state.cwd
+    let rest = commands
+    if (rest.length === 2 && lit(rest[0].words[0]) === 'cd' && rest[0].words.length === 2 && rest[0].sep === '&&' && !rest[0].redirects.length && !rest[0].heredoc) {
+      const to = lit(rest[0].words[1])
+      if (!to || /^[~$-]/.test(to)) return false
+      dir = resolve(dir, to)
+      rest = rest.slice(1)
+    }
+    if (rest.length !== 1) return false
+    const c = rest[0]
+    if (typeof c.heredoc !== 'string' || 'heredocSubs' in c || c.herestring !== null || c.pipeFrom !== null) return false
+    const words = c.words.map(lit)
+    if (words.some((w) => w === null)) return false
+    let path
+    let append
+    if (words[0] === 'cat' && words.length === 1 && c.redirects.length === 1 && /^>>?$/.test(c.redirects[0].op)) {
+      path = lit(c.redirects[0].word)
+      append = c.redirects[0].op === '>>'
+    } else if (words[0] === 'tee' && !c.redirects.length && (words.length === 2 || (words.length === 3 && words[1] === '-a'))) {
+      path = words.at(-1)
+      append = words.length === 3
+    } else return false
+    if (!path || /^[~$-]/.test(path) || !/\.md$/.test(path)) return false
+    const top = state.ctx.git(['rev-parse', '--show-toplevel'], dir)
+    if (!top) return false
+    const target = resolve(dir, path)
+    const real = join(realpathSync(dirname(target)), basename(target))
+    const exists = existsSync(real)
+    if (exists && !lstatSync(real).isFile()) return false // a symlink (or anything else) named .md
+    const rel = relative(realpathSync(top), real)
+    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !DOCS_MARKDOWN.test(rel)) return false
+    const before = exists ? readFileSync(real, 'utf8') : ''
+    const after = (append ? before : '') + c.heredoc + '\n'
+    return countSwitchSets(after) <= countSwitchSets(before)
+  } catch {
+    return false
+  }
+}
+
 /** Is this path a file that sets a session's environment? */
 export const isEnvFile = (path) => ENV_FILE.test(String(path ?? '').replace(/^~(?=\/|$)/, HOME_DIR))
 /** An env file named anywhere in a command (inline code may build the path: expanduser('~/.zshenv')). */
@@ -280,7 +338,8 @@ export function checkCommand(command, ctx = {}) {
     }
     // A switch set anywhere in a command that starts or drives an agent (`env X=off claude`, `--settings
     // '{"env":{"X":"off"}}'`, `herdr pane run <pane> "X=off claude"`) turns a guard off for that agent (#227).
-    if (GUARD_SWITCH_SET.test(state.raw) && AGENT_LAUNCH.test(state.raw)) guardSwitchDeny()
+    // Not when the whole command is a heredoc rewrite of a docs Markdown file that adds no assignment (#306).
+    if (GUARD_SWITCH_SET.test(state.raw) && AGENT_LAUNCH.test(state.raw) && !docsMarkdownRewrite(state)) guardSwitchDeny()
     // The loadout selectors (#240) are checked per command instead (#275): a real assignment (`X=v cmd`, `env X=v`,
     // `export`, inline code, an env file) wherever it is, and a set inside an agent launcher's own arguments
     // (`--settings '{"env":{"FLEET_ZONES":"mail"}}'`); the name in a sed/grep pattern or other quoted data is not.
@@ -1393,6 +1452,116 @@ const boardReplyDeny = (what) =>
 /** Code that writes, copies, moves or links files. */
 const CODE_WRITES = /\b(?:open\s*\([^)]*["'`][wa+x]|write(?:File|FileSync|_text|_bytes)?|append(?:File|FileSync)?|copy(?:file|2|File)?|rename|move|symlink|link|truncate|fs\.\w*[Ww]rite|Path\s*\()/
 
+/**
+ * More ways code changes a file, on top of CODE_WRITES (#306): any open (its mode is judged by `readOnlyCode`), deletes,
+ * mode/owner/time changes, a write on a handle, any *Write*, fs-extra output/ensure call, and starting a process (a
+ * shell under it can redirect into the file).
+ */
+const CODE_WRITE_FAMILIES = new RegExp(
+  [
+    String.raw`\bopen(?:Sync)?\s*\(`,
+    String.raw`\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|remove|removedirs|rmtree)\s*\(`,
+    String.raw`\b(?:chmod|chmodSync|lchmod|lchmodSync|chown|chownSync|lchown|lchownSync|utimes|utimesSync|lutimes|lutimesSync|futimes|futimesSync|utime|touch)\s*\(`,
+    String.raw`\bwritev?(?:Sync)?\s*\(`,
+    String.raw`\bflags?\s*[:=]\s*['"][^'"]*[wax+]`, // readFileSync(p, { flag: 'w+' }) truncates
+    String.raw`\b\w*(?:[Ww]rite|[Oo]utput[A-Z]|[Ee]nsure(?:File|Link|Symlink))\w*\s*\(`,
+    String.raw`\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|system|popen|Popen|run|call|check_call|check_output|getoutput|getstatusoutput|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?)\s*\(`,
+    String.raw`\b(?:Bun\.spawn|Bun\.spawnSync|Bun\.\$|Deno\.Command|Deno\.run|subprocess\.\w+)\b`,
+  ].join('|'),
+)
+
+/** Calls that only read, compute or print (matched on the full dotted name or its last part). */
+const READ_CALLS = new Set(
+  (
+    'require console.log console.error console.info console.warn console.dir console.table process.stdout.write process.stderr.write ' +
+    'JSON.parse JSON.stringify Object.keys Object.values Object.entries Object.fromEntries Array.isArray Array.from ' +
+    'readFileSync readFile existsSync statSync lstatSync readdirSync realpathSync open openSync ' +
+    'map filter find findIndex some every forEach reduce includes indexOf join split slice trim trimEnd trimStart startsWith endsWith ' +
+    'toLowerCase toUpperCase toString padEnd padStart at flat flatMap sort reverse concat entries keys values has get String Number Boolean ' +
+    'parseInt parseFloat Set Map dirname basename extname relative resolve normalize isAbsolute cwd ' +
+    'print len sorted list dict str int float bool sum min max enumerate range zip any all set tuple repr isinstance ' +
+    'json.load json.loads json.dumps load loads dumps read read_text read_bytes readline readlines exists is_file is_dir ' +
+    'Path expanduser abspath realpath isfile isdir getcwd strip rstrip lstrip splitlines lower upper format items ' +
+    'sys.stdout.write sys.stderr.write fnmatch glob iglob rglob'
+  ).split(' '),
+)
+const CALL_KEYWORDS = new Set('if for while switch catch function return typeof await async in of and or not elif with as lambda yield else do new void delete'.split(' '))
+const JS_READ_MODULES = new Set(['fs', 'node:fs', 'path', 'node:path', 'os', 'node:os'])
+const PY_READ_IMPORTS = new Set(['json', 'sys', 'os', 'os.path', 'pathlib', 're', 'glob', 'fnmatch'])
+
+/**
+ * Inline code that provably only reads (#306): every call is on READ_CALLS (stdout/stderr `.write` only when spelled
+ * out), `open` has no mode or a literal read mode, `require` loads only fs/path/os or a `.json` file, python imports
+ * only file-reading modules. A computed call (`x['w'](`, `f()(`), a tagged template or any other name is not judged
+ * read-only, so it falls back to the write patterns (nothing they catch is lost).
+ */
+export function readOnlyCode(code, lang = '') {
+  const py = /^python/.test(lang)
+  if (/[\])]\s*\(/.test(code.replace(/\b(?:if|for|while|switch|catch|elif|print|return)\s*\(/g, ''))) return false
+  if (!py && /[\w$]\s*`/.test(code)) return false
+  for (const m of code.matchAll(/([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\(/g)) {
+    const full = m[1].replace(/\s+/g, '')
+    const last = full.split('.').at(-1)
+    if (CALL_KEYWORDS.has(full)) continue
+    if (/^(?:process\.std(?:out|err)|sys\.std(?:out|err))\.write$/.test(full)) continue
+    if (last === 'write' || last === 'writelines') return false
+    if (!READ_CALLS.has(full) && !READ_CALLS.has(last)) return false
+    const rest = code.slice(m.index + m[0].length - 1)
+    if (last === 'require') {
+      const arg = /^\(\s*(['"])([^'"]+)\1\s*\)/.exec(rest)
+      if (!arg || !(JS_READ_MODULES.has(arg[2]) || /\.json$/.test(arg[2]))) return false
+    }
+    if (last === 'open' || last === 'openSync') {
+      const args = /^\(([^()]*)\)/.exec(rest)
+      if (!args) return false
+      const parts = args[1].split(',').map((s) => s.trim()).filter(Boolean)
+      // star or spread arguments (`open(*a)`, `openSync(...a)`) hide the mode
+      if (parts.some((s) => /^(?:\*|\.\.\.)/.test(s))) return false
+      // os.open takes flags (O_WRONLY, O_TRUNC, …): never judged read-only with any
+      if (/^os\.open$/.test(full) && parts.length > 1) return false
+      // a method `.open(…)` (pathlib, reached through any variable) has no path argument: every positional is the mode
+      const onValue = /\.\s*$/.test(code.slice(0, m.index)) // `Path(p).open(…)`, `x[0].open(…)`
+      const method = onValue || (/\.open$/.test(full) && !/^(?:os|io|codecs|fs|fs\.promises)\.open$/.test(full))
+      const READ_MODE = /^(['"])r[bt]?\1$/ // `r+`, `rb+` write
+      for (const [i, s] of parts.entries()) {
+        const kw = /^(\w+)\s*=\s*(.*)$/.exec(s)
+        if (kw) {
+          if (kw[1] === 'mode' ? !READ_MODE.test(kw[2]) : !/^(?:encoding|errors|newline|buffering)$/.test(kw[1])) return false
+        } else if ((i > 0 || method) && !READ_MODE.test(s)) return false // a mode that is not a literal read mode
+      }
+    }
+    if (last === 'readFileSync' || last === 'readFile') {
+      // options must be a literal encoding or an object literal (a `flag` in it is refused below); a variable or a
+      // spread could carry a write flag
+      const args = /^\(([^()]*)\)/.exec(rest)
+      if (!args || /\.\.\./.test(args[1])) return false
+      const comma = args[1].indexOf(',')
+      const opts = comma < 0 ? '' : args[1].slice(comma + 1).trim()
+      if (opts && !/^(['"])[\w-]+\1$/.test(opts) && !/^\{[^{}]*\}$/.test(opts)) return false
+    }
+  }
+  // fs read calls take a `flag` option ('w+' truncates)
+  if (/\bflags?\s*[:=]/.test(code)) return false
+  if (py) {
+    for (const stmt of code.split(/[\n;]/)) {
+      const from = /^\s*from\s+([\w.]+)\s+import\b/.exec(stmt)
+      const imp = /^\s*import\s+(.+)$/.exec(stmt)
+      if (from && !PY_READ_IMPORTS.has(from[1])) return false
+      if (imp && !imp[1].split(',').every((x) => PY_READ_IMPORTS.has(x.trim().split(/\s+as\s+/)[0].trim()))) return false
+    }
+  } else if (/\bimport\b(?!\s*\()/.test(code)) {
+    const mods = [...code.matchAll(/\bimport\b[^;'"]*?(['"])([^'"]+)\1/g)].map((x) => x[2])
+    if (!mods.length || mods.some((x) => !JS_READ_MODULES.has(x))) return false
+  }
+  return true
+}
+
+/** Does this code change a file? Read-only code never does; otherwise CODE_WRITES or one of the families (#306). */
+const codeWrites = (code, lang) => !readOnlyCode(code, lang) && (CODE_WRITES.test(code) || CODE_WRITE_FAMILIES.test(code))
+
+/** Does python code expand globs (so a glob token in it can name the files it writes)? */
+const PY_EXPANDS = /\b(?:glob|iglob|rglob|fnmatch|fnmatchcase|walk|listdir|scandir|iterdir)\s*\(|\.match\s*\(/
+
 /** Interpreters whose backtick strings are not string literals (ruby/perl/php run them; python, osascript have none). */
 const NO_BACKTICK_STRINGS = /^(?:python[\d.]*|perl|ruby|php|osascript)$/
 
@@ -1420,7 +1589,7 @@ const PROTECTED_SEGMENT = /(?:^|\/)(?:\.git\/(?:config|worktrees\/)|\.gitconfig|
  */
 const PY_FILE_MODULES = new Set(['re', 'json', 'sys', 'os', 'os.path', 'pathlib', 'glob', 'fnmatch', 'textwrap', 'difflib', 'itertools', 'collections', 'functools', 'string', 'io', 'typing', 'shutil', 'datetime', 'math'])
 const PY_CAPABILITY = /\b(?:subprocess|socket|urllib|http|requests|httpx|ctypes|pty|webbrowser|importlib|__import__|eval|exec|execv\w*|execl\w*|compile|getattr|setattr|delattr|globals|locals|vars|breakpoint|modules|system|popen|spawn\w*|posix_spawn\w*|fork\w*|startfile|kill\w*|input|__\w+__)\b/
-export function pythonFileOnly(code) {
+export function pythonFileOnly(code, literals = []) {
   let bare = ''
   for (let i = 0; i < code.length; ) {
     if (code[i] === '#') {
@@ -1440,6 +1609,7 @@ export function pythonFileOnly(code) {
         else if (q.length === 1 && code[j] === '\n') return false
         else j++
       }
+      literals.push(code.slice(i + lit[0].length, j))
       bare += '""'
       i = j + q.length
       continue
@@ -1463,7 +1633,8 @@ function inspectCode(code, state, depth, lang = '') {
   const backticksRun = /^(?:ruby|perl|php)$/.test(lang)
   if ((lang === 'osascript' ? OSA_READS_CLIPBOARD : CODE_READS_CLIPBOARD).test(code.replace(/\bset\s+the\s+clipboard\s+to\b/gi, ''))) clipboardDeny('inline code')
   // a file-editing script's strings are text it writes, not calls it makes (#268)
-  const dataOnly = /^python[\d.]*$/.test(lang) && pythonFileOnly(code)
+  const pyLiterals = []
+  const dataOnly = /^python[\d.]*$/.test(lang) && pythonFileOnly(code, pyLiterals)
   if (!dataOnly && OCTOKIT.test(code)) deny('code-github-write', 'inline code calls a GitHub API that changes repo settings or protection')
   const octo = dataOnly ? null : OCTOKIT_ASK.exec(code)
   if (octo) ask(state, prAsk('code-pr-write', octo[1] === 'merge' ? 'merge' : 'approve', null, null, `inline code (pulls.${octo[1]})`))
@@ -1471,9 +1642,15 @@ function inspectCode(code, state, depth, lang = '') {
   if (!dataOnly && ((/\bmutation\b/.test(code) && /graphql/i.test(code)) || GQL_ASK.test(code))) graphqlCheck(code, 'inline code (GraphQL)', 'code-github-write', state)
   // Writing a git config or Claude settings file from code (open(..., 'a'), writeFileSync, …). A path
   // is a whole string literal: both ends the same quote, and a backtick quotes only in JavaScript (or
-  // unknown code), so markdown `fleet.config.json` inside a python string is text, not a path (#178).
-  for (const m of codePathLiterals(code, lang)) {
-    if ((GIT_CONFIG_PATH.test(m[1]) || CLAUDE_SETTINGS_PATH.test(m[1])) && CODE_WRITES.test(code)) {
+  // unknown code), so markdown `fleet.config.json` inside a python string is text, not a path (#178). In a python
+  // file-only script a path is one of its own string tokens: a quoted name inside a longer string is text it writes
+  // elsewhere, and a glob token names files only when the script expands globs (#306). The code must also write:
+  // provably read-only code (every call a known read) never does (#306).
+  const pathLiterals = dataOnly
+    ? pyLiterals.filter((v) => !/[*?[]/.test(v) || PY_EXPANDS.test(code)).map((v) => [v, v])
+    : codePathLiterals(code, lang)
+  for (const m of pathLiterals) {
+    if ((GIT_CONFIG_PATH.test(m[1]) || CLAUDE_SETTINGS_PATH.test(m[1])) && codeWrites(code, lang)) {
       if (CLAUDE_SETTINGS_PATH.test(m[1])) settingsWriteDeny(m[1])
       deny('git-config-write', `inline code writes ${m[1]} (a git config file can set a credential helper); change git config only with git config <key> <value>`)
     }
@@ -1880,6 +2057,17 @@ const COPIERS = /^(?:cp|gcp|mv|gmv|install|rsync|ditto|scp)$/
  * `cp -s`: writing the link writes the original).
  */
 function checkProtectedFileArgs(name, a, state) {
+  // Moving a protected file away removes it (#306): its source counts as written for mv, git mv and
+  // rsync --remove-source-files.
+  if (name === 'git') {
+    let i = 0
+    while (i < a.length && a[i].text.startsWith('-')) i += /^(?:-C|-c|--git-dir|--work-tree|--namespace)$/.test(a[i].text) ? 2 : 1
+    if (a[i]?.text === 'mv') for (const x of a.slice(i + 1)) if (!x.text.startsWith('-')) checkProtectedWrite(x.text, state)
+    return
+  }
+  if (/^g?mv$/.test(name) || (name === 'rsync' && a.some((x) => /^--remove-source-files$/.test(x.text)))) {
+    for (const x of a) if (!x.text.startsWith('-')) checkProtectedWrite(x.text, state)
+  }
   if (READS_FILES.has(name)) return
   if ((name === 'sed' || name === 'gsed' || name === 'perl') && !a.some((x) => /^(?:-i|--in-place)/.test(x.text) || /^-[a-zA-Z]*i/.test(x.text))) return
   const operands = a.filter((x) => !x.text.startsWith('-'))
