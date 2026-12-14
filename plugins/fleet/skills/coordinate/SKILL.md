@@ -14,9 +14,9 @@ Worktrees only through `/tree`.
 
 ## 1. Fan out or not
 
-Do it yourself when small or sequential. Fan out for **disjoint path sets**. Inside Herdr every side agent is a
-**visible named tab** (only `Explore`, `web-fetch`, `claude-code-guide` as foreground subagents). Agents never
-spawn agents. At most `maxLiveAgents` (default 3) live. Full model ids.
+Do it yourself when small or sequential. Fan out for **disjoint path sets**. Agents never spawn agents. At most
+`maxLiveAgents` (default 3) live. Full model ids. Inside Herdr, tab or native helper: the **Helper or tab** rule
+([`references/helper-or-tab.md`](references/helper-or-tab.md)).
 
 ## 3. Ownership
 

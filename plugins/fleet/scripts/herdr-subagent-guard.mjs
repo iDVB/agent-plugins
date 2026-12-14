@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * PreToolUse hook (matcher `Agent|Task`): inside Herdr, side agents are visible tabs, not hidden
- * `Agent`-tool subagents. The human can't see or read a subagent, and a killed parent's subagents
- * keep running, so inside Herdr this denies the call and names the sanctioned route instead.
+ * PreToolUse hook (matcher `Agent|Task`): inside Herdr, side agents are visible tabs, not
+ * `Agent`-tool subagents. A subagent can't have its own loadout (it inherits the parent's plugins,
+ * settings, environment and so the guard's spawn list and zones), it stops when its parent session
+ * ends, and it isn't in Herdr's sidebar. So inside Herdr this denies the call and names the
+ * sanctioned route instead.
  *
  * Allowed through (no output, normal permission flow):
  *  - outside Herdr (HERDR_ENV != 1);
@@ -10,8 +12,9 @@
  *  - Claude Security's own agents (subagent_type `claude-security:*`): the scan pipeline is
  *    multi-agent by design and runs in its own tab;
  *  - read-only lookup helpers (`Explore`, `web-fetch`, `claude-code-guide`, decided 2026-12-11, #138):
- *    they don't edit files and end with the turn. Still denied when the call asks for a background
- *    run (`run_in_background: true`), so nothing outlives a killed parent.
+ *    they don't edit files and need nothing beyond the parent's loadout. They may run in the
+ *    background (Claude Code starts subagents there by default); they still end with the parent
+ *    session (#302).
  *
  * Codex (`spawn_agent`, hooks/codex.json): its subagents get every tool the parent has and there is
  * no read-only type, so inside Herdr every spawn_agent is denied (same override).
@@ -27,12 +30,12 @@ const OVERRIDE = ['FLEET_ALLOW_SUBAGENTS', ...guardList(loadFleetConfig(), 'allo
 
 export const ALLOWED_TYPE_PREFIXES = ['claude-security:']
 
-/** Read-only helpers allowed in the foreground (#138). */
+/** Read-only helpers allowed inside Herdr (#138, #302). */
 export const READ_ONLY_TYPES = ['Explore', 'web-fetch', 'claude-code-guide']
 
 export const REASON =
   'Inside Herdr, side agents run in a visible, named Herdr tab, not as a hidden Agent-tool subagent. ' +
-  'Exception: read-only lookups may use subagent_type Explore, web-fetch or claude-code-guide in the foreground (not run_in_background). ' +
+  'Exception: read-only lookups may use subagent_type Explore, web-fetch or claude-code-guide. ' +
   'Coordinator: open a tab and start the agent there (the `coordinate` skill §5: `herdr tab create --label <name> --no-focus`, ' +
   '`herdr pane run` claude --name <name> with the first prompt as its argument, `herdr agent rename`, then SendMessage). ' +
   'Worker: do not spawn agents; ask your coordinator for a tab with SendMessage. ' +
@@ -56,7 +59,7 @@ export function decide({ toolName, toolInput = {}, env }) {
   if (codex) return 'deny'
   const type = typeof toolInput.subagent_type === 'string' ? toolInput.subagent_type : ''
   if (ALLOWED_TYPE_PREFIXES.some((p) => type.startsWith(p))) return 'allow'
-  if (READ_ONLY_TYPES.includes(type) && toolInput.run_in_background !== true) return 'allow'
+  if (READ_ONLY_TYPES.includes(type)) return 'allow'
   return 'deny'
 }
 

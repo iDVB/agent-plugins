@@ -48,7 +48,8 @@ the browser it doesn't give you, ask the coordinator to restart you on a wider o
 
 - **Never spawn agents** that edit or outlive your turn: no general-purpose or other `Agent`-tool
   subagents, no `Workflow`, no `herdr tab create` / `pane split` + `agent start`. Inside Herdr a hook
-  denies them anyway. Allowed: read-only lookup helpers (`Explore`, `web-fetch`, `claude-code-guide`) may run as subagents in the foreground: they don't edit and end with the turn (never `run_in_background`).
+  denies them anyway. Allowed: a read-only lookup through a native helper (`Explore`, `web-fetch`,
+  `claude-code-guide`), per the `coordinate` skill's **Helper or tab** rule (`references/helper-or-tab.md`); it ends with your session.
 - Need research or parallel help? Do it yourself, or `SendMessage` the coordinator asking for a tab
   (what it should do, which paths it would own). The coordinator decides and opens it.
 

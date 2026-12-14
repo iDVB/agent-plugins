@@ -21,7 +21,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const ENTRY = join('scripts', 'loadout.mjs')
@@ -70,8 +70,26 @@ export function checkoutFleet(cwd) {
   return null
 }
 
-/** The newest installed fleet@<any marketplace> whose installPath still has the loadout script, or null. */
-export function installedFleet(env = process.env, home = homedir()) {
+/** True when `dir` is `root` or inside it (symlinks resolved where they exist). */
+function inside(dir, root) {
+  const real = (p) => {
+    try {
+      return realpathSync(p)
+    } catch {
+      return resolve(p)
+    }
+  }
+  const d = real(dir)
+  const r = real(root)
+  return d === r || d.startsWith(r.endsWith(sep) ? r : r + sep)
+}
+
+/**
+ * The newest fleet@<any marketplace> installed for this folder on this Claude account, or null: a user-scope
+ * install, or a project/local install whose project is `cwd` or a folder above it. Another folder's install never
+ * counts (it would start a loadout in a repo that has not turned fleet on).
+ */
+export function installedFleet(env = process.env, home = homedir(), cwd = process.cwd()) {
   const file = join(
     env.CLAUDE_CONFIG_DIR || join(home, '.claude'),
     'plugins',
@@ -87,6 +105,7 @@ export function installedFleet(env = process.env, home = homedir()) {
     .filter(([id]) => id.startsWith('fleet@'))
     .flatMap(([, list]) => (Array.isArray(list) ? list : [list]))
     .filter((e) => e?.installPath && existsSync(join(e.installPath, ENTRY)))
+    .filter((e) => (e.projectPath ? inside(cwd, e.projectPath) : e.scope === 'user' || e.scope === undefined))
     .sort(newer)
   return entries[0]?.installPath ?? null
 }
@@ -95,7 +114,7 @@ export function installedFleet(env = process.env, home = homedir()) {
 export function findFleet({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
   const co = checkoutFleet(cwd)
   if (co) return { root: co, from: 'checkout' }
-  const inst = installedFleet(env, home)
+  const inst = installedFleet(env, home, cwd)
   return inst ? { root: inst, from: 'installed' } : null
 }
 
@@ -147,7 +166,7 @@ export async function main(argv, ctx = {}) {
   }
   if (env.FLEET_LAUNCHER === 'off' || PASS.has(args[0])) return plain(null)
   const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })
-  if (!fleet) return plain('fleet not found (no checkout here, no fleet in installed_plugins.json)')
+  if (!fleet) return plain('fleet not found (no checkout here, no fleet installed for this folder)')
   let mod
   try {
     mod = await (

@@ -25,12 +25,12 @@ describe('decide', () => {
     assert.equal(decide({ toolName: 'spawn_agent', toolInput: {}, env: { ...inHerdr, FLEET_ALLOW_SUBAGENTS: '1' } }), 'allow')
   })
 
-  it('allows the read-only helpers in the foreground only (#138)', () => {
+  it('allows the read-only helpers, background or not (#138, #302)', () => {
     for (const t of ['Explore', 'web-fetch', 'claude-code-guide']) {
       assert.equal(decide({ toolName: 'Agent', toolInput: { subagent_type: t }, env: inHerdr }), 'allow', t)
       assert.equal(
         decide({ toolName: 'Agent', toolInput: { subagent_type: t, run_in_background: true }, env: inHerdr }),
-        'deny',
+        'allow',
         `${t} in background`,
       )
     }
@@ -60,6 +60,7 @@ describe('hook process', () => {
     assert.equal(out.hookSpecificOutput.hookEventName, 'PreToolUse')
     assert.equal(out.hookSpecificOutput.permissionDecision, 'deny')
     assert.match(out.hookSpecificOutput.permissionDecisionReason, /Herdr tab/)
+    assert.doesNotMatch(out.hookSpecificOutput.permissionDecisionReason, /foreground|run_in_background/)
   })
 
   it('prints nothing outside Herdr and on bad input', () => {

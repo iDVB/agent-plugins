@@ -99,6 +99,6 @@ that file (`until [ -f … ]; do sleep 30; done` as a tracked background task) i
 Workers are **visible Herdr tabs**, one per worker, named for the work — not hidden `Agent`-tool subagents; the
 human must be able to see and read each one. This holds for **every** side agent, not only a planned fan-out: a
 one-off research or review agent is a tab too. One exception: read-only lookup helpers (`Explore`, `web-fetch`,
-`claude-code-guide`) may run as subagents in the foreground: they don't edit and end with the turn. A PreToolUse
-hook in this plugin denies every other `Agent` call inside Herdr, and these three in the background
+`claude-code-guide`) may run as subagents: they don't edit and end with the session. A PreToolUse
+hook in this plugin denies every other `Agent` call inside Herdr
 (`FLEET_ALLOW_SUBAGENTS=1` lifts it; Claude Security's own agents pass).

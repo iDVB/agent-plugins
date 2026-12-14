@@ -63,6 +63,31 @@ describe('launcher lookup', () => {
     assert.equal(installedFleet({ CLAUDE_CONFIG_DIR: cfg }, home), p)
   })
 
+  it("never uses another folder's project or local install", () => {
+    const home = tmp()
+    const other = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.25.0'))
+    const mine = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.20.0'))
+    const treeA = join(home, 'repo-a')
+    const treeB = join(home, 'repo-b')
+    mkdirSync(join(treeA, 'sub'), { recursive: true })
+    mkdirSync(treeB, { recursive: true })
+    registry(home, {
+      'fleet@m': [{ installPath: other, version: '0.25.0', scope: 'local', projectPath: treeA }],
+    })
+    assert.equal(installedFleet({}, home, treeB), null)
+    assert.equal(findFleet({ cwd: treeB, env: {}, home }), null)
+    assert.equal(installedFleet({}, home, join(treeA, 'sub')), other)
+    assert.equal(installedFleet({}, home, treeA + '-x'), null)
+    registry(home, {
+      'fleet@m': [
+        { installPath: other, version: '0.25.0', scope: 'local', projectPath: treeA },
+        { installPath: mine, version: '0.20.0', scope: 'user' },
+      ],
+    })
+    assert.equal(installedFleet({}, home, treeB), mine)
+    assert.equal(installedFleet({}, home, treeA), other)
+  })
+
   it('prefers the checkout when run inside one', () => {
     const home = tmp()
     registry(home, {

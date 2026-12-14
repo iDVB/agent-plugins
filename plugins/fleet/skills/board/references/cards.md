@@ -101,3 +101,32 @@ with the cards the branch's commits name. An example for the repo's own workflow
 
 Check out with `fetch-depth: 0` so the log reaches main. Without `agent-gh` on the runner, `board` writes as the
 token's account. With `board.projects` each card gets its own project's review URL; pass `--url` to give one for all.
+
+## Use as a library
+
+The board core ships as a package in `skills/board/core/` (`board-core` is a placeholder name): no dependencies,
+entry `.` for any runtime with `fetch` (Workers, CI, Node 20+), `./node` for Node-only helpers (`loadBoardConfig`
+finds `fleet.config.json`, `ghTransport` runs `gh api`). The `board` CLI calls the same functions.
+
+- **Install** a pinned version: from a tarball (`npm pack` in `core/`, then depend on the `.tgz`), or from a git
+  tag of the repo that publishes it (pnpm: `"board-core": "github:<owner>/<repo>#<tag>&path:/<dir>"`). Never a branch.
+- **Two calls:**
+
+```js
+import { createBoard, fetchTransport, fileCard, land } from 'board-core'
+
+const read = fetchTransport({ token: env.BOARD_TOKEN }) // reads and the trust checks
+const board = createBoard({ config, read, write: read, warn: console.warn }) // config = fleet.config.json as an object
+await fileCard(board, { title, body, project: 'web', fields: { severity: 'high' } }) // or labels: ['web']
+await land(board, { numbers: [42], stage: 'staging', sha })
+```
+
+Both return what the CLI prints (`result: 'filed' | 'possible-duplicates' | 'dry-run'`, `result: 'landed'`).
+`write` (issues, comments) can be an App's token; `projectWrite` defaults to `write` on an org board and `read` on
+a user board, since an App can't write a user's board.
+
+- **What a pin means for trust:** the trust checks (who counts as trusted, the `Filed for @x` rule, unverified
+  labels, what `/approve` covers) are code in the package, not config. A pinned version keeps the rules it shipped
+  with: a fix to them reaches you only when you move the pin, so read the changelog's trust notes before you bump.
+  The rules still read live data every call (repo permissions, the reporters team), as the token you pass sees it:
+  give `read` a token that can read collaborator permissions, or every author counts as NOT TRUSTED.

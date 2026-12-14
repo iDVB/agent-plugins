@@ -1,0 +1,28 @@
+{
+  "name": "board-core",
+  "version": "0.0.0",
+  "description": "Board core: file and land cards on a GitHub project board, with trust checks and card rules. Worker-safe entry; Node helpers under ./node. The name is a placeholder until the publishing repo picks one.",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "exports": {
+    ".": "./index.mjs",
+    "./node": "./node.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "node.mjs",
+    "card-rules.mjs",
+    "commands.mjs",
+    "config.mjs",
+    "github.mjs",
+    "hidden.mjs",
+    "projects.mjs",
+    "resolver-rules.mjs",
+    "trust.mjs"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}

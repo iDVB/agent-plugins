@@ -9,29 +9,24 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  CARD_FIELD_FLAGS,
-  cardFieldSettings,
-  cardFieldValue,
-  filedLine,
-  flagsFromCard,
-  prefixedTitle,
-  screenshotMarkdown,
-  splitTitle,
-  uploadScreenshot,
-} from './lib/card-input.mjs'
-import { boardSettings, findConfig, keyOf, labelsForFiles, statusOption } from './lib/config.mjs'
+  addMissingOptions,
+  createBoard,
+  fileCard,
+  findMilestone,
+  land,
+  verdictText,
+} from './core/commands.mjs'
+import { CARD_FIELD_FLAGS, flagsFromCard, splitTitle, uploadScreenshot } from './lib/card-input.mjs'
+import { findConfig, keyOf, labelsForFiles } from './lib/config.mjs'
 import { filtersFromFlags, hasFilters, matches } from './lib/filters.mjs'
-import { createClient, ghTransport, runCommand, writerTransport } from './lib/github.mjs'
+import { ghTransport, runCommand, writerTransport } from './lib/github.mjs'
 import { ownWritesPath, recordOwnWrites } from './lib/own-writes.mjs'
 import {
   findProject,
   issueForm,
   projectFromResolver,
-  projectOfLabels,
-  projectSettings,
   resolveFiles,
   resolveUrl,
-  reviewUrlFor,
 } from './lib/projects.mjs'
 import { setupKeys } from './lib/replies.mjs'
 import { NeedsPersonError, runResolver } from './lib/resolver.mjs'
@@ -40,7 +35,6 @@ import {
   agentFooter,
   cardLogins,
   cardVerdict,
-  createTrust,
   fetchCard,
   oneLine,
   renderCardData,
@@ -48,6 +42,14 @@ import {
   sensitiveAsks,
   unverifiedReasons,
 } from './lib/trust.mjs'
+
+export {
+  cardTextTrusted,
+  duplicateQuery,
+  landComment,
+  reporterOf,
+  verdictText,
+} from './core/commands.mjs'
 
 export const EXIT = { ok: 0, error: 1, needsPerson: 2, duplicates: 4 }
 
@@ -151,87 +153,6 @@ const numbers = (positional) => {
   return ns.map(Number)
 }
 
-const STOP_WORDS = new Set([
-  'the',
-  'a',
-  'an',
-  'and',
-  'or',
-  'of',
-  'to',
-  'in',
-  'on',
-  'for',
-  'is',
-  'it',
-  'with',
-  'at',
-  'by',
-  'from',
-  'not',
-  'when',
-])
-
-/** Title words for GitHub's issue search: the first six that say something. */
-export function duplicateQuery(title) {
-  return String(title)
-    .replace(/^[\w-]+:\s*/, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length > 2 && !STOP_WORDS.has(w))
-    .slice(0, 6)
-    .join(' ')
-}
-
-export function verdictText({ pass, stage, login, body }) {
-  const head = `Tested${stage ? ` on ${stage}` : ''}${login ? ` by ${login}` : ''}: ${pass ? 'passes' : 'needs a fix'}.`
-  return body?.trim() ? `${head}\n\n${body.trim()}` : head
-}
-
-const FILED_FOR = /Filed (?:via .+? )?for @([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\b/
-
-/**
- * Whom `land` hands the card back to: the issue's author as GitHub reports it (never a bot), or a
- * "Filed … for @login" line in the body, but only on a card whose text is trusted (anyone can type it).
- */
-export function reporterOf(card, { textTrusted = false } = {}) {
-  const filedFor = textTrusted ? FILED_FOR.exec(card.body || '')?.[1] : null
-  if (filedFor) return filedFor
-  return card.author && !card.authorIsBot && !card.author.endsWith('[bot]') ? card.author : null
-}
-
-/**
- * Card text (author and every editor) is trusted and not filed for someone unverified; stricter than a verdict,
- * which `/approve` can override.
- */
-export function cardTextTrusted(
-  card,
-  isTrusted,
-  { unverifiedLabels = [], isWriter = isTrusted } = {},
-) {
-  if (unverifiedReasons(card, unverifiedLabels, isWriter).length) return false
-  if (!(card.authorIsApp || isTrusted(card.author))) return false
-  for (const edits of [card.edits, card.titleEdits]) {
-    if (!(edits.total <= edits.list.length)) return false
-    if (edits.list.some((e) => e.login !== card.author && !isTrusted(e.login))) return false
-  }
-  return true
-}
-
-export function landComment({ stage, sha, repo, reporter, url }) {
-  const lines = [
-    `Fixed and deployed to **${stage}**${sha ? ` at [${sha.slice(0, 7)}](https://github.com/${repo}/commit/${sha})` : ''}.`,
-  ]
-  lines.push('', url ? `**Review it here:** ${url}` : `**Review it on ${stage}.**`)
-  if (reporter)
-    lines.push(
-      '',
-      `@${reporter}, please check it. If it's right, pass it (or close it). If not, reply here with what's still wrong.`,
-    )
-  return lines.join('\n')
-}
-
 /** Everything a command needs; tests pass `run` (the gh / agent-gh runner), `cwd`, `env`, `out`, `err`, `stdin`. */
 export function context({
   cwd = process.cwd(),
@@ -245,10 +166,6 @@ export function context({
   runResolver: resolverRun = undefined,
 } = {}) {
   const { root, config } = findConfig(cwd)
-  const settings = boardSettings(config)
-  if (!settings.repo) throw new Error('fleet.config.json has no "repo"')
-  if (!settings.owner || !settings.number)
-    throw new Error('fleet.config.json has no board.owner / board.number')
   const person = ghTransport({ bin: 'gh', run })
   const agent = ghTransport({ bin: 'agent-gh', run })
   const writer = writerTransport({
@@ -257,23 +174,19 @@ export function context({
     env,
     onFallback: (why) => err(`board: writing as you through gh (${why})\n`),
   })
-  let project = null
-  const projectWrite = {
-    rest: (...a) => (project?.ownerType === 'Organization' ? writer : person).rest(...a),
-    graphql: (...a) => (project?.ownerType === 'Organization' ? writer : person).graphql(...a),
-  }
-  const client = createClient({ read: person, write: writer, projectWrite })
-  let me = null
+  // The same board the library gives a Worker, on gh / agent-gh transports (#297).
+  const board = createBoard({
+    config,
+    read: person,
+    write: writer,
+    warn: (line) => err(`board: ${line}\n`),
+  })
   return {
+    ...board,
     root,
     cwd,
-    config,
-    settings,
-    projects: projectSettings(config.board),
-    cardFields: cardFieldSettings(config.board),
     runWatch,
     runResolver: resolverRun,
-    client,
     person,
     agent,
     git: (args) => {
@@ -288,21 +201,6 @@ export function context({
     err,
     stdin,
     print: (obj) => out(`${JSON.stringify(obj, null, 2)}\n`),
-    async project() {
-      project ??= await client.project(settings.owner, settings.number)
-      return project
-    },
-    async me() {
-      me ??= await client.login()
-      return me
-    },
-    trust: () =>
-      createTrust(person, {
-        repo: settings.repo,
-        reporters: settings.reporters,
-        appName: settings.appName,
-      }),
-    status: (p, want, vars) => statusOption(p.status.options, want, settings.status, vars),
     own: (ns) => recordOwnWrites(ownWritesPath(root, env), ns),
     text(flags) {
       if (flags.body !== undefined) return String(flags.body)
@@ -418,57 +316,6 @@ export function fileProject(ctx, flags) {
   return { project, labels, rule }
 }
 
-/**
- * Sets the card's Project field when the board has it; a warning (never a failure) when it can't. A project with no
- * option yet gets one first when `board.addMissingOptions: true` and the writer can edit the board (#294). Off by
- * default: the write replaces the field's whole option list, not yet proven on a real board.
- */
-async function setProjectField(ctx, p, itemId, project) {
-  if (!project || !ctx.projects.fieldConfigured) return null
-  return setSelectField(ctx, p, itemId, ctx.projects.field, project.option, {
-    addMissing: ctx.config.board?.addMissingOptions === true,
-  })
-}
-
-const hasOption = (field, name) =>
-  field.options.some((o) => o.name.toLowerCase() === String(name).toLowerCase())
-
-/** Adds the options of `names` the field lacks; returns { field, added, error }. Never throws. */
-async function addMissingOptions(ctx, field, names) {
-  const missing = [...new Set(names)].filter((n) => !hasOption(field, n))
-  if (!missing.length) return { field, added: [], error: null }
-  try {
-    return { field: await ctx.client.addOptions(field, missing), added: missing, error: null }
-  } catch (err) {
-    return { field, added: [], error: String(err.message).split('\n')[0] }
-  }
-}
-
-/** Sets a single-select field to the option named `value`; a warning (never a failure) when the board lacks either. */
-async function setSelectField(ctx, p, itemId, name, value, { addMissing = false } = {}) {
-  let field = await ctx.client.field(p, name)
-  if (!field) {
-    ctx.err(`board: the board has no single-select "${name}" field; run \`board init\`\n`)
-    return null
-  }
-  if (addMissing && !hasOption(field, value)) {
-    const r = await addMissingOptions(ctx, field, [String(value)])
-    if (r.added.length) {
-      field = r.field
-      ctx.err(`board: added the option "${value}" to "${name}"\n`)
-    } else ctx.err(`board: couldn't add the option "${value}" to "${name}" (${r.error})\n`)
-  }
-  const option = field.options.find((o) => o.name.toLowerCase() === String(value).toLowerCase())
-  if (!option) {
-    ctx.err(
-      `board: "${name}" has no option "${value}" (have: ${field.options.map((o) => o.name).join(', ')}); run \`board init\`\n`,
-    )
-    return null
-  }
-  await ctx.client.setField(p, itemId, field.id, option.id)
-  return option.name
-}
-
 /** `--card` JSON under the flags given: a flag on the command line wins. */
 export function mergeCardFlags(ctx, flags) {
   if (flags.card === undefined) return flags
@@ -486,32 +333,12 @@ async function cmdFile(ctx, { flags: given }) {
   const text = ctx.text(flags)
   if (text === null) throw new Error('--body or --body-file is required')
   const filed = fileProject(ctx, flags)
-  const fields = []
-  for (const key of CARD_FIELD_FLAGS)
-    if (flags[key] !== undefined)
-      fields.push({
-        ...ctx.cardFields[key],
-        value: cardFieldValue(ctx.cardFields, key, flags[key]),
-      })
-  const fieldLabels = fields
-    .filter((f) => f.labelPrefix && !f.titlePrefix)
-    .map((f) => `${f.labelPrefix}${f.value}`)
-  const fieldOut = Object.fromEntries(fields.map((f) => [f.key, f.value]))
-  // A title-prefix field (#300) writes its value in front of the title; the duplicate check compares bare titles.
-  const title = prefixedTitle(ctx.cardFields, fieldOut, flags.title)
-  const bareTitle = splitTitle(ctx.cardFields, title).title
-  const filedBy = filedLine({ via: flags['filed-via'], for: flags['filed-for'] })
-  const labels = [
-    ...new Set([...list(flags.label), ...filed.labels, ...list(flags.type), ...fieldLabels]),
-  ]
   if (!list(flags.label).length && !flags.files && !filed.project)
     throw new Error(
       `give the project label with --label, --project or --files (${ctx.config.labelRule ?? "the project's package.json name without its scope; plugins by plugin name; repo-wide work: repo"})`,
     )
-  const p = await ctx.project()
-  const status = ctx.status(p, flags.status || 'todo')
-  const me = await ctx.me()
-  const rules = ctx.config.board?.rules
+  const fields = {}
+  for (const key of CARD_FIELD_FLAGS) if (flags[key] !== undefined) fields[key] = flags[key]
   // Uploaded before anything else is written; never on a dry run. Only a flag names the file, never --card JSON.
   const shot =
     given.screenshot && !flags['dry-run']
@@ -519,75 +346,25 @@ async function cmdFile(ctx, { flags: given }) {
           run: ctx.runUpload,
         })
       : null
-  const body =
-    text.trimEnd() +
-    (shot ? `\n\n${screenshotMarkdown(shot)}` : '') +
-    (filedBy ? `\n\n${filedBy}` : '') +
-    (filed.rule ? `\n\nProject rule: \`${filed.rule}\`` : '') +
-    (rules ? `\n\nCard rules: \`${rules}\`` : '') +
-    agentFooter(me)
-  const repo = ctx.settings.repo
-  const milestone =
-    flags.milestone !== undefined ? await findMilestone(ctx, repo, flags.milestone) : null
-  const milestoneOut = milestone
-    ? {
-        milestone: oneLine(milestone.title),
-        ...(milestone.state === 'closed' ? { warning: 'that milestone is closed' } : {}),
-      }
-    : {}
-  if (flags['dry-run']) {
-    ctx.print({
-      result: 'dry-run',
-      repo,
-      board: p.title,
-      status: status.name,
-      labels,
-      ...(filed.project ? { project: filed.project.name } : {}),
-      ...fieldOut,
-      ...milestoneOut,
-      title,
-      body,
-    })
-    return EXIT.ok
-  }
-  if (!flags.force) {
-    const candidates = await ctx.client.findDuplicates(repo, duplicateQuery(bareTitle))
-    if (candidates.length) {
-      ctx.print({
-        result: 'possible-duplicates',
-        title,
-        candidates: candidates.map((c) => ({ ...c, title: oneLine(c.title) })),
-        fix: 'comment on the match instead, or file with --force if it is a different problem',
-      })
-      return EXIT.duplicates
-    }
-  }
-  for (const l of labels) await ctx.client.ensureLabel(repo, l)
-  const issue = await ctx.client.createIssue(repo, {
-    title,
-    body,
-    labels,
-    milestone: milestone?.number,
+  const r = await fileCard(ctx, {
+    title: flags.title,
+    body: text,
+    labels: [...list(flags.label), ...filed.labels],
+    type: list(flags.type),
+    project: filed.project,
+    fields,
+    milestone: flags.milestone,
+    status: flags.status,
+    filedVia: flags['filed-via'],
+    filedFor: flags['filed-for'],
+    rule: filed.rule,
+    screenshotUrl: shot,
+    force: Boolean(flags.force),
+    dryRun: Boolean(flags['dry-run']),
   })
-  const itemId = await ctx.client.ensureItem(p, { id: issue.id, itemId: null })
-  await ctx.client.setStatus(p, itemId, status.id)
-  const projectOption = await setProjectField(ctx, p, itemId, filed.project)
-  for (const f of fields)
-    if (f.field && !f.titlePrefix) await setSelectField(ctx, p, itemId, f.field, f.value)
-  ctx.own([issue.number])
-  ctx.print({
-    result: 'filed',
-    number: issue.number,
-    url: issue.url,
-    status: status.name,
-    labels,
-    ...(filed.project ? { project: filed.project.name, field: projectOption } : {}),
-    ...fieldOut,
-    ...milestoneOut,
-    ...(shot ? { screenshot: shot } : {}),
-    as: ctx.writer.as,
-  })
-  return EXIT.ok
+  if (r.result === 'filed') ctx.own([r.number])
+  ctx.print(r)
+  return r.result === 'possible-duplicates' ? EXIT.duplicates : EXIT.ok
 }
 
 async function cmdClaim(ctx, { positional, flags }) {
@@ -737,57 +514,13 @@ async function cmdLand(ctx, { positional, flags }) {
   if (flags.url && !/^https:\/\/[^\s]+$/.test(flags.url))
     throw new Error('--url must be an https URL')
   const ns = numbers(positional)
-  const p = await ctx.project()
-  const repo = ctx.settings.repo
-  const landed = ctx.status(p, 'landed', { stage: flags.stage })
   const sha =
     flags.sha ||
     spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ctx.root, encoding: 'utf8' }).stdout?.trim() ||
     null
-  const trust = ctx.trust()
-  const me = await ctx.me()
-  const done = []
-  const ps = ctx.projects
-  for (const n of ns) {
-    const issue = await ctx.client.issue(repo, n, p.id)
-    if (!issue.open) throw new Error(`#${n} is closed; nothing to land`)
-    const card = await fetchCard(ctx.client.read, repo, n, ctx.settings.appName)
-    const { isTrusted, isWriter } = await trust.resolve(cardLogins(card))
-    const reporter = reporterOf(card, {
-      textTrusted: cardTextTrusted(card, isTrusted, {
-        unverifiedLabels: ctx.settings.unverifiedLabels,
-        isWriter,
-      }),
-    })
-    // Each card's own project's review URL for the stage, unless --url names one for all of them.
-    const project = ps.configured ? projectOfLabels(ps, issue.labels) : null
-    const url = flags.url || reviewUrlFor(project, flags.stage)
-    await ctx.client.setStatus(p, await ctx.client.ensureItem(p, issue), landed.id)
-    await ctx.client.comment(
-      repo,
-      n,
-      landComment({ stage: flags.stage, sha, repo, reporter, url }) + agentFooter(me),
-    )
-    if (reporter) {
-      const stale = issue.assignees.filter((a) => a !== reporter)
-      if (stale.length) await ctx.client.unassign(repo, n, stale)
-      if (!issue.assignees.includes(reporter)) await ctx.client.assign(repo, n, [reporter])
-    }
-    done.push({
-      number: n,
-      status: landed.name,
-      reporter,
-      ...(project ? { project: project.name } : {}),
-      ...(url ? { url } : {}),
-    })
-  }
+  const r = await land(ctx, { numbers: ns, stage: flags.stage, sha, url: flags.url || null })
   ctx.own(ns)
-  ctx.print({
-    result: 'landed',
-    stage: flags.stage,
-    cards: done,
-    ...(landed.fellBack ? { note: `the board has no Landed column; used ${landed.name}` } : {}),
-  })
+  ctx.print(r)
   return EXIT.ok
 }
 
@@ -1032,21 +765,6 @@ async function cmdBoards(ctx, { flags }) {
  * The milestone `--milestone` names: an open one by title (any case) or number first, then a closed one.
  * Read only: a missing milestone is an error naming the open ones; create it in GitHub first.
  */
-async function findMilestone(ctx, repo, want) {
-  const w = String(want).trim()
-  if (!w) throw new Error('--milestone needs a title or number')
-  const pick = (ms) =>
-    ms.find((m) => m.title.toLowerCase() === w.toLowerCase()) ??
-    (/^\d+$/.test(w) ? ms.find((m) => m.number === Number(w)) : undefined)
-  const open = await ctx.client.milestones(repo, { state: 'open' })
-  const found = pick(open) ?? pick(await ctx.client.milestones(repo, { state: 'closed' }))
-  if (found) return found
-  const names = open.map((m) => `"${oneLine(m.title)}"`).join(', ')
-  throw new Error(
-    `no milestone "${w}" in ${repo} (open: ${names || 'none'}); create it in GitHub first`,
-  )
-}
-
 const MILESTONE_USAGE =
   'usage: board milestone list [--state open|closed|all] | board milestone <n>... (<title|number> | --clear)  (create/close milestones in GitHub)'
 

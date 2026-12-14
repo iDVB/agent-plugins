@@ -13,7 +13,8 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
   `herdr agent rename <pane-id> <name>` with the literal pane id it printed (the input guard denies a
   `$p` target), then `SendMessage`). A
   hook denies the `Agent` tool inside Herdr; `FLEET_ALLOW_SUBAGENTS=1` in the session's env lifts it.
-  Exception: read-only lookup helpers (`Explore`, `web-fetch`, `claude-code-guide`) may run as subagents in the foreground: they don't edit and end with the turn (not `run_in_background`).
+  Exception: a read-only lookup through `Explore`, `web-fetch` or `claude-code-guide`, per the `coordinate` skill's
+  **Helper or tab** rule (`references/helper-or-tab.md`).
 - **Workers never spawn agents** (no `Agent` tool, no `herdr tab create` / `agent start`). A worker
   that needs parallel help asks its coordinator with `SendMessage`; the coordinator opens the tab.
 - Outside Herdr, the `Agent` tool is fine: give it a kebab-case `name` and a one-line `description`.

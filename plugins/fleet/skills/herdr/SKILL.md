@@ -10,7 +10,7 @@ Inside Herdr only (`test "${HERDR_ENV:-}" = 1`; otherwise say so and stop). Full
 table: [`references/rules.md`](references/rules.md). CLI: `herdr --skill`, then `herdr <group>`; never bare `herdr`.
 
 - Every side or parallel agent is a visible named **tab** (spawn as in `coordinate`, literal pane ids), never a
-  hidden `Agent` subagent. Exception: foreground read-only `Explore`, `web-fetch`, `claude-code-guide`.
+  hidden `Agent` subagent, except a read-only helper (**Helper or tab** in `coordinate` §1).
 - Workers never spawn agents; they ask the coordinator. Commands and dev servers go in a sibling **pane**
   (`pane split --current --no-focus`); new branch work in a worktree via `/tree new`.
 - Never type into the focused pane; message agents with `SendMessage` or `fleet-msg send`. Ask a live agent on
