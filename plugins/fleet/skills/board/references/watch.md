@@ -172,7 +172,10 @@ Each key has one writer, and each writer patches only its own keys on a fresh re
 | `seen`, `since`, `replyOffset`, `replySeen`, `paneAt`, `ghReplies` | `watch.mjs`                                                         |
 
 The refresher draws **NEED YOUR VERDICT** (cards with a `need`) and **OPEN TICKETS** (the rest: Fix requested,
-Landed, In progress, Todo, then the others), each card with its status, label and assignees. Only open cards show;
+Landed, In progress, Todo, then the others), each card with its status, label and assignees. Each card in `groups`
+carries its board `status`; OPEN TICKETS has `byStatus: true`, so the pane (and `--print`) draws a sub-header with a
+count per status and leaves the status off the card line. The pane wraps every line to its width: a long title
+continues indented under itself, and the dim status/label part follows it or gets its own line. Only open cards show;
 when one closes it leaves the pane, note and all. A title shows only when its author is trusted. In `where`, `need`,
 `rec` and `steps`, `[text](url)` is a clickable link and `` `code` `` is highlighted; use links, not bare URLs.
 Short sentences, real numbers, no jargon; say "agent", not "worker".

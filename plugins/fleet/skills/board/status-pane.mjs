@@ -46,12 +46,68 @@ function wrap(text, width, indent) {
   return lines.map((l, i) => (i ? ' '.repeat(indent) : '') + styled(l)).join('\n')
 }
 
+/** Plain text in lines of at most `max` characters, broken at spaces; a word longer than a line is cut. */
+export function wrapPlain(text, max) {
+  const lines = []
+  let line = ''
+  for (let w of String(text).split(/\s+/).filter(Boolean)) {
+    while (w.length > max) {
+      if (line) lines.push(line)
+      line = ''
+      lines.push(w.slice(0, max))
+      w = w.slice(max)
+    }
+    if (!w) continue
+    if (line && line.length + 1 + w.length > max) {
+      lines.push(line)
+      line = w
+    } else line = line ? `${line} ${w}` : w
+  }
+  if (line || !lines.length) lines.push(line)
+  return lines
+}
+
+/**
+ * A card's first lines: `#n title  status · label`, wrapped to `width`. Title lines after the first are indented under
+ * the title; the dim status part follows the last title line when it fits, else gets its own line(s) at that indent.
+ * Two columns are kept for the selected highlight (` title `), so selecting a card never reflows the page.
+ */
+export function cardLines({ num = '', title = '', board = '', isSel = false, width }) {
+  const indent = num ? num.length + 1 : 0
+  const room = Math.max(10, width - indent - 2)
+  const titles = wrapPlain(title, room)
+  const lines = titles.map((t, i) => ({
+    pad: i ? ' '.repeat(indent) : '',
+    text: isSel ? c('1;7', ` ${t} `) : c('1', t),
+    len: indent + t.length + (isSel ? 2 : 0),
+  }))
+  if (board) {
+    const last = lines[lines.length - 1]
+    if (last.len + 2 + board.length <= width) last.text += c('2', `  ${board}`)
+    else
+      for (const b of wrapPlain(board, Math.max(10, width - indent)))
+        lines.push({ pad: ' '.repeat(indent), text: c('2', b) })
+  }
+  return lines.map((l) => l.pad + l.text)
+}
+
+/** The board text under a status sub-header: the status is already said, so only label and assignees stay. */
+export const boardRest = (t, sub) =>
+  sub && t.status && t.board?.startsWith(t.status)
+    ? t.board.slice(t.status.length).replace(/^ · /, '')
+    : (t.board ?? '')
+
 export function printBoard(data, repo) {
   const out = [`**${data.title ?? 'Test cards'}** · updated ${data.updated ?? ''}`, '']
   for (const group of data.groups ?? []) {
     out.push(`**${group.title}**`)
     if (!(group.cards ?? []).length) out.push(`_${group.empty ?? 'Nothing here.'}_`)
+    let status
     for (const t of group.cards ?? []) {
+      if (group.byStatus && (t.status ?? '') !== status) {
+        status = t.status ?? ''
+        out.push(`_${status || 'Not on the board'}_`)
+      }
       out.push(
         `- ${t.n ? `[#${t.n}](${issueUrl(data, t, t.n, repo)}) ` : ''}${t.title ?? ''}${t.board ? ` · ${t.board}` : ''}`,
       )
@@ -83,7 +139,9 @@ export function buildPage(
   data,
   { width, selected = null, mouse = false, sent = {}, repo = () => 'owner/repo' },
 ) {
-  const header = c('1', data.title ?? 'Test cards') + c('2', `  updated ${data.updated ?? ''}`)
+  const name = String(data.title ?? 'Test cards').slice(0, width)
+  const when = `  updated ${data.updated ?? ''}`.slice(0, Math.max(0, width - name.length))
+  const header = c('1', name) + c('2', when)
   const body = ['']
   const anchors = {}
   const hits = []
@@ -95,16 +153,32 @@ export function buildPage(
     const label = ` ${group.title} `
     push(c(`${color};7`, label + ' '.repeat(Math.max(0, width - label.length))), '')
     if (!(group.cards ?? []).length) push(c('2', `  ${group.empty ?? 'Nothing here.'}`), '')
+    let status
     for (const t of group.cards ?? []) {
-      const board = t.board ? c('2', `  ${t.board}`) : ''
-      const isSel = t.n && t.need && t.n === selected
-      const title = isSel ? c('1;7', ` ${t.title ?? ''} `) : c('1', t.title ?? '')
+      if (group.byStatus && (t.status ?? '') !== status) {
+        status = t.status ?? ''
+        const n = group.cards.filter((x) => (x.status ?? '') === status).length
+        push(
+          c(`${color};4`, (status || 'Not on the board').slice(0, width - 6)) + c('2', ` (${n})`),
+          '',
+        )
+      }
+      const isSel = Boolean(t.n && t.need && t.n === selected)
+      const num = t.n ? `#${t.n}` : ''
+      const lines = cardLines({
+        num,
+        title: t.title ?? '',
+        board: boardRest(t, group.byStatus),
+        isSel,
+        width,
+      })
       if (t.n) {
         const url = issueUrl(data, t, t.n, repo)
         anchors[t.n] = body.length
-        hits.push({ line: body.length, from: 0, to: `#${t.n}`.length, action: 'open', n: t.n, url })
-        push(c('1;36', link(url, `#${t.n}`)) + ' ' + title + board)
-      } else push(title + board)
+        hits.push({ line: body.length, from: 0, to: num.length, action: 'open', n: t.n, url })
+        lines[0] = c('1;36', link(url, num)) + ' ' + lines[0]
+      }
+      push(...lines)
       if (t.cards?.length)
         push(
           '  ' +
@@ -115,7 +189,7 @@ export function buildPage(
       if (t.need && t.rec) push('  ' + c('1;32', 'Recommend:') + ' ' + wrap(t.rec, width, 13))
       for (const s of t.steps ?? []) push('    ' + c('33', '•') + ' ' + wrap(s, width, 6))
       const s = t.n && sent[t.n]
-      if (t.replied && !s) push('  ' + c('1;35', '↩') + ' ' + t.replied)
+      if (t.replied && !s) push('  ' + c('1;35', '↩') + ' ' + wrap(t.replied, width, 4))
       if (s) {
         const shown = s.text.length > width - 16 ? s.text.slice(0, width - 17) + '…' : s.text
         if (s.state === 'failed')

@@ -20,7 +20,13 @@ import { configRepo } from './repo.mjs'
 export const STATUS_ORDER = ['fixRequested', 'landed', 'building', 'todo']
 
 export const NEED_GROUP = { title: 'NEED YOUR VERDICT', color: '1;33', empty: 'Nothing right now.' }
-export const OPEN_GROUP = { title: 'OPEN TICKETS', color: '1;34', empty: 'Nothing open.' }
+// `byStatus`: the pane draws a sub-header each time a card's `status` changes inside this group.
+export const OPEN_GROUP = {
+  title: 'OPEN TICKETS',
+  color: '1;34',
+  empty: 'Nothing open.',
+  byStatus: true,
+}
 
 /**
  * The groups for the pane, from the board's items (`listItems`) and the model's `notes` ({ n: { need, rec, where,
@@ -72,6 +78,7 @@ export function buildGroups(
         n: i.number,
         ...(i.kind === 'PullRequest' ? { url: i.url } : {}),
         title,
+        ...(i.statusName ? { status: i.statusName } : {}),
         board: `${i.statusName}${label ? ` · ${label}` : ''}${who}`,
       },
     })
@@ -81,7 +88,12 @@ export function buildGroups(
 
   const need = []
   const open = []
-  entries.sort((a, b) => a.rank - b.rank || a.card.n - b.card.n)
+  // Same rank, different status (two unknown ones): by status name, so each status stays one block.
+  const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+  entries.sort(
+    (a, b) =>
+      a.rank - b.rank || byName(a.card.status ?? '', b.card.status ?? '') || a.card.n - b.card.n,
+  )
   for (const { card } of entries) {
     const note = notes[card.n] ?? {}
     if (note.title && !card.title) card.title = note.title
