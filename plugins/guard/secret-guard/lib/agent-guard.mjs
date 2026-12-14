@@ -140,6 +140,8 @@ export const LOADOUT_ENV_NAMES = ['FLEET_LOADOUT', 'FLEET_LOADOUT_HOOKS', 'FLEET
 const LOADOUT_ENV_SET = new RegExp(`\\b(?:${alternation(LOADOUT_ENV_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
 /** A command that starts or drives an agent CLI: a switch set anywhere in it reaches that agent. */
 const AGENT_LAUNCH = /\b(?:claude|codex|agy|gemini|herdr|loadout|fleet-claude)\b/
+/** Programs that start or drive an agent: a loadout selector in their arguments reaches that agent (#275). */
+const AGENT_LAUNCHERS = new Set(['claude', 'claude-code', 'fleet-claude', 'codex', 'agy', 'antigravity', 'gemini', 'herdr', 'herdr-wt', 'loadout'])
 const guardSwitchDeny = (name) => deny('guard-switch', `${name ?? GUARD_SWITCH_NAMES.join(' / ')} turns a guard off; only the human sets it, when starting their own session`)
 const loadoutEnvDeny = (name) =>
   deny('loadout-env', `${name ?? LOADOUT_ENV_NAMES.join(' / ')} picks a session's loadout or zones; only \`loadout exec\` sets it. Start the agent with \`loadout exec <loadout> -- claude …\``)
@@ -279,10 +281,9 @@ export function checkCommand(command, ctx = {}) {
     // A switch set anywhere in a command that starts or drives an agent (`env X=off claude`, `--settings
     // '{"env":{"X":"off"}}'`, `herdr pane run <pane> "X=off claude"`) turns a guard off for that agent (#227).
     if (GUARD_SWITCH_SET.test(state.raw) && AGENT_LAUNCH.test(state.raw)) guardSwitchDeny()
-    // The same for the loadout selectors (#240): `--settings '{"env":{"FLEET_ZONES":"mail"}}'`, a pane run's text.
-    // Heredoc bodies are left out here: a doc being written about loadouts mentions both (its writes are still checked).
-    const noHeredocs = state.raw.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?:\n|$)/g, '')
-    if (LOADOUT_ENV_SET.test(noHeredocs) && AGENT_LAUNCH.test(noHeredocs)) loadoutEnvDeny()
+    // The loadout selectors (#240) are checked per command instead (#275): a real assignment (`X=v cmd`, `env X=v`,
+    // `export`, inline code, an env file) wherever it is, and a set inside an agent launcher's own arguments
+    // (`--settings '{"env":{"FLEET_ZONES":"mail"}}'`); the name in a sed/grep pattern or other quoted data is not.
     walk(String(command), state, 0)
     if (state.guardRemoved) guardRemovedDeny(state.guardRemoved)
     if (state.asks.length === 0) return null
@@ -518,6 +519,8 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
   if (CONFIG.credAuditCommands.includes(name)) return
   if (name === 'aws') checkAws(a, state, allEnv)
   checkGateApply(name, a)
+  // a loadout selector set in an agent launcher's arguments reaches the agent it starts (#240, #275)
+  if (AGENT_LAUNCHERS.has(name) && a.some((x) => LOADOUT_ENV_SET.test(x.text))) loadoutEnvDeny()
 
   switch (name) {
     case 'export':
@@ -686,7 +689,10 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
       return checkHarnessLaunch('codex', a, allEnv, state)
     case 'agy':
     case 'antigravity':
-      return checkHarnessCli('agy', a, state)
+      checkHarnessCli('agy', a, state)
+      return checkBareLaunch('agy', a, `\`${name}\``, state)
+    case 'gemini':
+      return checkBareLaunch('gemini', a, '`gemini`', state)
     case 'loadout':
       return checkLoadout(a, allEnv, state)
     case 'herdr':
@@ -790,13 +796,14 @@ const hookEnv = (state) => state.ctx.hookEnv ?? process.env
  * The `spawn` rule (#240): a session started on a loadout (`FLEET_LOADOUT`) may start only the loadouts in its
  * `FLEET_SPAWN` list (`*`: any). Each `+` part must be listed; widening it (`--add`, `--cwd` onto another repo's
  * config) or leaving the name to the layers needs `*`. Sessions the person started by hand (no `FLEET_LOADOUT`)
- * are not limited, nor (for now) sessions whose launcher predates `FLEET_SPAWN`.
+ * are not limited. A loadout session with no `FLEET_SPAWN` at all (a launcher older than #240) fails closed (#260).
  * @param {{ name: Arg | null, flags: Set<string> }} parsed @param {string} via what the agent ran
  */
 function checkSpawn(parsed, via, state) {
   const env = hookEnv(state)
-  // FLEET_SPAWN missing (not empty): a session from a launcher older than #240, not limited until it is restarted
-  if (!env.FLEET_LOADOUT || env.FLEET_SPAWN === undefined) return
+  if (!env.FLEET_LOADOUT) return
+  // FLEET_SPAWN missing (not empty): its launcher predates the spawn list, so nothing says what it may start
+  if (env.FLEET_SPAWN === undefined) deny('loadout-spawn', `${via}: this session (loadout ${env.FLEET_LOADOUT}) has no spawn list (FLEET_SPAWN), so it may start no agent. Restart this session through \`loadout exec\``)
   const list = String(env.FLEET_SPAWN).split(',').map((x) => x.trim()).filter(Boolean)
   if (list.includes('*')) return
   const mine = `this session's loadout (${env.FLEET_LOADOUT}) may start ${list.length ? list.join(', ') : 'no other loadout'}`
@@ -813,12 +820,15 @@ function checkSpawn(parsed, via, state) {
  */
 const CLAUDE_NO_SESSION = new Set(['mcp', 'plugin', 'plugins', 'config', 'doctor', 'update', 'upgrade', 'install', 'auth', 'setup-token', 'migrate-installer', 'agents'])
 const CODEX_NO_SESSION = new Set(['mcp', 'plugin', 'doctor', 'update', 'login', 'logout', 'completion', 'apply', 'a', 'features', 'sandbox', 'debug', 'help'])
+/** Antigravity (`agy`) and any other harness: only the CLIs the guard already reads (#274); anything else may start a session. */
+const OTHER_NO_SESSION = new Set(['mcp', 'plugin', 'plugins', 'help'])
+const NO_SESSION = { claude: CLAUDE_NO_SESSION, codex: CODEX_NO_SESSION }
 function checkBareLaunch(kind, a, via, state) {
   if (!hookEnv(state).FLEET_LOADOUT) return
   if (a.some((x) => /^(?:-v|-V|--version|-h|--help)$/.test(x.text))) return
   const first = a[0]
-  if (first?.known && (kind === 'claude' ? CLAUDE_NO_SESSION : CODEX_NO_SESSION).has(first.text)) return
-  deny('loadout-spawn', `${via} starts a ${kind} session without a loadout (today's full defaults) from a session on loadout ${hookEnv(state).FLEET_LOADOUT}. Start agents with \`loadout exec <loadout> -- ${kind} …\` (a loadout this session may start), or ask the coordinator`)
+  if (first?.known && (NO_SESSION[kind] ?? OTHER_NO_SESSION).has(first.text)) return
+  deny('loadout-spawn', `${via} starts a new ${kind} session without a loadout (today's full defaults) from a session on loadout ${hookEnv(state).FLEET_LOADOUT}. Start agents with \`loadout exec <loadout> -- ${kind} …\` (a loadout this session may start), or ask the coordinator`)
 }
 
 /**
@@ -1035,7 +1045,8 @@ function checkHerdrWt(a, env, state) {
   if (kind && rest.length) checkHarnessLaunch(kind, rest, env, state, 'loadout')
   // a bound tree starts a claude agent on its loadout; anything else starts on the full defaults
   if (loadout && kind === 'claude') return checkSpawn({ name: loadout, flags: new Set() }, '`herdr-wt --loadout`', state)
-  if (kind === 'codex' && loadout) checkSpawn({ name: loadout, flags: new Set() }, '`herdr-wt --loadout`', state)
+  // codex, agy or a kind the guard can't read: the loadout must still be one this session may start (#274)
+  if (loadout) checkSpawn({ name: loadout, flags: new Set() }, '`herdr-wt --loadout`', state)
   if (!loadout && hookEnv(state).FLEET_LOADOUT) deny('loadout-spawn', `\`herdr-wt\` without --loadout starts an agent on today's full defaults from a session on loadout ${hookEnv(state).FLEET_LOADOUT}. Add \`--loadout <l>\` (one this session may start), or \`--no-agent\``)
 }
 
@@ -1052,6 +1063,8 @@ function checkHerdr(a, env, state, depth) {
     const rest = i === -1 ? [] : a.slice(i + 1)
     if (kind?.known && kind.text === 'codex') return checkHarnessLaunch('codex', rest, env, state, 'herdr')
     if (!kind?.known || kind.text === 'claude') return checkHarnessLaunch('claude', rest, env, state, 'herdr')
+    // agy, gemini, …: no loadout reaches them through herdr, so from a loadout session it is a bare launch (#274)
+    return checkBareLaunch(kind.text, rest, '`herdr agent start`', state)
   }
 }
 
