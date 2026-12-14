@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { checkoutFleet, findFleet, installedFleet, main as launch } from '../bin/fleet-claude.mjs'
@@ -192,7 +193,7 @@ describe('rc edit', () => {
 
   it('fish gets a fish function', () => {
     const f = block('fish', '/p/fleet-claude.mjs')
-    assert.match(f, /^function claude; .*command claude \$argv; end; end$/m)
+    assert.match(f, /^ {2}function claude; .*command claude \$argv; end; end$/m)
     assert.ok(f.startsWith(BEGIN) && f.endsWith(END))
   })
 })
@@ -238,4 +239,114 @@ describe('loadout setup (temp rc only)', () => {
     assert.equal(existsSync(lp.abs), false)
     assert.match((await cli(['off', '--rc', rc], home)).out, /nothing to remove/)
   })
+})
+
+describe('launcher --emit (#285)', () => {
+  const load = (extraEnv) => async () => ({
+    main: async (argv, ctx) =>
+      ctx.spawn('claude', ['--settings', `{"x":"it's"}`, ...argv.slice(3)], { HOME: '/h', ...extraEnv }),
+  })
+  const emitRun = async (argv, ctx) => {
+    const out = []
+    const errs = []
+    const status = await launch(argv, { write: (s) => out.push(s), err: (s) => errs.push(s), spawn: () => assert.fail('no spawn'), ...ctx })
+    return { status, out: out.join(''), errs }
+  }
+
+  it('sh: exports only the env the loadout changed, then set -- the full args', async () => {
+    const home = tmp()
+    registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0' }] })
+    const r = await emitRun(['--emit=sh', '--', '-c', 'a b'], { cwd: home, home, env: { HOME: '/h' }, load: load({ FLEET_LOADOUT: 'base' }) })
+    assert.equal(r.status, 0)
+    assert.equal(r.out, `export FLEET_LOADOUT='base'\nset -- '--settings' '{"x":"it'\\''s"}' '-c' 'a b'\n`)
+  })
+
+  it('fish: NUL tokens — env count, K=V pairs, args', async () => {
+    const home = tmp()
+    registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0' }] })
+    const r = await emitRun(['--emit=fish', '--', '-c'], { cwd: home, home, env: { HOME: '/h' }, load: load({ A: '1=2' }) })
+    assert.deepEqual(r.out.split('\0'), ['1', 'A=1=2', '--settings', `{"x":"it's"}`, '-c', ''])
+  })
+
+  it('every fallback prints nothing and exits 0, so the kept function runs with the original args', async () => {
+    const home = tmp()
+    let r = await emitRun(['--emit=sh', '--', '-c'], { cwd: home, home, env: {} })
+    assert.deepEqual([r.status, r.out], [0, ''])
+    assert.match(r.errs[0], /fleet not found.*; starting your claude function without the loadout/)
+    registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0' }] })
+    r = await emitRun(['--emit=sh', '--', 'x'], { cwd: home, home, env: {}, load: async () => ({ main: async (_a, ctx) => (ctx.err('loadout: error: bad'), 1) }) })
+    assert.deepEqual([r.status, r.out], [0, ''])
+    assert.deepEqual(r.errs, ['loadout: error: bad', 'fleet-claude: loadout failed before launch (exit 1); starting your claude function without the loadout'])
+    r = await emitRun(['--emit=sh', '--', 'mcp', 'list'], { cwd: home, home, env: {} })
+    assert.deepEqual([r.status, r.out, r.errs], [0, '', []])
+  })
+})
+
+// Real zsh / bash (fish when installed) with a temp HOME, a fake `claude` binary and a fake account shim.
+describe('rc block in a real shell (#285)', () => {
+  const which = (s) => spawnSync('/bin/sh', ['-c', `command -v ${s}`], { encoding: 'utf8' }).stdout.trim()
+  const scene = ({ failLoadout = false } = {}) => {
+    const home = tmp()
+    const bin = join(home, 'bin')
+    mkdirSync(bin)
+    const log = join(home, 'log')
+    // the fake claude binary logs its args and the env that matters
+    writeFileSync(join(bin, 'claude'), `#!/bin/sh\n{ printf 'arg:%s\\n' "$@"; echo "cfg:$CLAUDE_CONFIG_DIR"; echo "lo:$FLEET_LOADOUT"; } >> "${log}"\n`)
+    chmodSync(join(bin, 'claude'), 0o755)
+    // a fleet checkout whose loadout adds one env var and --settings
+    const repo = join(home, 'repo')
+    const fleet = fakeFleet(join(repo, 'plugins', 'fleet'))
+    writeFileSync(
+      join(fleet, 'scripts', 'loadout.mjs'),
+      failLoadout
+        ? `export async function main(a, ctx) { ctx.err('loadout: error: bad'); return 1 }\n`
+        : `export async function main(a, ctx) { return ctx.spawn('claude', ['--settings', '{"x":"it\\'s"}', ...a.slice(3)], { ...process.env, FLEET_LOADOUT: 'base' }) }\n`,
+    )
+    const launcher = join(home, 'share', 'fleet-claude.mjs')
+    mkdirSync(dirname(launcher))
+    writeFileSync(launcher, readFileSync(LAUNCHER_SRC, 'utf8'))
+    const env = { HOME: home, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin` }
+    const readLog = () => (existsSync(log) ? readFileSync(log, 'utf8') : '')
+    return { home, repo, launcher, env, readLog }
+  }
+  const shim = {
+    sh: (home) => `claude() { export CLAUDE_CONFIG_DIR="${home}/acct"; command claude --shim "$@"; }`,
+    fish: (home) => `function claude; set -gx CLAUDE_CONFIG_DIR "${home}/acct"; command claude --shim $argv; end`,
+  }
+  const shells = [
+    ['zsh', ['-f', '-c']],
+    ['bash', ['--norc', '--noprofile', '-c']],
+    ['fish', ['--no-config', '-c']],
+  ]
+  for (const [sh, flags] of shells) {
+    const path = which(sh)
+    const opts = { skip: path ? false : `${sh} not installed` }
+    const run = (s, { withShim, script }) => {
+      const rc = join(s.home, 'rc')
+      writeFileSync(rc, `${withShim ? `${shim[sh === 'fish' ? 'fish' : 'sh'](s.home)}\n` : ''}${block(sh, s.launcher)}\n`)
+      return spawnSync(path, [...flags, `source ${rc}; source ${rc}; ${script}`], { cwd: s.repo, env: s.env, encoding: 'utf8' })
+    }
+
+    it(`${sh}: with a shim, launches through it with the loadout's env and args, leaking nothing`, opts, () => {
+      const s = scene()
+      const r = run(s, { withShim: true, script: `claude -c 'a b'; echo "after:$FLEET_LOADOUT"` })
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(s.readLog(), `arg:--shim\narg:--settings\narg:{"x":"it's"}\narg:-c\narg:a b\ncfg:${s.home}/acct\nlo:base\n`)
+      assert.match(r.stdout, /^after:$/m)
+    })
+
+    it(`${sh}: with a shim and a failing loadout, the shim runs with the original args`, opts, () => {
+      const s = scene({ failLoadout: true })
+      const r = run(s, { withShim: true, script: `claude -c` })
+      assert.equal(s.readLog(), `arg:--shim\narg:-c\ncfg:${s.home}/acct\nlo:\n`)
+      assert.match(r.stderr, /starting your claude function without the loadout/)
+    })
+
+    it(`${sh}: with no shim, behaviour is unchanged (launcher runs claude itself)`, opts, () => {
+      const s = scene()
+      const r = run(s, { withShim: false, script: `claude -c` })
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(s.readLog(), `arg:--settings\narg:{"x":"it's"}\narg:-c\ncfg:\nlo:base\n`)
+    })
+  }
 })

@@ -7,6 +7,12 @@
  * installed_plugins.json) and runs its `loadout exec -- claude "$@"`. It never fails closed: if fleet can't be found
  * or the loadout errors before launch, it starts plain `claude` with a one-line warning.
  *
+ * `--emit=sh|fish` (#285) is for a shell that already had its own `claude` function (an account shim): instead of
+ * starting claude, print the loadout's env and args for the rc function to apply before it calls the kept function,
+ * so the shim still picks the account, config dir, extra settings and binary. sh: an eval-able script
+ * (`export K='v'` lines, then `set -- 'arg' …`). fish: NUL-separated tokens: the env count, `K=V` pairs, the args.
+ * On any fallback it prints nothing (exit 0), and the rc calls the kept function with the original args.
+ *
  * Self-contained on purpose (only node: imports): the copy outlives plugin versions.
  */
 import { spawnSync } from 'node:child_process'
@@ -106,17 +112,35 @@ const plainSpawn = (cmd, args, env) => {
   }
 }
 
+const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+
+/** What `--emit` prints: the env that differs from `base` and the full argument list, in the shell's format. */
+export function emitFor(format, base, env, args) {
+  const keys = Object.keys(env).filter((k) => env[k] !== base[k] && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+  if (format === 'fish') return [String(keys.length), ...keys.map((k) => `${k}=${env[k]}`), ...args].map((t) => `${t}\0`).join('')
+  const lines = keys.map((k) => `export ${k}=${sq(env[k])}`)
+  lines.push(`set -- ${args.map(sq).join(' ')}`.trimEnd())
+  return `${lines.join('\n')}\n`
+}
+
 /**
  * Run claude on the loadout. ctx: { cwd, env, home, spawn(cmd, args, env) → status, err(line), load(root) → module }.
+ * With `--emit=sh|fish` first, ctx.write(text) gets the emit output instead (default stdout) and nothing is spawned.
  * Returns the exit status.
  */
-export async function main(args, ctx = {}) {
+export async function main(argv, ctx = {}) {
   const env = ctx.env ?? process.env
-  const spawn = ctx.spawn ?? plainSpawn
   const err = ctx.err ?? ((s) => process.stderr.write(`${s}\n`))
+  const emit = /^--emit=(sh|fish)$/.exec(argv[0] ?? '')?.[1]
+  const args = emit ? argv.slice(argv[1] === '--' ? 2 : 1) : argv
+  const write = ctx.write ?? ((s) => process.stdout.write(s))
+  // In emit mode "spawning" claude means printing its env and args for the shell's kept claude function.
+  const spawn = emit
+    ? (_cmd, a, e) => (write(emitFor(emit, env, e ?? env, a)), 0)
+    : (ctx.spawn ?? plainSpawn)
   const plain = (why) => {
-    if (why) err(`fleet-claude: ${why}; starting plain claude`)
-    return spawn('claude', args, env)
+    if (why) err(`fleet-claude: ${why}; starting ${emit ? 'your claude function without the loadout' : 'plain claude'}`)
+    return emit ? 0 : spawn('claude', args, env)
   }
   if (env.FLEET_LAUNCHER === 'off' || PASS.has(args[0])) return plain(null)
   const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })

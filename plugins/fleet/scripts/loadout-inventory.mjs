@@ -3,7 +3,8 @@
  *
  * Inventory = the init event of one free `claude -p "/context"` run (tools, skills, plugins, MCP servers; no model
  * call) plus the installed-plugins list. It is cached per worktree in `.fleet/cache/loadout-inventory.json`
- * (gitignored) and refreshed when the Claude Code version changes or with `loadout inventory --refresh`.
+ * (gitignored) and refreshed when the Claude Code version or the Claude config dir (`CLAUDE_CONFIG_DIR`, one per
+ * account, #285) changes, or with `loadout inventory --refresh`.
  *
  * Measure (plan §11): composition from `/context` (free) and, with `--real`, one one-word turn on the cheapest
  * model; the number of record is that turn's input + cache-write + cache-read tokens. Rows append to
@@ -59,11 +60,14 @@ export function parseProbe(stdout) {
   }
 }
 
-/** `~/.claude/plugins/installed_plugins.json` → [{ id, name, path }] (the entry for this path, else user scope). */
-export function installedPlugins({ home = homedir(), cwd = process.cwd() } = {}) {
+/**
+ * `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json` → [{ id, name, path }] (the entry for this path,
+ * else user scope). The config dir follows the account the shell picked (#285).
+ */
+export function installedPlugins({ home = homedir(), cwd = process.cwd(), configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
   let data
   try {
-    data = JSON.parse(readFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), 'utf8'))
+    data = JSON.parse(readFileSync(join(configDir || join(home, '.claude'), 'plugins', 'installed_plugins.json'), 'utf8'))
   } catch {
     return []
   }
@@ -80,8 +84,14 @@ export function claudeVersion(run = runHarness) {
   return r.status === 0 ? r.stdout.trim().split(/\s+/)[0] : null
 }
 
-/** The cached inventory for this worktree, probing when missing, stale or asked. */
-export function inventory({ cwd = process.cwd(), home = homedir(), refresh = false, run = runHarness } = {}) {
+/** The Claude Code config dir in use: `$CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+export function claudeConfigDir({ home = homedir(), configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
+  return configDir || join(home, '.claude')
+}
+
+/** The cached inventory for this worktree, probing when missing, stale (version or config dir) or asked. */
+export function inventory({ cwd = process.cwd(), home = homedir(), refresh = false, run = runHarness, configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
+  const dir = claudeConfigDir({ home, configDir })
   const root = treeRoot(cwd) ?? cwd
   const file = join(root, INVENTORY_FILE)
   let cached = null
@@ -91,21 +101,26 @@ export function inventory({ cwd = process.cwd(), home = homedir(), refresh = fal
     } catch {}
   }
   const version = claudeVersion(run)
-  if (cached && (!version || cached.version === version)) return { ...cached, installed: installedPlugins({ home, cwd }), cached: true }
+  // a cache from before #285 has no configDir: it was probed on the default dir
+  const sameDir = cached && (cached.configDir ?? join(home, '.claude')) === dir
+  if (cached && sameDir && (!version || cached.version === version)) return { ...cached, installed: installedPlugins({ home, cwd, configDir }), cached: true }
   const r = run('claude', ['-p', '/context', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'], { cwd: root })
   const probe = parseProbe(r.stdout)
   if (!probe) throw new Error(`inventory probe failed (exit ${r.status}): ${r.stderr.trim().split('\n')[0] ?? ''}`)
-  const inv = { version: probe.version ?? version, at: new Date().toISOString(), tools: probe.tools, skills: probe.skills, plugins: probe.plugins, mcp: probe.mcp }
+  const inv = { version: probe.version ?? version, at: new Date().toISOString(), configDir: dir, tools: probe.tools, skills: probe.skills, plugins: probe.plugins, mcp: probe.mcp }
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, `${JSON.stringify(inv, null, 2)}\n`)
-  return { ...inv, installed: installedPlugins({ home, cwd }), cached: false }
+  return { ...inv, installed: installedPlugins({ home, cwd, configDir }), cached: false }
 }
 
 /** The cached inventory only, or null (doctor never probes). */
-export function cachedInventory({ cwd = process.cwd(), home = homedir() } = {}) {
+export function cachedInventory({ cwd = process.cwd(), home = homedir(), configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
   const file = join(treeRoot(cwd) ?? cwd, INVENTORY_FILE)
   try {
-    return { ...JSON.parse(readFileSync(file, 'utf8')), installed: installedPlugins({ home, cwd }) }
+    const inv = JSON.parse(readFileSync(file, 'utf8'))
+    // probed on another account's config dir: not this one's inventory
+    if ((inv.configDir ?? join(home, '.claude')) !== claudeConfigDir({ home, configDir })) return null
+    return { ...inv, installed: installedPlugins({ home, cwd, configDir }) }
   } catch {
     return null
   }

@@ -46,17 +46,55 @@ export function launcherPath(env = process.env, home = homedir()) {
   return { abs, inRc }
 }
 
-/** The managed block for one shell. */
+/** The name an existing `claude` function (an account shim, say) is kept under (#285). */
+export const PREV = '__fleet_claude_prev'
+
+/**
+ * The managed block for one shell. With no `claude` function defined before it, `claude` runs the launcher (plain
+ * `claude` when the launcher or node is gone). With one (an account shim from ~/.zshenv, say), the block keeps it as
+ * `__fleet_claude_prev` and launches through it: the launcher prints only the loadout's env and args (`--emit`), the
+ * function applies them in a subshell (fish: function-scoped variables) and calls the kept function, so the shim
+ * still picks the account, config dir and binary. Any failure calls the kept function with the original args.
+ */
 export function block(shell, inRc) {
   const q = `"${inRc}"`
-  const body =
-    shell === 'fish'
-      ? `function claude; if test -f ${q}; and command -q node; node ${q} $argv; else; command claude $argv; end; end`
-      : `claude() { if [ -f ${q} ] && command -v node >/dev/null 2>&1; then node ${q} "$@"; else command claude "$@"; fi; }`
+  let body
+  if (shell === 'fish') {
+    body = [
+      `if functions -q claude; and not functions claude | string match -q '*fleet-claude.mjs*'; functions -e ${PREV}; functions -c claude ${PREV}; end`,
+      `if functions -q ${PREV}`,
+      `  function claude`,
+      `    set -l fc`,
+      `    if test -f ${q}; and command -q node; set fc (node ${q} --emit=fish -- $argv | string split0); end`,
+      `    if test (count $fc) -eq 0; ${PREV} $argv; return; end`,
+      `    set -l n $fc[1]; set -e fc[1]`,
+      `    while test $n -gt 0; set -l kv (string split -m1 = -- $fc[1]); set -fx $kv[1] $kv[2..-1]; set -e fc[1]; set n (math $n - 1); end`,
+      `    ${PREV} $fc`,
+      `  end`,
+      `else`,
+      `  function claude; if test -f ${q}; and command -q node; node ${q} $argv; else; command claude $argv; end; end`,
+      `end`,
+    ]
+  } else {
+    const keep =
+      shell === 'bash'
+        ? `if declare -F claude >/dev/null && [[ "$(declare -f claude)" != *fleet-claude.mjs* ]]; then __fc="$(declare -f claude)"; eval "${PREV}\${__fc#claude}"; unset __fc; fi`
+        : `if (( $+functions[claude] )) && [[ "$functions[claude]" != *fleet-claude.mjs* ]]; then functions -c claude ${PREV}; fi`
+    const has = shell === 'bash' ? `declare -F ${PREV} >/dev/null` : `(( $+functions[${PREV}] ))`
+    body = [
+      keep,
+      `if ${has}; then`,
+      `  claude() { local fc; if [ -f ${q} ] && command -v node >/dev/null 2>&1 && fc="$(node ${q} --emit=sh -- "$@")"; then (eval "$fc"; ${PREV} "$@"); else ${PREV} "$@"; fi; }`,
+      `else`,
+      `  claude() { if [ -f ${q} ] && command -v node >/dev/null 2>&1; then node ${q} "$@"; else command claude "$@"; fi; }`,
+      `fi`,
+    ]
+  }
   return [
     BEGIN,
     '# Hand-started Claude sessions start on the fleet loadout (/fleet:loadout). `command claude` skips it.',
-    body,
+    '# A claude function defined before this block (an account shim) is kept and fleet launches through it.',
+    ...body,
     END,
   ].join('\n')
 }

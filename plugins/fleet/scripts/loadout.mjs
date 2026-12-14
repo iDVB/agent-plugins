@@ -26,7 +26,7 @@ import { pathToFileURL } from 'node:url'
 import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, toolForm, withoutTree } from './loadout-compile.mjs'
-import { cachedInventory, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
+import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { setup } from './loadout-setup.mjs'
@@ -151,6 +151,12 @@ export function doctorConfig(loaded, { mcpJson = null } = {}) {
 /** Codex hook trust for this CODEX_HOME (#270); `ctx.codexTrust` stands in for it in tests. */
 const trustFor = (ctx) => (ctx.codexTrust ?? codexHookTrust)({ home: ctx.codexHome ?? codexHome() })
 
+/** The Claude config dir sessions here use (one per account, #285): plugins, sessions and logins live there. */
+export function configDirLine(ctx) {
+  const set = (ctx.env ?? process.env).CLAUDE_CONFIG_DIR
+  return `claude config dir: ${claudeConfigDir({ home: ctx.home, configDir: set })} (${set ? 'CLAUDE_CONFIG_DIR' : 'default'})`
+}
+
 COMMANDS.doctor = ({ ctx }) => {
   const loaded = loadLayers(ctx)
   const trust = trustFor(ctx)
@@ -159,6 +165,7 @@ COMMANDS.doctor = ({ ctx }) => {
   const lines = [
     `layers: ${['base', 'user', 'repo', 'tree'].map((l) => `${l} ${loaded.files[l] ? 'yes' : '—'}`).join(', ')}`,
     `loadouts: ${['base', ...loaded.defs.keys()].join(', ')}`,
+    configDirLine(ctx),
     ...[...errors, ...extra.errors].map((e) => `error: ${e}`),
     ...[...warnings, ...extra.warnings].map((w) => `warning: ${w}`),
     ...(extra.notes ?? []),
