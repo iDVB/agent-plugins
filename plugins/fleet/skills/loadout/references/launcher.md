@@ -18,5 +18,10 @@ path and version, or plain `claude`) and a `warning: fleet installs differ` line
 disagree. At launch, one stderr line names each repo `.mcp.json` server or repo skill the loadout drops;
 `FLEET_LAUNCH_NOTES=off` hides them.
 
+After a plugin update, start fresh (#378): a resumed session (`claude -c` or `--resume`, one resume path) is not sure
+to load the update. A resume launch prints one stderr line per plugin installed for this folder that was updated after
+the resumed session started (also hidden by `FLEET_LAUNCH_NOTES=off`), and `L doctor` warns when the copy on the
+session's PATH is not the one installed here. Fix: `/exit`, then `claude` without `-c`; read your checkpoint.
+
 Rollout rule (also in `SKILL.md`): check in one real session there means `L doctor` clean, the launch notes read, and
 the repo's servers and skills present in the session.

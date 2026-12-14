@@ -170,13 +170,15 @@ export function configDirLine(ctx) {
 
 /**
  * Which fleet the launcher would use here and why (#313), plus a warning when the install records' versions differ
- * (#307); imported late: the launcher imports this file.
+ * (#307) or this session loaded another copy than the one installed here (#378); imported late: the launcher imports
+ * this file.
  */
 async function launcherHere(ctx) {
   try {
-    const { launcherLine, installSkewLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
+    const { launcherLine, installSkewLine, loadedSkewLines } = await import(pathToFileURL(LAUNCHER_SRC).href)
     const where = { cwd: ctx.cwd ?? process.cwd(), env: ctx.env ?? process.env, home: ctx.home }
-    return [launcherLine(where), installSkewLine(where)].filter(Boolean).join('\n')
+    // #378: the copy this session loaded (PATH) against the one installed here
+    return [launcherLine(where), installSkewLine(where), ...(loadedSkewLines?.(where) ?? [])].filter(Boolean).join('\n')
   } catch (e) {
     return `launcher here: unknown (${e.message.split('\n')[0]})`
   }

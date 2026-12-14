@@ -48,6 +48,8 @@ holding is lost. Keep the `loadout exec … --` prefix and replace `claude --nam
 with `'You were parked mid-task. Re-read .fleet/park/<name>.md (Resume here), check git status, then continue.
 Report with SendMessage to <coordinator session name>.'`. If it doesn't come up `working` (no session by that
 name), close it and start it `fresh` as above. `fresh` rows (or no resume column) start as above.
+**Plugins updated since the park?** Start every row `fresh` (#378): `claude --resume` goes through the same resume path
+as `claude -c` and is not sure to load the new plugin copy; the save file carries the mid-task state.
 
 For a worker in another workspace, pass that workspace id. If the name is taken by a stale agent, check it is not live
 work before renaming it away. The `herdr agent start` fallback (it times out, then rename) is in

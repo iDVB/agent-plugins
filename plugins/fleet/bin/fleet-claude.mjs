@@ -21,7 +21,7 @@
  * Self-contained on purpose (only node: imports): the copy outlives plugin versions.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -240,6 +240,130 @@ export function installSkewLine({ cwd = process.cwd(), env = process.env, home =
   return `warning: fleet installs differ: ${name(old)} ${old.version} is behind the ${name(cur)} ${cur.version}; claude plugin update ${old.id} --scope ${scope}${old.projectPath ? ` in ${old.projectPath}` : ''}`
 }
 
+export const FRESH_HINT =
+  'a resumed session (claude -c / --resume) is not sure to load a plugin update (#378): start a fresh session (claude, no -c) and read your checkpoint'
+
+/**
+ * Warnings when this session runs a plugin copy other than the one installed for this folder (#378), or []. The
+ * loaded copies come from PATH: Claude Code puts each loaded plugin's `<config>/plugins/cache/<marketplace>/<plugin>/
+ * <version>/bin` there. The installed one is this folder's project/local record (newest), else the user-scope one.
+ * Run inside a session (`loadout doctor`); a shell outside one has no such PATH entries and gets [].
+ */
+export function loadedSkewLines({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  const file = join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'plugins', 'installed_plugins.json')
+  let reg
+  try {
+    reg = JSON.parse(readFileSync(file, 'utf8'))?.plugins ?? {}
+  } catch {
+    return []
+  }
+  const loaded = new Map()
+  for (const p of String(env.PATH ?? '').split(':')) {
+    const m = /[/\\]plugins[/\\]cache[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]([^/\\]+)[/\\]bin[/\\]?$/.exec(p)
+    if (m && !loaded.has(`${m[2]}@${m[1]}`)) loaded.set(`${m[2]}@${m[1]}`, m[3])
+  }
+  const lines = []
+  for (const [id, version] of loaded) {
+    const list = (Array.isArray(reg[id]) ? reg[id] : [reg[id]]).filter((e) => e?.version)
+    const here = list.filter((e) => e.projectPath && inside(cwd, e.projectPath)).sort(newer)[0]
+    const rec = here ?? list.filter((e) => !e.projectPath).sort(newer)[0]
+    if (!rec || cmpVersion(rec.version, version) === 0) continue
+    const where = rec.projectPath ? `${rec.scope ?? 'project'} install for ${rec.projectPath}` : 'user-scope install'
+    lines.push(`warning: this session loaded ${id} ${version}, but the ${where} is ${rec.version}; ${FRESH_HINT}`)
+  }
+  return lines
+}
+
+/** The session a resume launch picks: { kind: 'continue' } | { kind: 'id'|'name', value } | null (no resume, a picker). */
+export function resumeTarget(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--') return null
+    if (a === '-c' || a === '--continue') return { kind: 'continue' }
+    const eq = /^--resume=(.+)$/.exec(a)
+    if (eq) return target(eq[1])
+    if (a === '-r' || a === '--resume') {
+      const v = args[i + 1]
+      return v && !v.startsWith('-') ? target(v) : null
+    }
+  }
+  return null
+  function target(v) {
+    return /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(v) ? { kind: 'id', value: v } : { kind: 'name', value: v }
+  }
+}
+
+/** When a transcript's session started: the first timestamp in its first lines, as ms, or null. */
+function startedAt(file) {
+  let text
+  try {
+    text = readFileSync(file, 'utf8').slice(0, 256 * 1024)
+  } catch {
+    return null
+  }
+  const m = /"timestamp":"([^"]+)"/.exec(text)
+  const t = m ? Date.parse(m[1]) : Number.NaN
+  return Number.isFinite(t) ? t : null
+}
+
+/**
+ * Launch notes for a resume (`-c`, `--resume <id|name>`, #378): each plugin installed for this folder (project/local
+ * record, else user-scope) whose install is newer than the resumed session's start. [] when not a resume, the
+ * session isn't found, or nothing was updated since. Reads only installed_plugins.json and the transcripts' text.
+ */
+export function resumeNoteLines(args, { cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  const want = resumeTarget(args)
+  if (!want) return []
+  const config = env.CLAUDE_CONFIG_DIR ? expandHome(env.CLAUDE_CONFIG_DIR, home) : join(home, '.claude')
+  const dir = join(config, 'projects', resolve(cwd).replace(/[^A-Za-z0-9]/g, '-'))
+  let files
+  try {
+    files = readdirSync(dir).filter((n) => n.endsWith('.jsonl'))
+  } catch {
+    return []
+  }
+  let file
+  if (want.kind === 'id') file = files.includes(`${want.value}.jsonl`) ? join(dir, `${want.value}.jsonl`) : null
+  else {
+    const byAge = files.map((n) => join(dir, n)).map((f) => ({ f, t: mtime(f) })).sort((a, b) => b.t - a.t)
+    if (want.kind === 'continue') file = byAge[0]?.f
+    else {
+      const title = JSON.stringify(want.value)
+      file = byAge.find(({ f }) => {
+        try {
+          return readFileSync(f, 'utf8').includes(`"customTitle":${title}`)
+        } catch {
+          return false
+        }
+      })?.f
+    }
+  }
+  const since = file ? startedAt(file) : null
+  if (since == null) return []
+  let reg
+  try {
+    reg = JSON.parse(readFileSync(join(config, 'plugins', 'installed_plugins.json'), 'utf8'))?.plugins ?? {}
+  } catch {
+    return []
+  }
+  const lines = []
+  for (const [id, raw] of Object.entries(reg)) {
+    const list = (Array.isArray(raw) ? raw : [raw]).filter((e) => e?.version)
+    const rec = list.filter((e) => e.projectPath && inside(cwd, e.projectPath)).sort(newer)[0] ?? list.filter((e) => !e.projectPath).sort(newer)[0]
+    const at = Date.parse(rec?.lastUpdated ?? '')
+    if (rec && Number.isFinite(at) && at > since) lines.push(`fleet-claude: ${id} was updated to ${rec.version} after this session started; ${FRESH_HINT}`)
+  }
+  return lines
+}
+
+function mtime(f) {
+  try {
+    return statSync(f).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
 const plainSpawn = (cmd, args, env) => {
   // Claude owns the terminal; the launcher only waits, so it ignores the keyboard signals meant for Claude.
   const ignore = () => {}
@@ -287,6 +411,12 @@ export async function main(argv, ctx = {}) {
     return emit ? 0 : spawn('claude', args, env)
   }
   if (env.FLEET_LAUNCHER === 'off' || PASS.has(args[0])) return plain(null)
+  // #378: a resume after a plugin update may not load it; one stderr line per updated plugin, never in the session
+  if (env.FLEET_LAUNCH_NOTES !== 'off') {
+    try {
+      for (const l of resumeNoteLines(args, { cwd: ctx.cwd, env, home: ctx.home })) err(l)
+    } catch {}
+  }
   const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })
   if (!fleet) return plain('fleet not found (no checkout here, no fleet installed for this folder)')
   let mod

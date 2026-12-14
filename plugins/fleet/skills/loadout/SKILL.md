@@ -24,6 +24,8 @@ Another shell than `$SHELL`: add `--shell zsh|bash|fish`. Another rc file: `--rc
 How it works, the `launcher here:` and install-version lines, launch notes and `FLEET_LAUNCH_NOTES=off`:
 `references/launcher.md`.
 
+**After a plugin update:** start a fresh session, not `claude -c`/`--resume` (it may keep the old copy, #378).
+
 **Rollout rule:** a new account or repo is switched on in one tree first and checked in one real session there before
 the launcher covers more trees or `launch: "all"`. Say so before a first setup on a new account or repo.
 

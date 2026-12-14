@@ -49,6 +49,7 @@ import {
 } from './lib/fleet-asks.mjs'
 
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
+import { readName } from './pane-name.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
 export const MAX_TEXT = 8000
@@ -191,11 +192,31 @@ function getTarget(run, to) {
         3,
         `can't reach Herdr (${why}). In a sandbox (Codex), re-run this command with approval to leave the sandbox.`,
       )
-    throw new Fail(1, `unknown agent "${to}" (herdr agent get failed: ${why})`)
+    throw new Fail(1, `unknown agent "${to}" (herdr agent get failed: ${why})${unnamedHint(run, to)}`)
   }
   const a = out?.result?.agent
-  if (!a) throw new Fail(1, `unknown agent "${to}"`)
+  if (!a) throw new Fail(1, `unknown agent "${to}"${unnamedHint(run, to)}`)
   return a
+}
+
+/**
+ * For an unknown name (#368): the live agents Herdr shows without a name (pane id, harness, folder), so the sender
+ * can tell a restarted session lost its name; the pane whose saved name (pane-name.mjs) is `to` says so.
+ */
+export function unnamedHint(run, to) {
+  let list
+  try {
+    list = herdrAgents(run).filter((a) => a.pane_id && !a.name)
+  } catch {
+    return ''
+  }
+  if (!list.length) return ''
+  const rows = list.map((a) => {
+    const was = a.cwd ? readName(a.cwd, a.pane_id)?.name : undefined
+    return `${a.pane_id} (${a.agent ?? 'agent'}, ${a.cwd ?? 'folder unknown'})${was ? `, last named ${was}` : ''}`
+  })
+  const lost = list.some((a) => a.cwd && readName(a.cwd, a.pane_id)?.name === to)
+  return `. Unnamed agents: ${rows.join('; ')}.${lost ? ` ${to} lost its name in a restart; it comes back after its next turn, or ask its coordinator to run herdr agent rename <pane> ${to}` : ' If one of them is it, its name was lost in a restart: ask its coordinator to rename it'}`
 }
 
 /** The sender: Herdr name (--from wins), harness, and Claude session name when it is Claude. */

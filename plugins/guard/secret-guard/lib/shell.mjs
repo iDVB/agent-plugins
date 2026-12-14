@@ -7,7 +7,8 @@
  *
  * A word is a list of parts: `{ t: 'lit', v }`, `{ t: 'var', name }` (a `$NAME` / `${…}` expansion)
  * or `{ t: 'sub', src }` (a `$(…)`, backtick or `<(…)` command substitution, whose `src` the caller
- * parses again). The caller resolves variables it knows and treats the rest as unknown.
+ * parses again). The caller resolves variables it knows and treats the rest as unknown. A `var` or `sub` inside
+ * double quotes carries `q: true`: the shell does not split its value into more words.
  *
  * Each command also carries: `heredoc` (body text fed to its stdin), `heredocSubs` (the `$(…)` /
  * backtick sources inside an unquoted `<<EOF` body, which the shell runs), `herestring` (a `<<<` word),
@@ -16,7 +17,7 @@
  * a caller can see which files a command writes.
  */
 
-/** @typedef {{ t: 'lit', v: string } | { t: 'var', name: string } | { t: 'sub', src: string }} Part */
+/** @typedef {{ t: 'lit', v: string } | { t: 'var', name: string, q?: true } | { t: 'sub', src: string, q?: true }} Part */
 /** @typedef {Part[]} Word */
 /** @typedef {{ words: Word[], heredoc: string | null, heredocSubs?: string[], herestring: Word | null, redirects: { op: string, word: Word }[], pipeFrom: Cmd | null, sep: string }} Cmd */
 
@@ -279,7 +280,7 @@ export function parse(src) {
           continue
         }
         if (d === '`') {
-          i = backtick(i)
+          i = backtick(i, true)
           continue
         }
         lit(d)
@@ -390,7 +391,7 @@ export function parse(src) {
         errors.push('unbalanced $((')
         return s.length
       }
-      push({ t: 'var', name: '((arith))' })
+      push({ t: 'var', name: '((arith))', ...(quoted && { q: true }) })
       return end + 1
     }
     if (n1 === '(') {
@@ -399,7 +400,7 @@ export function parse(src) {
         errors.push('unbalanced $(')
         return s.length
       }
-      push({ t: 'sub', src: s.slice(at + 2, end - 1) })
+      push({ t: 'sub', src: s.slice(at + 2, end - 1), ...(quoted && { q: true }) })
       return end
     }
     if (n1 === '{') {
@@ -410,25 +411,25 @@ export function parse(src) {
       }
       const body = s.slice(at + 2, end)
       const m = /^[A-Za-z_][A-Za-z0-9_]*$/.exec(body)
-      push({ t: 'var', name: m ? body : `{${body}}` })
+      push({ t: 'var', name: m ? body : `{${body}}`, ...(quoted && { q: true }) })
       return end + 1
     }
     NAME.lastIndex = at + 1
     const m = NAME.exec(s)
     if (m) {
-      push({ t: 'var', name: m[0] })
+      push({ t: 'var', name: m[0], ...(quoted && { q: true }) })
       return at + 1 + m[0].length
     }
     if (n1 !== undefined && /[0-9@*#?$!-]/.test(n1)) {
-      push({ t: 'var', name: n1 })
+      push({ t: 'var', name: n1, ...(quoted && { q: true }) })
       return at + 2
     }
     lit('$')
     return at + 1
   }
 
-  /** @param {number} at index of the opening backtick */
-  function backtick(at) {
+  /** @param {number} at index of the opening backtick @param {boolean} [quoted] inside double quotes */
+  function backtick(at, quoted = false) {
     let j = at + 1
     let body = ''
     while (j < s.length && s[j] !== '`') {
@@ -441,7 +442,7 @@ export function parse(src) {
       }
     }
     if (j >= s.length) errors.push('unterminated backtick')
-    push({ t: 'sub', src: body })
+    push({ t: 'sub', src: body, ...(quoted && { q: true }) })
     return j + 1
   }
 }

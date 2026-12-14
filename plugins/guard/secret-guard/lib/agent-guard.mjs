@@ -43,7 +43,10 @@ import { parse, splitWords } from './shell.mjs'
 
 /** @typedef {import('./shell.mjs').Word} Word */
 /** @typedef {import('./shell.mjs').Cmd} Cmd */
-/** @typedef {{ text: string, known: boolean, pieces?: (string | null)[] }} Arg */
+/**
+ * `split`: an unquoted expansion the shell may split into more words (unreadable, or a value holding whitespace).
+ * @typedef {{ text: string, known: boolean, pieces?: (string | null)[], split?: boolean, lit?: string }} Arg
+ */
 /**
  * @typedef {{
  *   cwd?: string | null,
@@ -413,23 +416,32 @@ function resolveWord(word, state, depth) {
   let known = true
   /** the word as known text and unknown gaps (null): what an unreadable word can spell (#353) */
   const pieces = []
+  let split = false
+  /** only the literal parts, as typed (#379: a deploy word there is the word's own, not a variable's) */
+  let lit = ''
+  /** an unquoted expansion splits on IFS whitespace; an unreadable one may */
+  const splits = (p, value) => !p.q && (value === null || /[ \t\n]/.test(value))
   for (const p of word) {
     if (p.t === 'lit') {
       text += p.v
+      lit += p.v
       pieces.push(p.v)
     } else if (p.t === 'var') {
       if (state.vars.has(p.name)) {
         text += state.vars.get(p.name)
         pieces.push(state.vars.get(p.name))
+        if (splits(p, state.vars.get(p.name))) split = true
       } else {
         known = false
         text += `$${p.name}`
         pieces.push(null)
+        if (splits(p, null)) split = true
       }
     } else {
       walk(p.src, state, depth + 1)
       checkListingSubstitution(p.src, state, depth)
       const value = knownSubstitution(p.src, state)
+      if (splits(p, value)) split = true
       if (value === null) {
         known = false
         text += `$(${p.src})`
@@ -440,7 +452,7 @@ function resolveWord(word, state, depth) {
       }
     }
   }
-  return { text, known, pieces }
+  return { text, known, pieces, split, lit }
 }
 
 /** `$(git branch --show-current)` and friends: the current branch, which a guard can know. */
@@ -1991,7 +2003,39 @@ function isProdBackend(url, state) {
 /** Flags that mean prod in any deploy tool. */
 function checkArgs(args, state) {
   const stage = flagValue(args, ['--stage'])
-  if (stage) checkStage(stage.known ? stage.text : null, '--stage', state)
+  if (!stage) return
+  if (stage.known && normalizeStage(stage.text) !== 'dev-platform' && boardCardCommand(args, state)) return
+  checkStage(stage.known ? stage.text : null, '--stage', state)
+}
+
+/** The board CLI's subcommands that read or label a card; `--stage` there names a lane, nothing deploys (#379). */
+const BOARD_CARD_SUBCOMMANDS = new Set(['land', 'verdict', 'comment', 'move', 'read', 'list'])
+/** Board flags whose value is only data for the card, so it may be unreadable. */
+const BOARD_DATA_FLAGS = new Set(['--sha', '--url', '--body', '--body-file'])
+const DEPLOYISH_ALL = new RegExp(DEPLOYISH.source, 'gi')
+const deployWords = (text) => (String(text).match(DEPLOYISH_ALL) ?? []).length
+
+/**
+ * `board <card subcommand> … --stage prod` (or `…/fleet/bin/board`): fleet's board CLI labelling a card. Only when
+ * the program, subcommand and stage are readable (other words too, but the values of --sha/--url/--body/--body-file)
+ * and the whole command line holds no deploy word outside this command's own arguments (a
+ * chain, substitution or assignment that deploys keeps the stage check); when in doubt it is not the board.
+ * @param {Arg[]} args argv (program first)
+ */
+function boardCardCommand(args, state) {
+  const [head, ...a] = args
+  if (!head?.known || !(head.text === 'board' || /\/fleet\/bin\/board$/.test(head.text))) return false
+  // an unreadable word only as the value of a flag that carries data (`--sha $(git rev-parse HEAD)`); the guard
+  // still judges a substitution's own command where it walks it
+  const unreadableOk = (x, i) => {
+    if (BOARD_DATA_FLAGS.has(a[i - 1]?.known ? a[i - 1].text : '')) return true
+    const first = x.pieces?.[0]
+    return typeof first === 'string' && [...BOARD_DATA_FLAGS].some((f) => first.startsWith(`${f}=`))
+  }
+  if (!a.every((x, i) => x.known || unreadableOk(x, i))) return false
+  if (!BOARD_CARD_SUBCOMMANDS.has(boardSubcommand(a))) return false
+  // typed words only: a deploy word that reaches board through a variable is still counted as outside it
+  return deployWords(state.raw) === a.reduce((n, x) => n + deployWords(x.lit ?? ''), 0)
 }
 
 /** @param {string | null | undefined} value null = unreadable (variable, substitution) */
@@ -2705,7 +2749,8 @@ function checkGh(a, state, depth) {
   const pos = positionals(a, GH_VALUE_FLAGS.filter((f) => f !== '-a' && f !== '-r'))
   const [group, sub] = pos
   if (!group) return
-  if (!group.known || (sub && !sub.known)) {
+  // `gh api`'s second word is its endpoint, not a subcommand: checkGhApi judges what it can read of it (#369).
+  if (!group.known || (sub && !sub.known && group.text !== 'api')) {
     deny('gh-hidden', 'the gh subcommand comes from a variable or substitution, so the guard cannot see what it does')
   }
   const g = group.text
@@ -2831,6 +2876,8 @@ function checkGhApi(a, state) {
   let endpoint = null
   const fields = []
   let input = false
+  // `repos/o/r/$x` unquoted, a flag's value too: it could split into `../pulls/1/merge -X PUT` (#369)
+  for (const x of a) if (x.split) hiddenFlag(x.text, true)
   for (let i = 0; i < a.length; i++) {
     const x = a[i]
     const t = x.text
@@ -2848,30 +2895,57 @@ function checkGhApi(a, state) {
       input = true
       if (t === '--input') i++
     } else if (['-H', '--header', '-q', '--jq', '-t', '--template', '--hostname', '-p', '--preview', '--cache'].includes(t)) i++
-    else if (t.startsWith('-')) continue
-    else if (endpoint === null) endpoint = x
+    else if (t.startsWith('-')) {
+      // `--$m`: an unreadable flag could be `--method=PUT` or `--input=…` (#369)
+      if (!x.known) hiddenFlag(t)
+    } else {
+      // `"$opts"`: a word that starts unreadable could be (or split into) `-X PUT` (#369)
+      if (!x.known && (x.pieces ?? [null]).find((q) => q !== '') == null) hiddenFlag(t)
+      if (endpoint === null) endpoint = x
+    }
   }
   if (!endpoint) return
   const m = method ? (method.known ? method.text.toUpperCase() : 'UNKNOWN') : fields.length > 0 || input ? 'POST' : 'GET'
-  if (!endpoint.known) {
-    if (m !== 'GET' && m !== 'HEAD') deny('gh-api-hidden', 'a `gh api` write to an endpoint the guard cannot read')
-    return
-  }
-  if (/(?:^|\/)graphql$/.test(normalizeGithubPath(endpoint.text))) {
+  const read = m === 'GET' || m === 'HEAD'
+  if (!endpoint.known && !read) deny('gh-api-hidden', `a \`gh api\` ${m === 'UNKNOWN' ? 'request with a method the guard cannot read' : 'write'} to an endpoint the guard cannot read`)
+  // A read judges the part of the endpoint the guard can read (#369): the path, when the first unreadable gap
+  // comes after its `?` or `#`; null when a gap sits in the path (`..` segments could make it any path).
+  const path = endpoint.known ? normalizeGithubPath(endpoint.text) : readablePath(endpoint)
+  if (path === null ? fields.length > 0 || input : /(?:^|\/)graphql$/.test(path)) {
+    const via = path === null ? '`gh api` (an endpoint the guard cannot read, which could be graphql)' : '`gh api graphql`'
     if (input || fields.some((f) => !f.known || /^[\w.[\]-]*=@/.test(f.text))) {
-      deny('gh-graphql-hidden', 'a GraphQL request whose query the guard cannot read (file, stdin or variable); inline it')
+      deny('gh-graphql-hidden', `${via}: a GraphQL request whose query the guard cannot read (file, stdin or variable); inline it`)
     }
-    graphqlCheck(fields.map((f) => f.text).join('\n'), '`gh api graphql`', 'gh-graphql-write', state)
+    graphqlCheck(fields.map((f) => f.text).join('\n'), via, 'gh-graphql-write', state)
     return
   }
-  if (m === 'GET' || m === 'HEAD') return
+  if (read) return
   // A field value the guard can't read (a variable, or `-F key=@file`) is marked unknown; so is an --input body.
   const data = fields.map((f) => (!f.known || (f.typed && /^[\w.[\]-]*=@/.test(f.text)) ? f.text.replace(/=.*$/s, `=${UNKNOWN}`) : f.text))
   if (input) data.push(`body=${UNKNOWN}`)
-  const path = normalizeGithubPath(endpoint.text)
   if (restAsk(path, data.join('\n'), '`gh api`', state)) return
   const reason = sensitiveRest(path, m, data.join('\n'), state)
   if (reason) deny('gh-api-write', `\`gh api -X ${m}\` to ${reason}`)
+}
+
+/** A `gh api` word the guard cannot read where a flag could be: it could set the method or a body. */
+function hiddenFlag(text, split = false) {
+  const what = split ? 'an unquoted expansion the shell may split into more words' : 'a word the guard cannot read'
+  deny('gh-api-hidden', `\`gh api … ${text}\`: ${what}, which could add a flag that makes the request a write (\`-X PUT\`, \`--input\`); double-quote it or spell it out`)
+}
+
+/**
+ * The normalized path of a `gh api` endpoint the guard can only partly read, or null: known when the
+ * first unreadable gap comes after the literal `?` or `#` that ends the path (`repos/o/r/contents/p?ref=$sha`).
+ * @param {Arg} x
+ */
+function readablePath(x) {
+  let head = ''
+  for (const p of x.pieces ?? [null]) {
+    if (p === null) break
+    head += p
+  }
+  return /[?#]/.test(head) ? normalizeGithubPath(head) : null
 }
 
 /**

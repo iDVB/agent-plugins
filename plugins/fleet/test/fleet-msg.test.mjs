@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -253,6 +253,28 @@ describe('input checks', () => {
     await assert.rejects(send({ to: 'smith-z', text: 'hi', run: fakeRun({}).run }), {
       code: 1,
       message: /unknown agent/,
+    })
+  })
+
+  it('lists the unnamed agents for an unknown name, and the one that lost it (#368)', async () => {
+    const cwd = fresh()
+    mkdirSync(join(cwd, '.git'))
+    mkdirSync(join(cwd, '.fleet', 'names'), { recursive: true })
+    writeFileSync(join(cwd, '.fleet', 'names', 'w1_p3.json'), JSON.stringify({ name: 'smith-z', pane: 'w1:p3', cwd }))
+    const list = [
+      { name: 'smith-a', agent: 'claude', pane_id: 'w1:p1', cwd },
+      { agent: 'claude', pane_id: 'w1:p3', cwd },
+      { agent: 'codex', pane_id: 'w1:p4', cwd },
+    ]
+    await assert.rejects(send({ to: 'smith-z', text: 'hi', run: fakeRun({ list }).run }), {
+      code: 1,
+      message: new RegExp(`unknown agent "smith-z".*Unnamed agents: w1:p3 \\(claude, ${cwd}\\), last named smith-z; w1:p4 \\(codex, ${cwd}\\)\\. smith-z lost its name in a restart`),
+    })
+    await assert.rejects(send({ to: 'smith-y', text: 'hi', run: fakeRun({ list }).run }), {
+      message: /Unnamed agents: .*If one of them is it/,
+    })
+    await assert.rejects(send({ to: 'smith-y', text: 'hi', run: fakeRun({ list: list.slice(0, 1) }).run }), {
+      message: /^unknown agent "smith-y" \(herdr agent get failed: no such agent\)$/,
     })
   })
 
