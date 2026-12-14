@@ -77,7 +77,8 @@ that file (`until [ -f … ]; do sleep 30; done` as a tracked background task) i
 - **Never type into a running agent's pane.** Every message after the start goes through
   `SendMessage`; never `prompt` / `send-keys` / `pane send-text` into the coordinator's pane or any
   pane a human may be typing in. The `herdr-input-guard` hook denies those commands when the target
-  pane has focus. Briefs say "report with SendMessage to <session name>", never "or a herdr prompt"
+  pane has focus, unless it is still a bare shell with an empty prompt line (the first `pane run` into a
+  new tab the human is only looking at). Briefs say "report with SendMessage to <session name>", never "or a herdr prompt"
   and never a pane id to type into.
 - **Messaging rule.** A Claude agent messaging a Claude agent on the same account uses `SendMessage`
   with the Claude session name `ListAgents` shows (it can differ from the Herdr name). Every other

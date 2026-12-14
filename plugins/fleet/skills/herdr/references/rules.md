@@ -39,7 +39,8 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
 - **Never type into the focused pane.** A fleet hook refuses `herdr agent prompt` / `send-keys` and
   `pane send-text` / `send-keys` / `run` aimed at the focused pane: that is the human's half-written
   prompt. Message agents with `SendMessage` (Claude to Claude) or `fleet-msg send` (every other pairing).
-  Typing into a fresh pane you just created (`--no-focus`) is fine.
+  Typing into a fresh pane you just created (`--no-focus`) is fine, even after the human clicks over to look:
+  a focused pane passes while it is a bare shell (no agent, nothing running) with an empty prompt line.
 - **Asking another loadout:** `fleet-msg ask --loadout <l> "<question>"` finds the live agent whose pane token is
   `loadout=<l>` (several: `--to <name>` from your coordinator; none: ask your coordinator, never start one).
   The answer comes later as a message; `--wait <s>` (≤300) only for short lookups, and a timeout (exit 4) is

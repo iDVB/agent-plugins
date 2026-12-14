@@ -1508,7 +1508,10 @@ function inspectCode(code, state, depth, lang = '') {
   // command. When a call gets its command from a variable (`subprocess.run(cmd)`), every command-
   // like string and list in the code is checked instead.
   if (/\bdo shell script\b/.test(code)) return scanAllStrings(code, state, depth, true)
+  // A call named inside a string literal or comment is text the code writes (a test file's fixture), not a call (#278).
+  const quoted = codeTextSpans(code, lang)
   for (const call of code.matchAll(PROC_CALL)) {
+    if (quoted?.some(([from, to]) => call.index >= from && call.index < to)) continue
     const inner = callArgs(code, call.index + call[0].length)
     const first = inner.trimStart()
     if (first === '' || /^(?:[A-Za-z_$][\w$.]*\s*[,)]|[A-Za-z_$][\w$.]*\s*$|\*|\.\.\.)/.test(first) || /^[A-Za-z_$][\w$]*\s*(?:\+|\[)/.test(first)) {
@@ -1522,6 +1525,56 @@ function inspectCode(code, state, depth, lang = '') {
     }
     checkEnv(env, state)
   }
+}
+
+/**
+ * Where a script's string literals and comments are, as [start, end) spans, for python and JavaScript (#278); null when
+ * the guard can't tell for sure: another language, an f-string or a template `${…}` (both run code), a `/` that may start
+ * a regex literal, or an unterminated literal. Null keeps the old reading, where every process-call name counts.
+ * @param {string} code @param {string} lang
+ * @returns {[number, number][] | null}
+ */
+export function codeTextSpans(code, lang) {
+  const py = /^python[\d.]*$/.test(lang)
+  const js = /^(?:node|nodejs|deno|bun)$/.test(lang)
+  if (!py && !js) return null
+  const spans = []
+  for (let i = 0; i < code.length; ) {
+    const start = i
+    if ((py && code[i] === '#') || (js && code.startsWith('//', i))) {
+      while (i < code.length && code[i] !== '\n') i++
+      spans.push([start, i])
+      continue
+    }
+    if (js && code.startsWith('/*', i)) {
+      const end = code.indexOf('*/', i + 2)
+      if (end < 0) return null
+      i = end + 2
+      spans.push([start, i])
+      continue
+    }
+    if (js && code[i] === '/') return null
+    const lit = py ? /^([rRbBuUfF]{0,2})('''|"""|'|")/.exec(code.slice(i, i + 5)) : /^()(['"`])/.exec(code[i])
+    if (lit && (lit[1] === '' || !/\w/.test(code[i - 1] ?? ''))) {
+      if (/[fF]/.test(lit[1])) return null
+      const raw = /[rR]/.test(lit[1])
+      const q = lit[2]
+      let j = i + lit[0].length
+      for (;;) {
+        if (j >= code.length) return null
+        if (!raw && code[j] === '\\') j += 2
+        else if (code.startsWith(q, j)) break
+        else if (q === '`' && code.startsWith('${', j)) return null
+        else if (q.length === 1 && q !== '`' && code[j] === '\n') return null
+        else j++
+      }
+      i = j + q.length
+      spans.push([start, i])
+      continue
+    }
+    i++
+  }
+  return spans
 }
 
 /** Process-starting calls in python/node/ruby/perl/php/deno/bun code; the match ends at `(`. */

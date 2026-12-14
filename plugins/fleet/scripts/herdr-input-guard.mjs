@@ -13,8 +13,12 @@
  * Allowed through (no output, normal permission flow):
  *  - outside Herdr (HERDR_ENV != 1), or a command with `--machine` (another machine's focus);
  *  - a target pane that is not focused (a fresh tab opened with --no-focus, a worker's tab);
+ *  - a focused pane where nothing can be lost (#276): no agent in it, the shell itself in the foreground
+ *    (no program running) and the last line of the pane a bare prompt (nothing typed after it). That is
+ *    a tab the agent just opened that the human clicked over to look at. If any of that can't be read,
+ *    the focused pane stays denied;
  *  - FLEET_ALLOW_PANE_INPUT=1 in the session's env (deliberate opt-out);
- *  - any error asking Herdr about the target (this is a workflow rule, not a security boundary).
+ *  - any error asking Herdr whether the target is focused (a workflow rule, not a security boundary).
  * Denied as well: a target given as a shell variable or substitution, since the guard can't check it.
  *
  * Only ever denies; never approves.
@@ -67,7 +71,8 @@ export const REASON =
   '`pane run` would mix your text into their draft and submit it. Send it with the SendMessage tool instead ' +
   '(ListAgents for the name); it arrives as a notice and leaves their input alone. If the target is not in ' +
   'ListAgents (another Claude account, or not Claude), or the target is Codex, use `fleet-msg send <name> "<text>"`. ' +
-  '`herdr agent prompt` is only for the first prompt into a pane you just opened with --no-focus. ' +
+  '`herdr agent prompt` is only for the first prompt into a pane you just opened with --no-focus (a focused ' +
+  'pane passes only while it is a bare shell with an empty prompt line). ' +
   '(Override for a session: ' +
   OVERRIDE +
   '=1.)'
@@ -109,12 +114,71 @@ export function herdrFocused(target) {
   return node.focused
 }
 
+const herdrJson = (args) =>
+  JSON.parse(
+    execFileSync('herdr', args, {
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }),
+  )
+
+/** A shell prompt with nothing typed after it: ends in a usual prompt character (`%`, `$`, `#`, `>`, `❯`…). */
+export const BARE_PROMPT = /[%$#>❯➜λ»›]$/u
+
+/**
+ * True when the last non-blank line of a pane's text is a bare prompt. Blank text is not (nothing to tell).
+ * @param {string} text
+ */
+export function promptLineEmpty(text) {
+  const lines = String(text)
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+$/u, ''))
+    .filter(Boolean)
+  return lines.length > 0 && BARE_PROMPT.test(lines.at(-1))
+}
+
+/**
+ * Default "nothing can be lost" check for a focused pane (#276): Herdr sees no agent in it, the shell
+ * itself holds the terminal's foreground (no program running), and the pane's last line is a bare prompt.
+ * Throws when any of that can't be read (the caller then denies).
+ * @param {string} target pane id or agent name
+ */
+export function herdrIdleShell(target) {
+  const isPane = /^w[\w-]*:p[\w-]+$/.test(target)
+  const node = isPane
+    ? herdrJson(['pane', 'get', target])?.result?.pane
+    : herdrJson(['agent', 'get', target])?.result?.agent
+  const paneId = node?.pane_id
+  if (typeof paneId !== 'string' || !paneId) throw new Error('no pane id')
+  if (node.agent) return false
+  const proc = herdrJson(['pane', 'process-info', '--pane', paneId])?.result?.process_info
+  const shell = proc?.shell_pid
+  if (typeof shell !== 'number' || proc.foreground_process_group_id !== shell) return false
+  const text = execFileSync(
+    'herdr',
+    ['pane', 'read', paneId, '--lines', '5', '--source', 'recent'],
+    {
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  )
+  return promptLineEmpty(text)
+}
+
 /**
  * @param {{ toolName?: string, toolInput?: Record<string, unknown>, env: NodeJS.ProcessEnv,
- *   isFocused?: (target: string) => boolean }} a
+ *   isFocused?: (target: string) => boolean, isIdleShell?: (target: string) => boolean }} a
  * @returns {{ verdict: 'allow' | 'deny', reason?: string }}
  */
-export function decide({ toolName, toolInput = {}, env, isFocused = herdrFocused }) {
+export function decide({
+  toolName,
+  toolInput = {},
+  env,
+  isFocused = herdrFocused,
+  isIdleShell = herdrIdleShell,
+}) {
   if (!SHELL_TOOLS.has(toolName) && !STDIN_TOOLS.has(toolName)) return { verdict: 'allow' }
   if (env.HERDR_ENV !== '1' || env[OVERRIDE] === '1') return { verdict: 'allow' }
   // A payload it can't read passes: a workflow rule, not a security boundary (unlike guard, which fails closed).
@@ -128,7 +192,15 @@ export function decide({ toolName, toolInput = {}, env, isFocused = herdrFocused
     } catch {
       continue
     }
-    if (focused) return { verdict: 'deny', reason: REASON }
+    if (!focused) continue
+    // Focused: allowed only when nothing can be lost (#276); unreadable state stays denied (fail closed).
+    let idle = false
+    try {
+      idle = isIdleShell(target) === true
+    } catch {
+      idle = false
+    }
+    if (!idle) return { verdict: 'deny', reason: REASON }
   }
   return { verdict: 'allow' }
 }
