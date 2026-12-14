@@ -1786,14 +1786,17 @@ function inspectCode(code, state, depth, lang = '') {
   if (CODE_LINK.test(code)) {
     for (const m of code.matchAll(/(['"`])([^'"`\n]{1,300})\1/g)) if (protectedLinkTarget(m[2], [state.cwd], state)) linkDeny(m[2])
   }
-  // The repo-mode switch: set in the code's environment, or written into an env file it names.
-  const repoMode = alternation(REPO_MODE_NAMES)
-  if (new RegExp(`\\b(?:${repoMode})\\b`).test(code) && (codeSetsVar(code, repoMode) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) repoModeDeny()
-  const guardSwitch = alternation(GUARD_SWITCH_NAMES)
-  if (new RegExp(`\\b(?:${guardSwitch})\\b`).test(code) && (codeSetsVar(code, guardSwitch) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) guardSwitchDeny()
-  const loadoutEnv = alternation(LOADOUT_ENV_NAMES)
-  // an env file counts only as a path the code holds or the command names, not as text inside a longer string (#353)
-  if (new RegExp(`\\b(?:${loadoutEnv})\\b`).test(code) && (codeSetsVar(code, loadoutEnv) || (CODE_WRITES.test(code) && codeNamesEnvFile(code, state, lang, dataOnly ? pyLiterals : null)))) loadoutEnvDeny()
+  // A human-only switch (the repo mode, a guard switch, a loadout selector): set in the code's environment, or written
+  // into an env file the code holds as a path or the command names; not text inside a longer string (#353, #359)
+  let namesEnvFile
+  const writesEnvFile = () => CODE_WRITES.test(code) && (namesEnvFile ??= codeNamesEnvFile(code, state, lang, dataOnly ? pyLiterals : null))
+  const setsSwitch = (names) => {
+    const alt = alternation(names)
+    return new RegExp(`\\b(?:${alt})\\b`).test(code) && (codeSetsVar(code, alt) || writesEnvFile())
+  }
+  if (setsSwitch(REPO_MODE_NAMES)) repoModeDeny()
+  if (setsSwitch(GUARD_SWITCH_NAMES)) guardSwitchDeny()
+  if (setsSwitch(LOADOUT_ENV_NAMES)) loadoutEnvDeny()
   // The human's gh token in the OS keyring.
   if (/\bkeyring\b/.test(code) && /\b(?:get_password|get_credential|getPassword|findCredentials|gh:github\.com)\b/.test(code)) {
     deny('keychain', 'inline code reads the OS keyring (it holds the human\'s GitHub login)')

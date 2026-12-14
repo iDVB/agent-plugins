@@ -6,6 +6,7 @@ import { describe, it } from 'node:test'
 
 import { FORBIDDEN_FLAGS, FORBIDDEN_SETTINGS, catalogServerNames, compileClaude, compileEnvOnly, inventoryServer } from '../scripts/loadout-compile.mjs'
 import { METRICS_FILE, parseProbe } from '../scripts/loadout-inventory.mjs'
+import { expandEnv } from '../scripts/lib/expand-env.mjs'
 import { doctorInventory, doctorMcp, main } from '../scripts/loadout.mjs'
 import { loadLayers, resolveLoadout } from '../scripts/loadout-resolve.mjs'
 import { REPO, USER, fixture } from './loadout-resolve.test.mjs'
@@ -85,6 +86,50 @@ describe('Claude compiler', () => {
     const inv = { ...INV, installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: dir }] }
     const c = compileClaude(resolveLoadout(loadLayers(fixture()), { role: 'worker' }), inv, { mcpJson: { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' } } }, env: {} })
     assert.ok(c.env.FLEET_MCP.split(',').includes('plugin_memory-plugin_mem'), c.env.FLEET_MCP)
+  })
+
+  it('expands shell-style defaults in a plugin server URL: ${VAR:-d} and ${VAR-d} (#360)', () => {
+    const allowed = (url, env) => {
+      const dir = mkdtempSync(join(TMP, 'plug-def-'))
+      writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { mem: { type: 'http', url } } }))
+      const inv = { ...INV, installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: dir }] }
+      const c = compileClaude(resolveLoadout(loadLayers(fixture()), { role: 'worker' }), inv, { mcpJson: null, env })
+      assert.ok(c.env.FLEET_MCP.split(',').includes('plugin_memory-plugin_mem'), c.env.FLEET_MCP)
+      return { urls: c.settings.allowedMcpServers.map((a) => a.serverUrl), warnings: c.warnings }
+    }
+    // unset: the default
+    assert.ok(allowed('${MEM_URL:-https://d.example.com/mcp}', {}).urls.includes('https://d.example.com/mcp'))
+    assert.ok(allowed('${MEM_URL-https://d.example.com/mcp}', {}).urls.includes('https://d.example.com/mcp'))
+    // set: the value
+    assert.ok(allowed('${MEM_URL:-https://d.example.com/mcp}', { MEM_URL: 'https://v.example.com/mcp' }).urls.includes('https://v.example.com/mcp'))
+    assert.ok(allowed('${MEM_URL-https://d.example.com/mcp}', { MEM_URL: 'https://v.example.com/mcp' }).urls.includes('https://v.example.com/mcp'))
+    // set but empty: `:-` takes the default, `-` keeps the empty value (as the shell does)
+    assert.ok(allowed('${MEM_URL:-https://d.example.com/mcp}', { MEM_URL: '' }).urls.includes('https://d.example.com/mcp'))
+    assert.ok(allowed('https://h.example.com${MEM_PATH-/mcp}', { MEM_PATH: '' }).urls.includes('https://h.example.com'))
+    // no default and unset: blocked, naming the variable
+    const blocked = allowed('${MEM_URL}', {})
+    assert.ok(!blocked.urls.some((u) => u?.includes('MEM_URL')))
+    assert.ok(blocked.warnings.includes('mcp plugin:memory-plugin:mem: unset variable MEM_URL (no default); it stays blocked'), blocked.warnings.join('\n'))
+  })
+
+  it('expandEnv follows the shell for plain, :- and - references', () => {
+    assert.equal(expandEnv('${A}/${B:-b}/${C-c}', { A: 'a' }), 'a/b/c')
+    assert.equal(expandEnv('${A}/${B:-b}/${C-c}', { A: '', B: '', C: '' }), '/b/')
+    assert.equal(expandEnv('${A}', {}), '${A}')
+    assert.equal(expandEnv('${A:-}', {}), '')
+  })
+
+  it('doctor reports a plugin server the allow-list leaves blocked, and why (#360)', () => {
+    const dir = join(TMP, 'plug-doctor')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { mem: { type: 'http', url: '${MEM_URL}' }, ok: { type: 'http', url: '${MEM_URL:-https://d.example.com/mcp}' } } }))
+    const inv = { ...INV, installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: dir }] }
+    const loaded = loadLayers(fixture())
+    const d = doctorMcp(loaded, inv, { mcpJson: null, env: {} })
+    const w = d.warnings.filter((x) => x.startsWith('mcp plugin:'))
+    assert.equal(w.length, 1, d.warnings.join('\n'))
+    assert.match(w[0], /^mcp plugin:memory-plugin:mem \(.+\): blocked, unset variable MEM_URL \(no default\); sessions launched with a loadout won't start it/)
+    assert.deepEqual(doctorMcp(loaded, inv, { mcpJson: null, env: { MEM_URL: 'https://v.example.com/mcp' } }).warnings.filter((x) => x.startsWith('mcp plugin:')), [])
   })
 
   it('leaves FLEET_MCP out without an inventory (Codex, env-only): the guard then does not limit servers', () => {
@@ -206,6 +251,34 @@ describe('loadout exec, compile and measure', () => {
     assert.equal(await main(['exec', 'nope', '--', 'claude'], ctx), 1)
     assert.ok(errs.some((e) => /--settings: the loadout sets these/.test(e)))
     assert.ok(errs.some((e) => /unknown loadout "nope"/.test(e)))
+  })
+
+  it('exec refuses a launch with no inventory (failed probe); compile only warns (#357)', async () => {
+    const errs = []
+    const fail = () => {
+      throw new Error('inventory probe failed twice (exit 1): boom')
+    }
+    const ctx = ctxFor(fixture(), { inventory: fail, spawn: () => assert.fail('must not start on a partial loadout'), err: (s) => errs.push(s) })
+    assert.equal(await main(['exec', 'base', '--', 'claude'], ctx), 1)
+    assert.ok(errs.some((e) => /^loadout: error: inventory probe failed twice.*not launching on a partial loadout/.test(e)), errs.join('\n'))
+    const cerrs = []
+    const out = []
+    assert.equal(await main(['compile', 'base'], ctxFor(fixture(), { inventory: fail, out: (s) => out.push(s), err: (s) => cerrs.push(s) })), 0)
+    assert.ok(cerrs.some((e) => /compiled without an inventory/.test(e)), cerrs.join('\n'))
+  })
+
+  it("a plugin's install-record folder wins over a cached probe's; a missing folder is named (#357)", () => {
+    const fresh = join(TMP, 'plug-fresh')
+    mkdirSync(fresh, { recursive: true })
+    writeFileSync(join(fresh, '.mcp.json'), JSON.stringify({ mcpServers: { mem: { type: 'http', url: 'https://new.example.com/mcp' } } }))
+    const r = resolveLoadout(loadLayers(fixture()), { role: 'worker' })
+    const inv = { ...INV, plugins: [...INV.plugins, { name: 'memory-plugin', id: 'memory-plugin@example', path: join(TMP, 'plug-old-gone') }], installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: fresh }] }
+    const c = compileClaude(r, inv, { mcpJson: null, env: {} })
+    assert.ok(c.settings.allowedMcpServers.some((a) => a.serverUrl === 'https://new.example.com/mcp'), JSON.stringify(c.settings.allowedMcpServers))
+    const gone = compileClaude(r, { ...inv, installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: join(TMP, 'plug-half') }] }, { mcpJson: null, env: {} })
+    assert.ok(gone.warnings.some((w) => /plugin memory-plugin@example: its install folder .*plug-half is missing/.test(w)), gone.warnings.join('\n'))
+    // doctor says when the cached probe predates the install records
+    assert.ok(doctorInventory(loadLayers(fixture()), { ...INV, stale: 'the plugin install records changed since the probe' }).warnings.some((w) => /^inventory: the plugin install records changed/.test(w)))
   })
 
   it('an account entry\'s extraSettings merge under the loadout\'s one --settings value (#292)', async () => {

@@ -4,7 +4,9 @@
 adds a `claude()` function that runs it. At each call it finds fleet (the checkout when run inside one, else the
 newest `fleet@…` installed for this folder; a user-scope one only with `launch: "all"`) and runs
 `loadout exec -- claude "$@"`. If fleet is missing or the loadout fails before launch, it starts plain `claude` with
-a one-line warning. Subcommands (`claude mcp …`, `--version`) pass straight through.
+a one-line warning. A failed inventory probe counts as a loadout failure (#357): after one retry, `loadout exec`
+refuses to start on a partial loadout (no plugins known, so their MCP servers would be blocked), and the session starts
+without a loadout instead, saying why. Subcommands (`claude mcp …`, `--version`) pass straight through.
 
 A `claude` function defined before the block (an account shim) is kept as `__fleet_claude_prev`; fleet launches
 through it, adding only the loadout's env and args, so the shim still picks the account (#285). `loadout doctor`

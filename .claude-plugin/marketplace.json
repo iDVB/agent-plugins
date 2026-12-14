@@ -10,13 +10,13 @@
       "name": "fleet",
       "description": "Herdr fleet workflow: coordinate, park, unpark, tree, board, fleet-msg messaging, Herdr guards",
       "source": "./plugins/fleet",
-      "version": "0.34.0"
+      "version": "0.35.0"
     },
     {
       "name": "guard",
       "description": "Secret, merge, browser and Cloudflare MCP guards with opt-in prod rules per vendor, the Doppler skill, and the secret, agent-gh and cred-audit tools",
       "source": "./plugins/guard",
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
     {
       "name": "extras",

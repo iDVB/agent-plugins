@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { runHarness } from './loadout-inventory.mjs'
+import { expandEnv } from './lib/expand-env.mjs'
 import { itemState, matches } from './loadout-resolve.mjs'
 
 export const PROFILE_PREFIX = 'fleet-'
@@ -109,7 +110,6 @@ export function codexInventory({ cwd = process.cwd(), home = codexHome(), run = 
 
 // ---------- compile ----------
 
-const expandEnv = (s, env) => s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) => (env[k] != null ? env[k] : m))
 
 /** Does a catalog entry name this Codex server? */
 function entryMatches(key, entry, server, env) {

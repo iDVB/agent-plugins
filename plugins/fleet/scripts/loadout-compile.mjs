@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { compileCodexLaunch } from './loadout-codex.mjs'
+import { expandEnv, hasVar, unsetVars } from './lib/expand-env.mjs'
 import { itemState, matches, resolveLoadout } from './loadout-resolve.mjs'
 
 /** Keys and flags a compiled launch must never carry: each would silence guard or widen the session. */
@@ -23,8 +24,6 @@ export const OWNED_FLAGS = ['--settings', '--mcp-config', '--chrome', '--no-chro
 /** A skill that teaches a tool: switching the skill off while the tool stays on makes the tool inline it (+5.6k). */
 export const PAIRS = [{ skill: 'workflow-authoring', tool: 'Workflow' }]
 
-const expandEnv = (s, env) => s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) => (env[k] != null ? env[k] : m))
-const hasVar = (s) => /\$\{[A-Za-z_]/.test(s)
 const home = (p) => (p.startsWith('~/') ? join(homedir(), p.slice(2)) : p)
 
 /**
@@ -75,6 +74,15 @@ export function allowEntry(cfg, env) {
     return cmd.some((c) => hasVar(String(c))) ? null : { serverCommand: cmd.map(String) }
   }
   return null
+}
+
+/** Why `allowEntry` gives null for a config: the unset variables, or the missing URL/command. */
+export function blockedWhy(cfg, env) {
+  if (!cfg || typeof cfg !== 'object') return 'no config'
+  const parts = cfg.url || cfg.serverUrl ? [cfg.url ?? cfg.serverUrl] : cfg.command || cfg.serverCommand ? (cfg.serverCommand ?? [cfg.command, ...(cfg.args ?? [])]) : null
+  if (!parts) return 'no URL or command'
+  const vars = [...new Set(parts.flatMap((p) => unsetVars(expandEnv(String(p), env))))]
+  return vars.length ? `unset variable${vars.length > 1 ? 's' : ''} ${vars.join(', ')} (no default)` : 'no fixed URL or command'
 }
 
 const EMPTY_INV = Object.freeze({ tools: [], skills: [], plugins: [], mcp: [], installed: [] })
@@ -152,7 +160,9 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
 
   // plugins: every installed and account-synced (`@synced`, from the probe) plugin on or off; built-ins left alone
   const known = new Map()
-  for (const p of [...(inv.installed ?? []), ...(inv.plugins ?? [])]) if (p.id && pluginOrigin(p.id) !== 'built-in') known.set(p.id, p)
+  // the install record's folder wins over the probe's: a cached probe can name a folder from before an update (#357)
+  for (const p of [...(inv.installed ?? []), ...(inv.plugins ?? [])])
+    if (p.id && pluginOrigin(p.id) !== 'built-in') known.set(p.id, known.get(p.id)?.path ? { ...p, path: known.get(p.id).path } : p)
   // loaded by the probe here, or installed for this tree or at user scope; an install for other folders only is not
   const probed = new Set((inv.plugins ?? []).map((p) => p.id))
   const installedHere = (id) => probed.has(id) || (inv.installed ?? []).some((p) => p.id === id && p.here !== false)
@@ -270,7 +280,8 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
     }
   }
   // a plugin's own servers come with it, unless trimmed by their listed name (plugin:<plugin>:<server>)
-  for (const p of onPlugins)
+  for (const p of onPlugins) {
+    if (p.path && p.path !== 'builtin' && !existsSync(p.path)) warnings.push(`plugin ${p.id}: its install folder ${p.path} is missing (mid-update?); its own MCP servers stay blocked`)
     for (const [server, cfg] of Object.entries(pluginServers(p.path))) {
       const listed = `plugin:${p.name}:${server}`
       const st = r.ops.mcp.findLast((o) => matches(o.name, listed))
@@ -278,8 +289,9 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
       servers.add(toolForm(`plugin_${p.name}_${server}`))
       const e = allowEntry(cfg, env)
       if (e) push(e)
-      else warnings.push(`mcp ${listed}: no fixed URL or command; it stays blocked`)
+      else warnings.push(`mcp ${listed}: ${blockedWhy(cfg, env)}; it stays blocked`)
     }
+  }
   settings.allowedMcpServers = allow
   // FLEET_MCP: the guard denies any other server's tools. Only with an inventory (Claude Code): without one the plugin
   // servers are unknown, so Codex and env-only launches leave the guard's MCP check off

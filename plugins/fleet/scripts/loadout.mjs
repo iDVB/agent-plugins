@@ -165,7 +165,7 @@ const trustFor = (ctx) => (ctx.codexTrust ?? codexHookTrust)({ home: ctx.codexHo
 /** The Claude config dir sessions here use (one per account, #285): plugins, sessions and logins live there. */
 export function configDirLine(ctx) {
   const set = (ctx.env ?? process.env).CLAUDE_CONFIG_DIR
-  return `claude config dir: ${claudeConfigDir({ home: ctx.home, configDir: set })} (${set ? 'CLAUDE_CONFIG_DIR' : 'default'})`
+  return `claude config dir: ${claudeConfigDir({ home: ctx.home, configDir: set ?? '' })} (${set ? 'CLAUDE_CONFIG_DIR' : 'default'})`
 }
 
 /**
@@ -227,7 +227,10 @@ export function compileFor(ctx, opts, harness = 'claude') {
   try {
     inv = (ctx.inventory ?? inventory)({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home })
   } catch (e) {
-    r.warnings.push(`${e.message}; compiled without an inventory, so only named items are switched`)
+    // #357: without an inventory no plugin is known, so plugin servers never reach the allow-list. A launch refuses
+    // that partial loadout (the launcher then starts claude without a loadout and says so); compile and show warn.
+    if (opts.launch) r.errors.push(`${e.message}; not launching on a partial loadout (no plugins known, so their MCP servers would be blocked). Retry, or run \`loadout inventory --refresh\` to see the probe's error`)
+    else r.warnings.push(`${e.message}; compiled without an inventory, so only named items are switched`)
   }
   return { r, ...compileClaude(r, inv, { ...copts, extraSettings: readExtraSettings(r, ctx) }) }
 }
@@ -275,7 +278,7 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
       return 3
     }
   }
-  const c = compileFor(ctx, opts, harness)
+  const c = compileFor(ctx, { ...opts, launch: true }, harness)
   for (const w of c.warnings) ctx.err(`loadout: ${w}`)
   if (c.errors.length) {
     for (const e of c.errors) ctx.err(`loadout: error: ${e}`)
@@ -420,15 +423,25 @@ COMMANDS.setup = setup
  * The MCP server names each loadout sends the guard (`FLEET_MCP`, #258), and the catalog `match` entries no inventory
  * server matches: FLEET_MCP then holds a guessed name, and the guard would deny the real server's tools.
  */
-export function doctorMcp(loaded, inv, { mcpJson = null } = {}) {
+export function doctorMcp(loaded, inv, { mcpJson = null, env = process.env } = {}) {
   const warnings = []
   const notes = []
   const misses = new Map() // catalog name → { names, loadouts }
   const listed = new Set()
+  const blocked = new Map() // plugin:<plugin>:<server> → { why, loadouts }
   for (const n of ['base', ...loaded.defs.keys()]) {
     const r = resolveLoadout(loaded, { loadout: n })
     if (r.errors.length) continue
-    const list = (compileClaude(r, inv, { mcpJson }).env.FLEET_MCP ?? '').split(',').filter(Boolean)
+    const c = compileClaude(r, inv, { mcpJson, env })
+    const list = (c.env.FLEET_MCP ?? '').split(',').filter(Boolean)
+    // a plugin server the allow-list can't carry (#360): its tools are listed, but the session never starts it
+    for (const w of c.warnings) {
+      const m = /^mcp (plugin:[^:]+:\S+): (.+); it stays blocked$/.exec(w)
+      if (!m) continue
+      const b = blocked.get(m[1]) ?? { why: m[2], loadouts: [] }
+      b.loadouts.push(n)
+      blocked.set(m[1], b)
+    }
     for (const x of list) listed.add(x)
     notes.push(`mcp ${n}: ${list.join(', ') || 'none'}`)
     for (const i of r.items.mcp) {
@@ -444,6 +457,8 @@ export function doctorMcp(loaded, inv, { mcpJson = null } = {}) {
     warnings.push(
       `mcp "${name}" (${loadouts.join(', ')}): no server on this path matches it, so FLEET_MCP guesses "${names.join(', ')}" and the guard may deny its tools; set "server" (or match.name) in its catalog entry to the real name${unlisted.length ? ` (servers no loadout lists: ${unlisted.join(', ')})` : ''}`,
     )
+  for (const [name, { why, loadouts }] of blocked)
+    warnings.push(`mcp ${name} (${loadouts.join(', ')}): blocked, ${why}; sessions launched with a loadout won't start it (set the variable, or give it a default: \${VAR:-value})`)
   return { warnings, notes }
 }
 
@@ -453,6 +468,7 @@ export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
   const warnings = []
   const notes = []
   if (!inv) return { errors, warnings, notes: ['inventory: none cached; run `loadout inventory` for the inventory checks'] }
+  if (inv.stale) warnings.push(`inventory: ${inv.stale}; the next launch probes again (or run \`loadout inventory --refresh\`)`)
   const patterns = { plugins: [], skills: [], mcp: [] }
   // skill names the user layer gives are shared by every tree: one this tree lacks is a note, not a warning (#312)
   const userSkills = new Set()

@@ -3,8 +3,8 @@
  *
  * Inventory = the init event of one free `claude -p "/context"` run (tools, skills, plugins, MCP servers; no model
  * call) plus the installed-plugins list and the plugins this folder's settings already enable (`enabledHere`). It is cached per worktree in `.fleet/cache/loadout-inventory.json`
- * (gitignored) and refreshed when the Claude Code version or the Claude config dir (`CLAUDE_CONFIG_DIR`, one per
- * account, #285) changes, or with `loadout inventory --refresh`.
+ * (gitignored) and refreshed when the Claude Code version, the Claude config dir (`CLAUDE_CONFIG_DIR`, one per
+ * account, #285) or the plugin install records (#357) change, or with `loadout inventory --refresh`.
  *
  * Measure (plan §11): composition from `/context` (free) and, with `--real`, one one-word turn on the cheapest
  * model; the number of record is that turn's input + cache-write + cache-read tokens. Rows append to
@@ -114,7 +114,26 @@ export function claudeConfigDir({ home = homedir(), configDir = process.env.CLAU
   return configDir || join(home, '.claude')
 }
 
-/** The cached inventory for this worktree, probing when missing, stale (version or config dir) or asked. */
+/**
+ * A fingerprint of the install records this path sees (#357): each plugin's id and install folder. A plugin update
+ * changes the folder, so a cache probed before it no longer matches.
+ */
+export function installsKey(installed) {
+  return (installed ?? []).map((p) => `${p.id}=${p.path ?? ''}`).sort().join('\n')
+}
+
+/** Why a cached inventory no longer fits this path, or null. A cache from before #357 has no `installs`: stale once. */
+function staleWhy(cached, { version, dir, home, installs }) {
+  if ((cached.configDir ?? join(home, '.claude')) !== dir) return 'another Claude config dir'
+  if (version && cached.version !== version) return `Claude Code ${cached.version} → ${version}`
+  if (cached.installs !== installs) return 'the plugin install records changed'
+  return null
+}
+
+/**
+ * The cached inventory for this worktree, probing when missing, stale (version, config dir or install records) or
+ * asked. A failed probe is tried once more (a fresh install can still be settling), then throws.
+ */
 export function inventory({ cwd = process.cwd(), home = homedir(), refresh = false, run = runHarness, configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
   const dir = claudeConfigDir({ home, configDir })
   const root = treeRoot(cwd) ?? cwd
@@ -126,26 +145,34 @@ export function inventory({ cwd = process.cwd(), home = homedir(), refresh = fal
     } catch {}
   }
   const version = claudeVersion(run)
+  const here = local({ home, cwd, configDir })
+  const installs = installsKey(here.installed)
   // a cache from before #285 has no configDir: it was probed on the default dir
-  const sameDir = cached && (cached.configDir ?? join(home, '.claude')) === dir
-  if (cached && sameDir && (!version || cached.version === version)) return { ...cached, ...local({ home, cwd, configDir }), cached: true }
-  const r = run('claude', ['-p', '/context', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'], { cwd: root })
-  const probe = parseProbe(r.stdout)
-  if (!probe) throw new Error(`inventory probe failed (exit ${r.status}): ${r.stderr.trim().split('\n')[0] ?? ''}`)
-  const inv = { version: probe.version ?? version, at: new Date().toISOString(), configDir: dir, tools: probe.tools, skills: probe.skills, plugins: probe.plugins, mcp: probe.mcp }
+  if (cached && !staleWhy(cached, { version, dir, home, installs })) return { ...cached, ...here, cached: true }
+  let r
+  let probe = null
+  for (let attempt = 0; attempt < 2 && !probe; attempt++) {
+    r = run('claude', ['-p', '/context', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'], { cwd: root })
+    probe = parseProbe(r.stdout)
+  }
+  if (!probe) throw new Error(`inventory probe failed twice (exit ${r.status}): ${r.stderr.trim().split('\n')[0] || 'no init event'}`)
+  const inv = { version: probe.version ?? version, at: new Date().toISOString(), configDir: dir, installs, tools: probe.tools, skills: probe.skills, plugins: probe.plugins, mcp: probe.mcp }
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, `${JSON.stringify(inv, null, 2)}\n`)
-  return { ...inv, ...local({ home, cwd, configDir }), cached: false }
+  return { ...inv, ...here, cached: false }
 }
 
-/** The cached inventory only, or null (doctor never probes). */
+/** The cached inventory only, or null (doctor never probes); `stale` says why when the install records moved on. */
 export function cachedInventory({ cwd = process.cwd(), home = homedir(), configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
   const file = join(treeRoot(cwd) ?? cwd, INVENTORY_FILE)
   try {
     const inv = JSON.parse(readFileSync(file, 'utf8'))
     // probed on another account's config dir: not this one's inventory
     if ((inv.configDir ?? join(home, '.claude')) !== claudeConfigDir({ home, configDir })) return null
-    return { ...inv, ...local({ home, cwd, configDir }) }
+    const here = local({ home, cwd, configDir })
+    // installed or updated since the probe (#357): still usable for names, but its plugin paths may be old
+    const stale = inv.installs === installsKey(here.installed) ? null : 'the plugin install records changed since the probe'
+    return { ...inv, ...here, ...(stale ? { stale } : {}) }
   } catch {
     return null
   }

@@ -436,9 +436,13 @@ loadout sync codex [loadout…] [--write]                       # print (with --
 **Launch (Claude Code).** `exec` compiles to one `--settings` value plus `--chrome`/`--no-chrome` (and
 `--mcp-config` for portal bundles) in front of your args, then starts the harness. Claude Code's switches are on by
 default, so the compiler turns the loadout into an off-list against the inventory (one free `claude -p "/context"`
-init event, cached per worktree and refreshed when Claude Code's version changes): `enabledPlugins` for every
+init event, cached per worktree and refreshed when Claude Code's version, the config dir or the plugin install records
+change, #357; a failed probe is retried once, then `loadout exec` refuses the launch rather than start without plugin
+servers, and the launcher starts claude without a loadout and says why): `enabledPlugins` for every
 installed plugin it changes (below), `skillOverrides` for every skill not added, `permissions.deny` for trimmed built-in tools,
-`allowedMcpServers` by URL or command (a plugin's own server comes with the plugin; `[]` = none),
+`allowedMcpServers` by URL or command (a plugin's own server comes with the plugin; `[]` = none; `${VAR}`,
+`${VAR:-default}` and `${VAR-default}` expand as in the shell, and a server still holding an unset variable stays
+blocked: `loadout doctor` names it and the variable, #360),
 `disableClaudeAiConnectors` unless a catalog entry is a `connector`, and `env`: `FLEET_LOADOUT`,
 `FLEET_LOADOUT_HOOKS`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR`, `FLEET_SPAWN`, `FLEET_ZONES` (the
 zones it holds; empty holds none), `FLEET_MCP` (the MCP server names, in tool-name form, the guard lets it call; sent
