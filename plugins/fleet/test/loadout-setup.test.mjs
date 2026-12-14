@@ -18,11 +18,11 @@ import {
 import { main } from '../scripts/loadout.mjs'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'fleet-setup-'))
-const fakeFleet = (root) => {
+const fakeFleet = (root, version) => {
   mkdirSync(join(root, 'scripts'), { recursive: true })
   mkdirSync(join(root, '.claude-plugin'), { recursive: true })
   writeFileSync(join(root, 'scripts', 'loadout.mjs'), '')
-  writeFileSync(join(root, '.claude-plugin', 'plugin.json'), '{"name":"fleet"}')
+  writeFileSync(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'fleet', ...(version && { version }) }))
   return root
 }
 // launch "all" (#313): these tests are about the lookup itself, so a user-scope install counts unless a test says not
@@ -53,7 +53,10 @@ describe('launcher lookup', () => {
       'guard@m2': [{ installPath: fakeFleet(join(home, 'g')), version: '99.0.0' }],
     })
     assert.equal(installedFleet({}, home), b)
-    assert.deepEqual(findFleet({ cwd: home, env: {}, home }), { root: b, from: 'installed' })
+    assert.deepEqual(
+      { ...findFleet({ cwd: home, env: {}, home }), entry: undefined },
+      { root: b, from: 'installed', version: '0.15.1', entry: undefined },
+    )
   })
 
   it('honours CLAUDE_CONFIG_DIR and returns null without a registry', () => {
@@ -101,11 +104,11 @@ describe('launcher lookup', () => {
     assert.equal(installedFleet({}, home, other), null)
     assert.equal(installedFleet({}, home, tree), local)
     assert.match(launcherLine({ cwd: other, env: {}, home }), /^launcher here: plain claude \(no checkout, no fleet installed for this folder; a user-scope install is ignored\) · launch: installed-here \(default\)$/)
-    assert.match(launcherLine({ cwd: tree, env: {}, home }), /\(local install for .*tree\) · launch: installed-here/)
+    assert.match(launcherLine({ cwd: tree, env: {}, home }), /\(local install for .*tree 0\.20\.0\) · launch: installed-here/)
     launchConfig(home, { launch: 'all' })
     assert.equal(installedFleet({}, home, other), user)
     assert.equal(installedFleet({}, home, tree), user)
-    assert.match(launcherLine({ cwd: other, env: {}, home }), /\(user-scope install\) · launch: all \(loadouts\.launch\)$/)
+    assert.match(launcherLine({ cwd: other, env: {}, home }), /\(user-scope install 0\.27\.0\) · launch: all \(loadouts\.launch\)$/)
     launchConfig(home, { launch: 'everywhere' })
     assert.equal(installedFleet({}, home, other), null)
     assert.match(launchSetting({}, home).source, /"everywhere" is not installed-here or all/)
@@ -142,13 +145,58 @@ describe('launcher lookup', () => {
       'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0' }],
     })
     const repo = join(home, 'repo')
-    const co = fakeFleet(join(repo, 'plugins', 'fleet'))
+    const co = fakeFleet(join(repo, 'plugins', 'fleet'), '1.0.0')
     mkdirSync(join(repo, 'a', 'b'), { recursive: true })
     assert.equal(checkoutFleet(join(repo, 'a', 'b')), co)
-    assert.deepEqual(findFleet({ cwd: join(repo, 'a', 'b'), env: {}, home }), {
-      root: co,
-      from: 'checkout',
-    })
+    const f = findFleet({ cwd: join(repo, 'a', 'b'), env: {}, home })
+    assert.equal(f.root, co)
+    assert.equal(f.from, 'checkout')
+  })
+
+  it('a checkout and an install here: the newer version wins, a tie goes to the checkout (#317)', () => {
+    const home = tmp()
+    const repo = join(home, 'repo')
+    const co = fakeFleet(join(repo, 'plugins', 'fleet'), '0.27.0')
+    const inst = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.29.0'), '0.29.0')
+    const plugins = (version) => ({ 'fleet@m': [{ installPath: inst, version, scope: 'local', projectPath: repo }] })
+    registry(home, plugins('0.29.0'), { launch: null })
+    let f = findFleet({ cwd: repo, env: {}, home })
+    assert.equal(f.root, inst)
+    assert.equal(f.other.root, co)
+    assert.match(
+      launcherLine({ cwd: repo, env: {}, home }),
+      /^launcher here: .*0\.29\.0 \(local install for .*repo 0\.29\.0; newer than the checkout 0\.27\.0 at .*plugins\/fleet\) · launch: installed-here/,
+    )
+    // the copy's own plugin.json wins over a stale registry version
+    registry(home, plugins('0.1.0'), { launch: null })
+    assert.equal(findFleet({ cwd: repo, env: {}, home }).root, inst)
+    // a newer checkout wins; so does a tie
+    writeFileSync(join(co, '.claude-plugin', 'plugin.json'), '{"name":"fleet","version":"0.30.0"}')
+    f = findFleet({ cwd: repo, env: {}, home })
+    assert.equal(f.root, co)
+    assert.match(launcherLine({ cwd: repo, env: {}, home }), /\(checkout 0\.30\.0; newer than the local install for .*repo 0\.29\.0 at /)
+    writeFileSync(join(co, '.claude-plugin', 'plugin.json'), '{"name":"fleet","version":"0.29.0"}')
+    assert.equal(findFleet({ cwd: repo, env: {}, home }).root, co)
+    assert.match(launcherLine({ cwd: repo, env: {}, home }), /same version as the local install/)
+  })
+
+  it("a user-scope install is compared with the checkout only under launch \"all\"; another folder's never (#317)", () => {
+    const home = tmp()
+    const repo = join(home, 'repo')
+    const co = fakeFleet(join(repo, 'plugins', 'fleet'), '0.27.0')
+    const user = fakeFleet(join(home, 'cache', 'm', 'fleet', 'u'), '0.29.0')
+    const elsewhere = fakeFleet(join(home, 'cache', 'm', 'fleet', 'e'), '0.31.0')
+    const plugins = {
+      'fleet@m': [
+        { installPath: user, version: '0.29.0', scope: 'user' },
+        { installPath: elsewhere, version: '0.31.0', scope: 'local', projectPath: join(home, 'other') },
+      ],
+    }
+    registry(home, plugins, { launch: null })
+    assert.equal(findFleet({ cwd: repo, env: {}, home }).root, co)
+    assert.equal(findFleet({ cwd: repo, env: {}, home }).other, undefined)
+    registry(home, plugins, { launch: 'all' })
+    assert.equal(findFleet({ cwd: repo, env: {}, home }).root, user)
   })
 
   const run = async (args, ctx) => {
@@ -195,9 +243,10 @@ describe('launcher lookup', () => {
     })
     let r = await run(['x'], { cwd: home, home, load: failing })
     assert.deepEqual(r.calls, [['claude', 'x']])
-    assert.equal(
+    assert.equal(r.errs[0], 'loadout: error: bad config')
+    assert.match(
       r.errs.at(-1),
-      'fleet-claude: loadout failed before launch (exit 1); starting plain claude',
+      /^fleet-claude: loadout failed before launch \(exit 1\) with the fleet user-scope install 1\.0\.0 at .*inst; fix the error above, or update that install \(claude plugin update fleet@m --scope user\); starting plain claude$/,
     )
     r = await run(['x'], {
       cwd: home,
@@ -207,7 +256,23 @@ describe('launcher lookup', () => {
       },
     })
     assert.deepEqual(r.calls, [['claude', 'x']])
-    assert.match(r.errs[0], /can't load fleet's loadout \(boom\)/)
+    assert.match(r.errs[0], /can't load fleet's loadout from the user-scope install .* \(boom\); update that install/)
+  })
+
+  it('an unknown key from a newer config: says this fleet copy is older, and how to update it (#317)', async () => {
+    const home = tmp()
+    const repo = join(home, 'repo')
+    fakeFleet(join(repo, 'plugins', 'fleet'), '0.27.0')
+    const failing = async () => ({
+      main: async (_a, ctx) => (ctx.err('loadout: error: user: unknown key "accounts"'), 1),
+    })
+    const r = await run(['x'], { cwd: repo, home, load: failing })
+    assert.deepEqual(r.calls, [['claude', 'x']])
+    assert.equal(r.errs[0], 'loadout: error: user: unknown key "accounts"')
+    assert.match(
+      r.errs.at(-1),
+      /^fleet-claude: this fleet copy \(checkout 0\.27\.0 at .*repo\/plugins\/fleet\) is older than your config \(or a key is misspelled\); update that checkout \(git pull in .*repo\); starting plain claude$/,
+    )
   })
 
   it('subcommands and FLEET_LAUNCHER=off pass straight through', async () => {
@@ -349,7 +414,9 @@ describe('launcher --emit (#285)', () => {
     registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0' }] })
     r = await emitRun(['--emit=sh', '--', 'x'], { cwd: home, home, env: {}, load: async () => ({ main: async (_a, ctx) => (ctx.err('loadout: error: bad'), 1) }) })
     assert.deepEqual([r.status, r.out], [0, ''])
-    assert.deepEqual(r.errs, ['loadout: error: bad', 'fleet-claude: loadout failed before launch (exit 1); starting your claude function without the loadout'])
+    assert.equal(r.errs.length, 2)
+    assert.equal(r.errs[0], 'loadout: error: bad')
+    assert.match(r.errs[1], /^fleet-claude: loadout failed before launch \(exit 1\) with the fleet .*; starting your claude function without the loadout$/)
     r = await emitRun(['--emit=sh', '--', 'mcp', 'list'], { cwd: home, home, env: {} })
     assert.deepEqual([r.status, r.out, r.errs], [0, '', []])
   })

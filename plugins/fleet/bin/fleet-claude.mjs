@@ -3,9 +3,11 @@
  * fleet-claude — start Claude Code on the resolved fleet loadout, from a path that never changes (#256).
  *
  * `/fleet:loadout setup` copies this file to a stable place and points a `claude()` shell function at it. At call
- * time it finds fleet (the checkout when run inside one, else the newest fleet@<marketplace> installed for this
- * folder in Claude Code's installed_plugins.json; a user-scope install only with `launch` "all", #313) and runs its `loadout exec -- claude "$@"`. It never fails closed: if fleet can't be found
- * or the loadout errors before launch, it starts plain `claude` with a one-line warning.
+ * time it finds fleet (the checkout when run inside one, and the newest fleet@<marketplace> installed for this
+ * folder in Claude Code's installed_plugins.json; a user-scope install only with `launch` "all", #313; with both, the
+ * newer version wins and a tie goes to the checkout, #317) and runs its `loadout exec -- claude "$@"`. It never fails
+ * closed: if fleet can't be found or the loadout errors before launch, it starts plain `claude` with a warning that
+ * names the fleet copy, its version and the fix.
  *
  * `--emit=sh|fish` (#285) is for a shell that already had its own `claude` function (an account shim): instead of
  * starting claude, print the loadout's env and args for the rc function to apply before it calls the kept function,
@@ -54,6 +56,22 @@ const newer = (a, b) => {
   const [x, y] = [semver(a.version), semver(b.version)]
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return y[i] - x[i]
   return String(b.lastUpdated ?? '').localeCompare(String(a.lastUpdated ?? ''))
+}
+
+/** Version order of two version strings: > 0 when `a` is newer. */
+const cmpVersion = (a, b) => {
+  const [x, y] = [semver(a), semver(b)]
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]
+  return 0
+}
+
+/** The version in a fleet copy's .claude-plugin/plugin.json, or null. */
+export function fleetVersion(root) {
+  try {
+    return JSON.parse(readFileSync(join(root, '.claude-plugin', 'plugin.json'), 'utf8'))?.version ?? null
+  } catch {
+    return null
+  }
 }
 
 /** The fleet checkout around `cwd` (a folder with plugins/fleet/scripts/loadout.mjs), or null. */
@@ -139,7 +157,7 @@ export function installedFleetEntry(env = process.env, home = homedir(), cwd = p
   }
   const entries = Object.entries(reg?.plugins ?? {})
     .filter(([id]) => id.startsWith('fleet@'))
-    .flatMap(([, list]) => (Array.isArray(list) ? list : [list]))
+    .flatMap(([id, list]) => (Array.isArray(list) ? list : [list]).map((e) => e && { ...e, id }))
     .filter((e) => e?.installPath && existsSync(join(e.installPath, ENTRY)))
   const pick = (list) => list.sort(newer)[0] ?? null
   const here = pick(entries.filter((e) => e.projectPath && inside(cwd, e.projectPath)))
@@ -153,24 +171,46 @@ export function installedFleet(env = process.env, home = homedir(), cwd = proces
   return installedFleetEntry(env, home, cwd, launch)?.installPath ?? null
 }
 
-/** One line for `doctor` and `setup status`: which fleet the launcher would use here, and why (#313). */
+/** How a found fleet copy is named in messages: "checkout 0.29.0", "local install for /x 0.29.0". */
+const copyName = (f) =>
+  `${f.from === 'checkout' ? 'checkout' : f.entry.projectPath ? `${f.entry.scope ?? 'project'} install for ${f.entry.projectPath}` : 'user-scope install'} ${f.version ?? '(no version)'}`
+
+/** How to bring a fleet copy up to date. */
+const fixFor = (f) => {
+  if (f.from === 'checkout') return `update that checkout (git pull in ${dirname(dirname(f.root))})`
+  const scope = f.entry.projectPath ? (f.entry.scope ?? 'project') : 'user'
+  return `update that install (claude plugin update ${f.entry.id} --scope ${scope}${f.entry.projectPath ? ` in ${f.entry.projectPath}` : ''})`
+}
+
+/**
+ * Where fleet is for this call: { root, from: 'checkout'|'installed', version, entry?, other? } or null. With both a
+ * checkout and an install that counts here (#313), the newer version wins (#317) and a tie goes to the checkout;
+ * `other` is the copy that lost.
+ */
+export function findFleet({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  const found = []
+  const co = checkoutFleet(cwd)
+  if (co) found.push({ root: co, from: 'checkout', version: fleetVersion(co) })
+  const e = installedFleetEntry(env, home, cwd)
+  if (e) found.push({ root: e.installPath, from: 'installed', version: fleetVersion(e.installPath) ?? e.version ?? null, entry: e })
+  if (found.length < 2) return found[0] ?? null
+  const [c, i] = found
+  return cmpVersion(i.version, c.version) > 0 ? { ...i, other: c } : { ...c, other: i }
+}
+
+/** One line for `doctor` and `setup status`: which fleet the launcher would use here, and why (#313, #317). */
 export function launcherLine({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
   const launch = launchSetting(env, home)
   const tail = `launch: ${launch.value} (${launch.source})`
-  const co = checkoutFleet(cwd)
-  if (co) return `launcher here: ${co} (checkout) · ${tail}`
-  const e = installedFleetEntry(env, home, cwd, launch.value)
-  if (e) return `launcher here: ${e.installPath} (${e.projectPath ? `${e.scope ?? 'project'} install for ${e.projectPath}` : 'user-scope install'}) · ${tail}`
+  const f = findFleet({ cwd, env, home })
+  if (f) {
+    const vs = f.other
+      ? `; ${cmpVersion(f.version, f.other.version) > 0 ? 'newer than' : 'same version as'} the ${copyName(f.other)} at ${f.other.root}`
+      : ''
+    return `launcher here: ${f.root} (${copyName(f)}${vs}) · ${tail}`
+  }
   const ignored = launch.value !== 'all' && installedFleetEntry(env, home, cwd, 'all')
   return `launcher here: plain claude (no checkout, no fleet installed for this folder${ignored ? '; a user-scope install is ignored' : ''}) · ${tail}`
-}
-
-/** Where fleet is for this call: { root, from } or null. */
-export function findFleet({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
-  const co = checkoutFleet(cwd)
-  if (co) return { root: co, from: 'checkout' }
-  const inst = installedFleet(env, home, cwd)
-  return inst ? { root: inst, from: 'installed' } : null
 }
 
 const plainSpawn = (cmd, args, env) => {
@@ -228,7 +268,7 @@ export async function main(argv, ctx = {}) {
       ctx.load ?? ((root) => import(pathToFileURL(realpathSync(join(root, ENTRY))).href))
     )(fleet.root)
   } catch (e) {
-    return plain(`can't load fleet's loadout (${e.message.split('\n')[0]})`)
+    return plain(`can't load fleet's loadout from the ${copyName(fleet)} at ${fleet.root} (${e.message.split('\n')[0]}); ${fixFor(fleet)}`)
   }
   let launched = null
   const errors = []
@@ -245,7 +285,10 @@ export async function main(argv, ctx = {}) {
   })
   if (launched) return launched.status
   for (const e of errors) err(e)
-  return plain(`loadout failed before launch (exit ${status})`)
+  // A key this copy doesn't know is most often a config written by a newer fleet (#317); the resolver keeps it an error.
+  if (errors.some((e) => /unknown key/.test(e)))
+    return plain(`this fleet copy (${copyName(fleet)} at ${fleet.root}) is older than your config (or a key is misspelled); ${fixFor(fleet)}`)
+  return plain(`loadout failed before launch (exit ${status}) with the fleet ${copyName(fleet)} at ${fleet.root}; fix the error above, or ${fixFor(fleet)}`)
 }
 
 const self = process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : ''
