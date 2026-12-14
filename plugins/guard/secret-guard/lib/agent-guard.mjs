@@ -164,6 +164,19 @@ const DOCS_MARKDOWN = /^(?:plugins\/|(?:[^/]+\/)*docs\/)(?:[^/]+\/)*[^/]+\.md$/
 const countSwitchSets = (text) => (String(text).match(new RegExp(GUARD_SWITCH_SET.source, 'g')) ?? []).length
 
 /**
+ * The file tools' content check (#321): the first guard switch whose assignments (`NAME=`, `NAME:`, `"NAME": …`)
+ * are more in `after` than in `before`, or null. Keeping, moving or removing an existing one passes; so does a
+ * mention that isn't an assignment. Per name, so swapping one switch for another counts as adding.
+ */
+export function addedSwitchAssignment(before, after) {
+  for (const name of GUARD_SWITCH_NAMES) {
+    const re = new RegExp(`\\b${escapeRe(name)}\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`, 'g')
+    if ((String(after ?? '').match(re) ?? []).length > (String(before ?? '').match(re) ?? []).length) return name
+  }
+  return null
+}
+
+/**
  * The whole command is one exact heredoc write into a docs Markdown file (#306): optionally `cd <dir> &&`, then
  * `cat > f.md` / `cat >> f.md` / `tee [-a] f.md` with a quoted delimiter (no expansion, so the body is the exact
  * text), and the file after the write holds no more guard-switch assignments than it does now (a new file: none).

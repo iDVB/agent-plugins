@@ -137,11 +137,13 @@ export function parsePatch(patch) {
     const m = line.match(/^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/)
     if (m) {
       const added = m[1] === 'Move to' && cur ? cur.added : []
-      cur = { path: m[2].trim(), added }
+      const removed = m[1] === 'Move to' && cur ? cur.removed : []
+      cur = { path: m[2].trim(), added, removed }
       files.push(cur)
     } else if (cur && line.startsWith('+')) cur.added.push(line.slice(1))
+    else if (cur && line.startsWith('-')) cur.removed.push(line.slice(1))
   }
-  return files.map((f) => ({ path: f.path, added: f.added.join('\n') }))
+  return files.map((f) => ({ path: f.path, added: f.added.join('\n'), removed: f.removed.join('\n') }))
 }
 
 /**

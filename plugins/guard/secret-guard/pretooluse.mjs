@@ -23,12 +23,13 @@
  * Fails CLOSED on its own errors: if this hook cannot decide, it denies.
  */
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { spawnSync } from 'node:child_process'
 
-import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, askConfigOn, askableConfigFile, checkCommand, configWriteAsk, checkMcpAccess, credentialScope, zoneOf, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
+import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, addedSwitchAssignment, askConfigOn, askableConfigFile, checkCommand, configWriteAsk, checkMcpAccess, credentialScope, zoneOf, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
 import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
 import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
@@ -118,7 +119,46 @@ function fileToolConfigAsk(toolName, target, toolInput, cwd) {
   return configWriteAsk(file, before, after, toolName)
 }
 
-function checkFileWrite(toolName, target, written, structural, cwd, toolInput = null) {
+/**
+ * The text a file tool replaces and the text it leaves (#321), for the guard-switch content check: the whole file
+ * before and after when the edit can be applied to it, else the fragments (old_string vs new_string; for a tool that
+ * sends no old text, nothing vs the new text, which is the strict side).
+ * @returns {{ before: string, after: string }}
+ */
+function contentChange(target, toolInput, cwd) {
+  let disk = ''
+  try {
+    if (target) disk = readFileSync(resolve(cwd, String(target).replace(/^~(?=\/|$)/, homedir())), 'utf8')
+  } catch {}
+  const str = (v) => (typeof v === 'string' ? v : Array.isArray(v) ? v.join('') : '')
+  if (typeof toolInput.content === 'string') return { before: disk, after: toolInput.content }
+  const edits = Array.isArray(toolInput.edits) ? toolInput.edits : [toolInput]
+  const oldOf = (e) => str(e?.old_string ?? e?.oldString)
+  const newOf = (e) => str(e?.new_string ?? e?.newString ?? e?.new_source)
+  let after = disk
+  for (const e of edits) {
+    const from = oldOf(e)
+    const n = from ? after.split(from).length - 1 : 0
+    if (!disk || n === 0 || (n > 1 && !(e.replace_all ?? e.replaceAll))) {
+      return { before: edits.map(oldOf).join('\n'), after: edits.map(newOf).join('\n') }
+    }
+    after = e.replace_all ?? e.replaceAll ? after.split(from).join(newOf(e)) : after.replace(from, () => newOf(e))
+  }
+  return { before: disk, after }
+}
+
+/** A file write that adds a guard-switch assignment (#321). */
+function checkSwitchContent(toolName, target, change) {
+  const name = change && addedSwitchAssignment(change.before, change.after)
+  if (!name) return
+  deny(
+    `agent-guard: blocked (guard-switch) — this ${toolName} adds an assignment of ${name} to ${target ?? 'a file'}: a guard ` +
+      'switch turns a guard off, so only the human sets it, when starting their own session. Keeping, moving or removing an ' +
+      'existing one passes, and so does naming it without `=` or `:` after it (in a test, build the name from parts).',
+  )
+}
+
+function checkFileWrite(toolName, target, written, structural, cwd, toolInput = null, change = null) {
   if (target) checkZone(toolName, [target], cwd)
   if (target && isGitConfigPath(target, cwd)) {
     deny(
@@ -144,6 +184,7 @@ function checkFileWrite(toolName, target, written, structural, cwd, toolInput = 
         'switch or a loadout selector): it loosens the guard or picks what sessions load, so only the human sets it.',
     )
   }
+  checkSwitchContent(toolName, target, change ?? (toolInput ? contentChange(target, toolInput, cwd) : null))
   if (target && credentialScope(target, cwd) === 'inside') {
     deny(`agent-guard: blocked (credential-store) — ${target} is a credential store (the human's logins); agents never write there.`)
   }
@@ -302,7 +343,7 @@ try {
   if (toolName === 'apply_patch' || (HARNESS === 'codex' && WRITE_TOOLS.has(toolName) && typeof toolInput.command === 'string')) {
     const patch = typeof toolInput.command === 'string' ? toolInput.command : typeof toolInput.patch === 'string' ? toolInput.patch : typeof toolInput.input === 'string' ? toolInput.input : null
     if (patch === null) deny('secret-guard: could not read the apply_patch text, so the call is denied (fail-closed).')
-    for (const f of parsePatch(patch)) checkFileWrite(toolName, f.path, [f.added], [f.added], eventCwd(event))
+    for (const f of parsePatch(patch)) checkFileWrite(toolName, f.path, [f.added], [f.added], eventCwd(event), null, { before: f.removed, after: f.added })
     pass()
   }
 

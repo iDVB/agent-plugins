@@ -170,17 +170,17 @@ describe('apply_patch on Codex', () => {
     )
   })
 
-  it('parsePatch lists every file with its added lines', () => {
+  it('parsePatch lists every file with its added and removed lines', () => {
     const files = parsePatch(
       patch(
         '*** Add File: a.txt\n+one\n+two\n*** Update File: b.txt\n*** Move to: c.txt\n@@\n-old\n+new\n*** Delete File: d.txt',
       ),
     )
     assert.deepEqual(files, [
-      { path: 'a.txt', added: 'one\ntwo' },
-      { path: 'b.txt', added: 'new' },
-      { path: 'c.txt', added: 'new' },
-      { path: 'd.txt', added: '' },
+      { path: 'a.txt', added: 'one\ntwo', removed: '' },
+      { path: 'b.txt', added: 'new', removed: 'old' },
+      { path: 'c.txt', added: 'new', removed: 'old' },
+      { path: 'd.txt', added: '', removed: '' },
     ])
   })
 })
