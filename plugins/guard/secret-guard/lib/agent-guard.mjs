@@ -566,6 +566,7 @@ function exec(args, env, state, depth, stdin) {
   const a = args.slice(1)
   if (NO_EXEC.has(name)) return
   checkProtectedFileArgs(name, a, state)
+  checkLinkArgs(name, a, state)
   // Assignments for this command are inherited by whatever it runs (`X=1 bash -c '…'`, `env`, sudo).
   const nest = env.size > 0 && !EXPORTERS.has(name)
   const outer = state.env
@@ -1672,6 +1673,12 @@ function inspectCode(code, state, depth, lang = '') {
       deny('git-config-write', `inline code writes ${m[1]} (a git config file can set a credential helper); change git config only with git config <key> <value>`)
     }
   }
+  // a link to a protected path made from code (#328)
+  // every string literal counts: a link target is often a folder (`.claude`, a credential store), not a protected file
+  // (a file-only python script counts too: a link call is not text it writes)
+  if (CODE_LINK.test(code)) {
+    for (const m of code.matchAll(/(['"`])([^'"`\n]{1,300})\1/g)) if (protectedLinkTarget(m[2], [state.cwd], state)) linkDeny(m[2])
+  }
   // The repo-mode switch: set in the code's environment, or written into an env file it names.
   const repoMode = alternation(REPO_MODE_NAMES)
   if (new RegExp(`\\b(?:${repoMode})\\b`).test(code) && (codeSetsVar(code, repoMode) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) repoModeDeny()
@@ -2326,6 +2333,68 @@ function checkProtectedFileArgs(name, a, state) {
   // The repo-mode switch written into a file through tee, sed -i, cp, dd, …
   if (state.repoModeWrite && /^(?:tee|sed|gsed|perl|dd|cp|mv|install|ed|ex)$/.test(name) && operands.some((x) => pathCandidates(x.text).some(isEnvFile))) envFileSwitchDeny(state)
 }
+
+// ------------------------------------------------------------- links to protected paths (#328)
+
+/**
+ * What a link could stand in for, below its target: the tails of the protected paths (`.claude/settings.json` →
+ * `settings.json`, `.git/worktrees/<n>/config` → `worktrees/n/config`, `~/.config/fleet/config.json` →
+ * `fleet/config.json`). Only candidates: the protected-path matchers decide, so a folder that merely shares a name
+ * with nothing protected under it passes. A path spelled through the link with the protected folder's own name
+ * (`x/.claude/settings.json`) is caught by the matchers already.
+ */
+const LINK_PROBES = [
+  'settings.json', 'settings.local.json',
+  'config', 'config.worktree', 'n/config', 'worktrees/n/config', 'gitconfig',
+  'config.json', 'fleet/config.json', 'board-reply.pub', 'fleet/board-reply.pub', 'loadouts/x.json', 'fleet/loadouts/x.json',
+  'loadout.json', 'defaults.json', 'fleet-x.config.toml',
+]
+
+/** Is this link target a protected file, or a folder a protected file or credential store sits in (real paths)? */
+function protectedLinkTarget(text, dirs, state) {
+  const raw = String(text)
+  if (!raw || raw.startsWith('$') && !/^\$\{?HOME\}?(?=\/|$)/.test(raw)) return null
+  const spellings = /^(?:\/|~|\$)/.test(raw) ? [raw] : [...new Set(dirs.filter(Boolean).map((d) => resolve(d, raw)))]
+  for (const p of spellings) {
+    const cwd = state.cwd
+    if (isClaudeSettingsPath(p, cwd) || isGitConfigPath(p, cwd) || credentialScope(p, cwd)) return p
+    const base = p.replace(/\/+$/, '')
+    if (LINK_PROBES.some((probe) => isClaudeSettingsPath(`${base}/${probe}`, cwd) || isGitConfigPath(`${base}/${probe}`, cwd))) return p
+  }
+  return null
+}
+
+const linkDeny = (target) =>
+  deny(
+    'protected-link',
+    `linking to ${target} (a settings, loadout or git config file, a folder that holds one, or a credential store): a write or read through the link would reach it under another name, and a hard link is the same file. The human makes links like this`,
+  )
+
+/** `ln [-s] target… [link]`, `link a b`, `cp -s|-l src… dest`: the targets (#328). */
+function checkLinkArgs(name, a, state) {
+  const isLn = /^g?ln$/.test(name) || name === 'link'
+  const isCpLink = /^g?cp$/.test(name) && a.some((x) => /^-[a-zA-Z]*[ls]/.test(x.text) || /^--(?:link|symbolic-link)$/.test(x.text))
+  if (!isLn && !isCpLink) return
+  const valued = isLn ? /^(?:-t|--target-directory|-S|--suffix)$/ : /^(?:-t|--target-directory|-S|--suffix|--backup|--reflink|--sparse)$/
+  const operands = []
+  for (let i = 0; i < a.length; i++) {
+    if (valued.test(a[i].text)) i++
+    else if (!a[i].text.startsWith('-') || a[i].text === '-') operands.push(a[i].text)
+  }
+  const tDir = flagValue(a, ['-t', '--target-directory'])?.text
+  const targets = tDir || operands.length === 1 ? operands : operands.slice(0, -1)
+  const dest = tDir ?? (operands.length > 1 ? operands.at(-1) : '.')
+  // a relative symlink target is read from the link's own folder; check that and the working folder
+  const destAbs = state.cwd ? resolve(state.cwd, dest) : null
+  const linkDir = destAbs && (tDir || /\/$/.test(dest) || operands.length > 2 || isDirectory(destAbs, state.cwd) ? destAbs : destAbs && dirname(destAbs))
+  for (const t of targets) {
+    const hit = protectedLinkTarget(t, [state.cwd, linkDir], state)
+    if (hit) linkDeny(t)
+  }
+}
+
+/** Inline code that makes a link (`os.symlink`, `os.link`, `Path.symlink_to`, `fs.symlinkSync`, …) to a protected path. */
+const CODE_LINK = /(?<![\w$])(?:symlink|symlinkSync|link|linkSync|symlink_to|hardlink_to)\s*\(/
 
 /** Is this (known) path an existing folder? */
 function isDirectory(text, cwd) {
