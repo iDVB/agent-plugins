@@ -77,17 +77,47 @@ export const settingsRoot = (settings) => (settings?.$file ? dirname(settings.$f
  *   project    the default project for `secret` (unset: the folder's own Doppler setup decides)
  *   devConfig  the config agents use in that project (default `dev`)
  *   workplace  the Doppler workplace `secret login` expects (id, slug or name)
+ *   projects   per-service project/config pairs, for a repo with one Doppler project per service and no
+ *              repo-wide dev config: `["api/dev", { "project": "web", "config": "dev_local", "path": "apps/web" }]`.
+ *              A bare `"api"` means api/<devConfig>. `path` (relative to the repo root) is the folder whose
+ *              Doppler scope gets that pair's read-only token, so plain `doppler run` there reads it; without
+ *              one the token sits at a read scope in the checkout's git dir and `secret` passes `--scope`.
  */
 export function dopplerSettings(settings = repoSettings()) {
   const d = settings?.doppler ?? {}
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+  const devConfig = str(d.devConfig) ?? 'dev'
   return {
     project: str(d.project),
-    devConfig: str(d.devConfig) ?? 'dev',
+    devConfig,
+    projects: projectPairs(d.projects, devConfig),
     workplace: str(d.workplace),
     appTokens: d.appTokens && typeof d.appTokens === 'object' ? d.appTokens : null,
     tokenLabel: str(d.tokenLabel) ?? 'local',
   }
+}
+
+const SLUG = /^[a-z0-9][\w-]*$/i
+
+/**
+ * `doppler.projects` → `[{ project, config, path }]`: entries that are not a slug pair, or whose path leaves the
+ * repo, are dropped; duplicates keep the first. Whether a config is allowed is the caller's check.
+ */
+export function projectPairs(list, devConfig = 'dev') {
+  if (!Array.isArray(list)) return []
+  const out = new Map()
+  for (const entry of list) {
+    let project, config, path
+    if (typeof entry === 'string') [project, config] = entry.trim().split('/')
+    else if (entry && typeof entry === 'object') ({ project, config, path } = entry)
+    config = config || devConfig
+    if (!SLUG.test(String(project ?? '')) || !SLUG.test(String(config ?? ''))) continue
+    const rel = typeof path === 'string' ? path.trim().replace(/^\.\/+|\/+$/g, '') : ''
+    if (rel.startsWith('/') || rel.split('/').includes('..')) continue
+    const key = `${project}/${config}`
+    if (!out.has(key)) out.set(key, { project, config, path: typeof path === 'string' ? rel || '.' : null })
+  }
+  return [...out.values()]
 }
 
 /** `~/x` → absolute. */

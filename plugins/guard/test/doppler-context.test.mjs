@@ -29,6 +29,10 @@ test('dev config: points at the skill, names the helper from fleet.config.json',
   assert.doesNotMatch(out, /WARNING/)
 })
 
-test('prod config: warns', () => {
-  assert.match(context(repo({ 'doppler.yaml': 'setup:\n  project: global\n  config: prd\n' })), /WARNING: .*prd/)
+test('prod config: warns and gives the fix (#214: point the root doppler.yaml at dev)', () => {
+  const out = context(repo({ 'doppler.yaml': 'setup:\n  project: global\n  config: prd\n' }))
+  assert.match(out, /WARNING: .*prd/)
+  assert.match(out, /point the root doppler\.yaml at a dev config/)
+  assert.match(out, /`--config prd` the person runs/)
+  assert.match(out, /`--config dev`/)
 })

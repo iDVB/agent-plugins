@@ -14,6 +14,9 @@
  *     its write scope inside this checkout's git dir (lib/doppler-session.mjs), so `secret set|create|delete`
  *     can write dev configs (after the agent guard's yes/no) while plain `doppler` here stays read-only.
  *     Skip with --no-write-tokens. Prod is never written with a stored token: those writes log in per write.
+ *   - a repo with a Doppler project per service (`doppler.projects`, no repo-wide dev config needed): one
+ *     READ-ONLY token per listed project/config, at that pair's `path` folder or at a read scope in this checkout's
+ *     git dir; with no `doppler.project` the deploy specs' configs get one each too. See lib/login-plan.mjs.
  *
  * Minting a service token needs a user session, so the human approves ONE temporary login in the browser.
  * It is scoped to a private temp folder (not this checkout), used only inside this process, and revoked
@@ -21,10 +24,10 @@
  * in the Doppler dashboard (typed without echo).
  *
  *   secret login              mint + install (human, interactive terminal)
- *   secret login --paste      install a pasted <project>/<devConfig> service token
+ *   secret login --paste [P/C]  install a pasted read-only service token (default: the folder's config)
  *   secret login --status     what this folder can read (identities and config names only);
  *                             exit 0 only when it holds no user login and cannot read a prod config
- *   options: --max-age 2160h (default 90 days; 0 = no expiry), --no-app-tokens, --no-write-tokens
+ *   options: --max-age 2160h (default 90 days; 0 = no expiry), --no-app-tokens (no deploy-spec tokens), --no-write-tokens
  *
  * A user login already scoped to exactly this folder is revoked and replaced. Logins at other scopes (the
  * global one may be another Doppler account) are left alone. Prints identities and names only, never a token.
@@ -33,9 +36,11 @@ import { spawnSync } from 'node:child_process'
 import { hostname } from 'node:os'
 import { basename } from 'node:path'
 
-import { appConfigs } from './lib/app-tokens.mjs'
-import { ensureScopeDir, me, sameWorkplace, tempLogin, tokenScopedExactlyTo, writeScope } from './lib/doppler-session.mjs'
+import { existsSync } from 'node:fs'
+
+import { ensureScopeDir, gitDir, me, sameWorkplace, scopesWithTokens, tempLogin } from './lib/doppler-session.mjs'
 import { agentEnvVar, dopplerSettings, firstError, forbiddenConfig, isInteractiveHuman, repoSettings, settingsRoot } from './lib/env.mjs'
+import { loginPlan } from './lib/login-plan.mjs'
 
 const argv = process.argv.slice(2)
 const has = (f) => argv.includes(f)
@@ -107,7 +112,7 @@ function readHidden(prompt) {
 /** Point a scope (the folder, or a write scope) at a service token (replacing an exactly-scoped user login). */
 function installScopeToken(root, token) {
   const current = me(root)
-  if (isUserToken(current) && tokenScopedExactlyTo(root)) {
+  if (isUserToken(current) && scopesWithTokens().has(root)) {
     const r = doppler(['logout', '--scope', root, '--yes'])
     console.log(r.status === 0 ? `Revoked the user login that was scoped to ${root}.` : `Could not revoke the old user login (${errorOf(r)}); continuing.`)
   }
@@ -121,46 +126,58 @@ function installScopeToken(root, token) {
 /** Prod/platform configs to probe in --status: the built-in names plus the repo's doppler.forbiddenConfigs. */
 const probeConfigs = (settings) => [...new Set(['prd', 'dev-platform', ...(Array.isArray(settings?.doppler?.forbiddenConfigs) ? settings.doppler.forbiddenConfigs : [])])]
 
-function status(root, d, settings) {
-  const id = me(root)
-  const { project, devConfig, workplace } = d
+/**
+ * What this checkout can read: the folder token, each read scope, the stored app tokens and the write tokens.
+ * 0 only when every planned token is there, none is a user login, and none reaches a prod/platform config.
+ */
+function status(root, d, settings, plan) {
+  const scoped = scopesWithTokens()
+  const configs = probeConfigs(settings)
+  let bad = false
+  let missing = false
+  /** One scope: identity, the target config, and the prod/platform configs of that project (should be no access). */
+  const check = (scope, t, what) => {
+    const id = me(scope)
+    if (!id) {
+      missing = true
+      console.log(`  ${what} ${t.project}/${t.config}: no token here. Run \`secret login\` in your own terminal.`)
+      return null
+    }
+    const kind = isUserToken(id) ? 'USER LOGIN (reads every config, prod included)' : `service token "${id.name}"`
+    const wp = d.workplace || process.env.DOPPLER_WORKPLACE?.trim()
+    const wpOk = !wp || sameWorkplace(id.workplace, wp)
+    if (isUserToken(id)) bad = true
+    const n = names(t.project, t.config, scope)
+    if (!n) missing = true
+    console.log(`  ${what} ${t.project}/${t.config}: ${n ? `readable (${n.length} names)` : 'not readable'}; ${kind}, workplace ${id.workplace.name ?? id.workplace.slug}${wpOk ? '' : " — NOT the repo's workplace"}`)
+    for (const config of configs) {
+      if (!names(t.project, config, scope)) continue
+      bad = true
+      console.log(`    ${t.project}/${config}: READABLE — this scope can reach prod or platform credentials`)
+    }
+    return n
+  }
   console.log(`Folder: ${root}`)
-  if (!id) {
-    console.log('  Doppler: not logged in here. Run `secret login` in your own terminal.')
-    return 1
+  if (plan.folder) {
+    const devNames = check(root, plan.folder, 'folder')
+    if (devNames && plan.stored.length > 0) {
+      const absent = plan.stored.filter((a) => !devNames.includes(a.name)).map((a) => a.name)
+      console.log(`  app tokens in ${plan.folder.project}/${plan.folder.config}: ${plan.stored.length - absent.length}/${plan.stored.length}${absent.length ? ` (missing: ${absent.join(', ')})` : ''}`)
+      if (absent.length) missing = true
+    }
+  } else {
+    const id = me(root)
+    if (isUserToken(id) && scoped.has(root)) {
+      bad = true
+      console.log('  folder: USER LOGIN scoped here (reads every config, prod included). Run `secret login` to replace it.')
+    } else console.log('  folder: no repo-wide config (doppler.projects only); each service config has its own token below.')
   }
-  const kind = isUserToken(id) ? 'USER LOGIN (reads every config, prod included)' : `service token "${id.name}"`
-  const wpOk = !workplace || sameWorkplace(id.workplace, workplace)
-  console.log(`  identity: ${kind}, workplace ${id.workplace.name ?? id.workplace.slug}${wpOk ? '' : " — NOT the repo's workplace"}`)
-  const devNames = names(project, devConfig, root)
-  console.log(`  ${project}/${devConfig}: ${devNames ? `readable (${devNames.length} names)` : 'not readable'}`)
-  let reachesProd = false
-  for (const config of probeConfigs(settings)) {
-    const n = names(project, config, root)
-    if (n) reachesProd = true
-    console.log(`  ${project}/${config}: ${n ? 'READABLE — this folder can reach prod or platform credentials' : 'no access (good)'}`)
+  for (const r of plan.reads) check(r.scope, r, r.path ? `${r.path}/` : 'read')
+  if (plan.writes.length > 0) {
+    const absent = plan.writes.filter((w) => !scoped.has(w.scope)).map((w) => `${w.project}/${w.config}`)
+    console.log(`  dev write tokens (secret set): ${plan.writes.length - absent.length}/${plan.writes.length}${absent.length ? ` (missing: ${absent.join(', ')})` : ''}`)
   }
-  const apps = d.appTokens ? appConfigs(root, d.appTokens) : []
-  if (devNames && apps.length > 0) {
-    const missing = apps.filter((a) => !devNames.includes(a.name)).map((a) => a.name)
-    console.log(`  app tokens in ${project}/${devConfig}: ${apps.length - missing.length}/${apps.length}${missing.length ? ` (missing: ${missing.join(', ')})` : ''}`)
-  }
-  const writes = writeTargets(d, root)
-  if (writes.length > 0) {
-    const have = writes.filter((w) => w.scope && tokenScopedExactlyTo(w.scope))
-    const missing = writes.filter((w) => !have.includes(w)).map((w) => `${w.project}/${w.config}`)
-    console.log(`  dev write tokens (secret set): ${have.length}/${writes.length}${missing.length ? ` (missing: ${missing.join(', ')})` : ''}`)
-  }
-  return isUserToken(id) || reachesProd ? 2 : 0
-}
-
-/** The dev configs this checkout gets a read/write token for: the repo's dev config and each app dev config. */
-function writeTargets(d, root) {
-  const list = [{ project: d.project, config: d.devConfig }, ...(d.appTokens ? appConfigs(root, d.appTokens).map((a) => ({ project: a.project, config: a.config })) : [])]
-  const seen = new Set()
-  return list
-    .filter((t) => !seen.has(`${t.project}/${t.config}`) && seen.add(`${t.project}/${t.config}`))
-    .map((t) => ({ ...t, scope: writeScope(t.project, t.config) }))
+  return bad ? 2 : missing ? 1 : 0
 }
 
 async function main() {
@@ -168,11 +185,20 @@ async function main() {
   const settings = repoSettings(root)
   const d = dopplerSettings(settings)
   const where = settingsRoot(settings) ? `${settingsRoot(settings)}/fleet.config.json` : 'fleet.config.json (none found)'
-  if (!d.project) die(`no doppler.project in ${where}: name the Doppler project agents read here (and doppler.devConfig, default "dev").`)
-  if (forbiddenConfig(settings).test(d.devConfig)) die(`doppler.devConfig is "${d.devConfig}", which is a prod or platform config; refusing.`)
+  if (!d.project && d.projects.length === 0) {
+    die(`no doppler.project or doppler.projects in ${where}: name the Doppler project agents read here (and doppler.devConfig, default "dev"), or list one project/config per service in doppler.projects.`)
+  }
+  if (d.project && forbiddenConfig(settings).test(d.devConfig)) die(`doppler.devConfig is "${d.devConfig}", which is a prod or platform config; refusing.`)
+  const plan = loginPlan(root, d, settings, { gitDir: gitDir(root) ?? undefined })
+  if (has('--no-app-tokens')) {
+    const skip = new Set(plan.reads.filter((r) => r.fromSpec).map((r) => `${r.project}/${r.config}`))
+    plan.reads = plan.reads.filter((r) => !r.fromSpec)
+    plan.writes = plan.writes.filter((w) => !skip.has(`${w.project}/${w.config}`))
+  }
+  if (plan.refused.length > 0) die(`doppler.projects names a prod or platform config (${plan.refused.map((p) => `${p.project}/${p.config}`).join(', ')}); refusing. List dev configs only.`)
   const workplace = process.env.DOPPLER_WORKPLACE?.trim() || d.workplace
 
-  if (has('--status')) process.exit(status(root, d, settings))
+  if (has('--status')) process.exit(status(root, d, settings, plan))
 
   if (has('--human') || has('--user')) {
     die("there is no human-login mode: a checkout never holds the human's Doppler user login (it reads prod). For prod secrets use the Doppler dashboard, or a terminal outside any checkout.", 2)
@@ -186,19 +212,34 @@ async function main() {
   const maxAge = opt('--max-age', '2160h')
   const ageArgs = maxAge && maxAge !== '0' ? ['--max-age', maxAge] : []
   const tokenLabel = `${d.tokenLabel}-${hostname().split('.')[0]}-${basename(root)}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+  /** Read targets in install order: the folder's config, then each read scope. */
+  const readTargets = [...(plan.folder ? [{ ...plan.folder, scope: root, path: '.' }] : []), ...plan.reads]
+  /** A git-dir scope is made here; a `path` scope must already be a folder in the checkout. */
+  const scopeReady = (t) => {
+    if (t.scope === root) return true
+    if (!t.path) return ensureScopeDir(t.scope), true
+    if (existsSync(t.scope)) return true
+    console.log(`Skipped ${t.project}/${t.config}: its path ${t.path} is not a folder in this checkout.`)
+    return false
+  }
 
   if (has('--paste')) {
-    console.log(`Create a READ-ONLY service token for ${d.project}/${d.devConfig} in the Doppler dashboard (Access: read), then paste it.`)
-    const token = readHidden(`${d.project}/${d.devConfig} service token: `)
+    const pick = opt('--paste', '')
+    const t = pick && !pick.startsWith('--') ? readTargets.find((r) => `${r.project}/${r.config}` === pick) : readTargets[0]
+    if (!t) die(`nothing to paste for "${pick}": pick one of ${readTargets.map((r) => `${r.project}/${r.config}`).join(', ')}.`)
+    console.log(`Create a READ-ONLY service token for ${t.project}/${t.config} in the Doppler dashboard (Access: read), then paste it.`)
+    const token = readHidden(`${t.project}/${t.config} service token: `)
     if (!/^dp\.st\./.test(token)) die('that is not a Doppler service token (dp.st.…); nothing changed.')
-    installScopeToken(root, token)
-    process.exit(status(root, d, settings) === 0 ? 0 : 1)
+    if (!scopeReady(t)) process.exit(1)
+    installScopeToken(t.scope, token)
+    process.exit(status(root, d, settings, plan) === 0 ? 0 : 1)
   }
 
   // ------------------------------------------------------------ temporary user session
+  const approve = plan.folder ? `${plan.folder.project}/${plan.folder.config}` : `${plan.reads.length} service config`
   let session
   try {
-    session = tempLogin({ workplace, approve: `mint this checkout's ${d.project}/${d.devConfig} service tokens`, log: (m) => console.log(m) })
+    session = tempLogin({ workplace, approve: `mint this checkout's ${approve} service tokens`, log: (m) => console.log(m) })
   } catch (error) {
     die(`${error instanceof Error ? error.message : String(error)} Nothing was installed.`)
   }
@@ -212,26 +253,30 @@ async function main() {
       if (!/^dp\.st\./.test(token)) throw new Error(`unexpected token format from doppler for ${project}/${config}`)
       return token
     }
-    // 1. <project>/<devConfig> token for this folder.
-    installScopeToken(root, create(d.project, d.devConfig, tokenLabel))
-    console.log(`Installed a read-only ${d.project}/${d.devConfig} service token "${tokenLabel}" for ${root}.`)
+    // 1. Read-only tokens: the folder's config at the folder, each service config at its own scope.
+    for (const t of readTargets) {
+      if (!scopeReady(t)) continue
+      installScopeToken(t.scope, create(t.project, t.config, tokenLabel))
+      const at = t.scope === root ? root : t.path ? t.path : "a read scope in this checkout's git dir"
+      console.log(`Installed a read-only ${t.project}/${t.config} service token "${tokenLabel}" for ${at}.`)
+    }
 
-    // 2. Optional app dev tokens, stored in <project>/<devConfig> (once).
-    if (d.appTokens && !has('--no-app-tokens')) {
-      const present = new Set(namesWith(d.project, d.devConfig, tmpDoppler) ?? [])
-      for (const app of appConfigs(root, d.appTokens)) {
+    // 2. Optional app dev tokens, stored in the folder's dev config (once). Only with doppler.project.
+    if (plan.folder && plan.stored.length > 0 && !has('--no-app-tokens')) {
+      const { project, config } = plan.folder
+      const present = new Set(namesWith(project, config, tmpDoppler) ?? [])
+      for (const app of plan.stored) {
         if (present.has(app.name)) continue
         const token = create(app.project, app.config, `${d.tokenLabel}-${app.project}-${app.config}`)
-        const set = tmpDoppler(['secrets', 'set', app.name, '--project', d.project, '--config', d.devConfig, '--silent'], { input: token, stdio: ['pipe', 'ignore', 'pipe'] })
-        if (set.status !== 0) throw new Error(`storing ${app.name} in ${d.project}/${d.devConfig} failed: ${errorOf(set)}`)
-        console.log(`Stored ${app.name} (read-only ${app.project}/${app.config}) in ${d.project}/${d.devConfig}.`)
+        const set = tmpDoppler(['secrets', 'set', app.name, '--project', project, '--config', config, '--silent'], { input: token, stdio: ['pipe', 'ignore', 'pipe'] })
+        if (set.status !== 0) throw new Error(`storing ${app.name} in ${project}/${config} failed: ${errorOf(set)}`)
+        console.log(`Stored ${app.name} (read-only ${app.project}/${app.config}) in ${project}/${config}.`)
       }
     }
 
     // 3. Read/write tokens for the dev configs, one per write scope in this checkout's git dir.
     if (!has('--no-write-tokens')) {
-      for (const w of writeTargets(d, root)) {
-        if (!w.scope) continue
+      for (const w of plan.writes) {
         ensureScopeDir(w.scope)
         installScopeToken(w.scope, create(w.project, w.config, `${tokenLabel}-write`, 'read/write'))
         console.log(`Installed a read/write ${w.project}/${w.config} token for \`secret set|create|delete\` (write scope in this checkout's git dir).`)
@@ -240,7 +285,7 @@ async function main() {
   } finally {
     session.close()
   }
-  process.exit(status(root, d, settings) === 0 ? 0 : 1)
+  process.exit(status(root, d, settings, plan) === 0 ? 0 : 1)
 }
 
 main().catch((error) => die(error instanceof Error ? error.message : String(error)))

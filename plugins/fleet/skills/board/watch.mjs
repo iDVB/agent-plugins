@@ -17,6 +17,7 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { boardSettings, findConfig } from './lib/config.mjs'
+import { hasFilters, matches } from './lib/filters.mjs'
 import { ghTransport } from './lib/github.mjs'
 import { isOwnWrite, ownWritesPath, readOwnWrites } from './lib/own-writes.mjs'
 import { checkReplies, readPublicKey, repliesPath } from './lib/replies.mjs'
@@ -106,7 +107,10 @@ export async function check(
     const seen = s.seen?.[it.number]
     if (seen && seen >= it.updated_at) continue
     const onBoard = ours.has(it.number)
-    const labelled = it.labels?.some((l) => labels.has(l.name))
+    // Under the labels (or, with none, the --project filter's), and passing the state's filters.
+    const labelled =
+      (labels.size ? it.labels?.some((l) => labels.has(l.name)) : Boolean(s.filters?.label)) &&
+      (!hasFilters(s.filters) || matches(it, s.filters))
     // The refresher may draw a new card before this poll sees it, so on the board or not, it is still NEW.
     const isNew = labelled && !seen && it.created_at >= since
     if (!onBoard && !isNew) continue

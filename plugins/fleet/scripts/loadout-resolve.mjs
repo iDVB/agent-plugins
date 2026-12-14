@@ -30,7 +30,7 @@ const LAYER_KEYS = {
   repo: ['use', 'roles', 'add', 'trim', 'never', 'catalog', 'define', 'portal', 'browser', 'memory', 'env', 'rules'],
   tree: ['use', 'add', 'trim', 'browser', 'memory', 'env', 'rules'],
 }
-const DEF_KEYS = ['describe', 'when', 'cost', 'extends', 'add', 'trim', 'browser', 'memory', 'env', 'spawn', 'asks', 'rules']
+const DEF_KEYS = ['describe', 'when', 'cost', 'extends', 'add', 'trim', 'browser', 'memory', 'env', 'spawn', 'zones', 'asks', 'rules']
 
 // ---------- reading ----------
 
@@ -59,13 +59,15 @@ export function treeRoot(start) {
 
 /**
  * Read every layer from disk. Missing files are fine (an empty layer); unreadable ones are errors.
- * @returns {{ layers: object, defs: Map<string, {def: object, layer: string, file: string}>, files: object, errors: string[] }}
+ * @returns {{ layers: object, defs: Map<string, {def: object, layer: string, file: string}>, files: object, errors: string[], zoneNames: Set<string> }}
  */
 export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = FLEET_ROOT } = {}) {
   const errors = []
   const files = {}
   const layers = { base: {}, user: {}, repo: {}, tree: {}, session: {} }
   const defs = new Map()
+  // zone names the guard knows (top-level `zones` in the user and repo config, #258), for doctor
+  const zoneNames = new Set()
   const define = (name, def, layer, file) => {
     if (!NAME.test(name)) return errors.push(`${file}: loadout name "${name}" must be kebab-case`)
     if (name === 'base') return errors.push(`${file}: "base" is reserved for the base layer`)
@@ -85,7 +87,9 @@ export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = 
   const userFile = join(home, '.config', 'fleet', 'config.json')
   if (existsSync(userFile)) {
     files.user = userFile
-    layers.user = obj(readJson(userFile, errors)?.loadouts)
+    const cfg = readJson(userFile, errors)
+    layers.user = obj(cfg?.loadouts)
+    for (const z of Object.keys(obj(cfg?.zones))) zoneNames.add(z)
   }
   for (const [name, def] of Object.entries(obj(layers.user.define))) define(name, def, 'user', userFile)
   const userDir = join(home, '.config', 'fleet', 'loadouts')
@@ -99,7 +103,9 @@ export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = 
   const repoFile = findRepoConfig(cwd)
   if (repoFile) {
     files.repo = repoFile
-    layers.repo = obj(readJson(repoFile, errors)?.loadouts)
+    const cfg = readJson(repoFile, errors)
+    layers.repo = obj(cfg?.loadouts)
+    for (const z of Object.keys(obj(cfg?.zones))) zoneNames.add(z)
   }
   for (const [name, def] of Object.entries(obj(layers.repo.define))) define(name, def, 'repo', repoFile)
 
@@ -108,7 +114,7 @@ export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = 
     files.tree = join(root, TREE_FILE)
     layers.tree = readJson(files.tree, errors) ?? {}
   }
-  return { layers, defs, files, errors }
+  return { layers, defs, files, errors, zoneNames }
 }
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
@@ -194,6 +200,7 @@ export function validate({ layers, defs }) {
     for (const key of ['add', 'trim']) if (def[key] !== undefined) checkItems(def[key], `${where}.${key}`, errors)
     checkScalars(def, where, errors)
     if (def.spawn !== undefined && !(Array.isArray(def.spawn) && def.spawn.every((s) => typeof s === 'string'))) errors.push(`${where}.spawn: a list of loadout names`)
+    if (def.zones !== undefined && !(Array.isArray(def.zones) && def.zones.every((z) => typeof z === 'string' && /^[\w-]+$/.test(z)))) errors.push(`${where}.zones: a list of zone names`)
     if (def.asks !== undefined && !(Array.isArray(obj(def.asks).from) && def.asks.from.every((s) => typeof s === 'string'))) errors.push(`${where}.asks: { "from": ["coordinator" | "*" | <loadout>] }`)
     for (const parent of list(def.extends)) if (parent !== 'base' && !defs.has(parent)) errors.push(`${where}: extends unknown loadout "${parent}"`)
   }
@@ -329,6 +336,8 @@ export function resolveLoadout(loaded, session = {}) {
     env: scalars.env,
     rulesExclude: scalars.rulesExclude,
     spawn: chain.reduce((acc, c) => (Array.isArray(c.def.spawn) ? c.def.spawn : acc), []),
+    // zones (#258) the session holds: every loadout in the chain and each add-on adds its own (`dev+mail` holds mail)
+    zones: [...new Set(chain.flatMap((c) => (Array.isArray(c.def.zones) ? c.def.zones : [])))],
     asks: { from: chain.reduce((acc, c) => (Array.isArray(obj(c.def.asks).from) ? c.def.asks.from : acc), ['coordinator']) },
     describe: chain.findLast?.((c) => c.def.describe)?.def.describe ?? null,
     catalog,

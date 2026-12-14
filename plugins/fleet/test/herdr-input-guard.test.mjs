@@ -109,3 +109,42 @@ describe('decide', () => {
     assert.equal(bash('herdr agent prompt coord "x"', HERDR, broken).verdict, 'allow')
   })
 })
+
+describe('Codex shell payloads (#266)', () => {
+  const codex = (toolName, toolInput) =>
+    decide({ toolName, toolInput, env: HERDR, isFocused: focusedSet('coord') })
+  it('exec_command with cmd as a string or a zsh -lc argv', () => {
+    assert.equal(
+      codex('exec_command', { cmd: 'herdr agent prompt coord "hi"', workdir: '/x' }).verdict,
+      'deny',
+    )
+    assert.equal(
+      codex('exec_command', { cmd: ['zsh', '-lc', 'herdr pane send-text coord "x"'] }).verdict,
+      'deny',
+    )
+    assert.equal(
+      codex('exec_command', { cmd: ['herdr', 'agent', 'prompt', 'coord', 'hi there'] }).verdict,
+      'deny',
+    )
+    assert.equal(codex('exec_command', { cmd: 'herdr agent prompt other "hi"' }).verdict, 'allow')
+  })
+  it('shell, local_shell and unified_exec read command the same way', () => {
+    for (const tool of ['shell', 'local_shell', 'unified_exec', 'container.exec'])
+      assert.equal(
+        codex(tool, { command: ['bash', '-c', 'herdr agent prompt coord x'] }).verdict,
+        'deny',
+        tool,
+      )
+  })
+  it('write_stdin: text typed into a running shell is checked', () => {
+    assert.equal(
+      codex('write_stdin', { session_id: 1, chars: 'herdr agent prompt coord "x"\n' }).verdict,
+      'deny',
+    )
+    assert.equal(codex('write_stdin', { session_id: 1, chars: 'ls\n' }).verdict, 'allow')
+  })
+  it('an unreadable payload or another tool passes (a workflow rule, not a security boundary)', () => {
+    assert.equal(codex('exec_command', { cmd: { weird: true } }).verdict, 'allow')
+    assert.equal(codex('apply_patch', { command: 'herdr agent prompt coord x' }).verdict, 'allow')
+  })
+})

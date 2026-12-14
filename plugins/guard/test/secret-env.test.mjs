@@ -53,7 +53,7 @@ test('forbidden configs: prod and platform built in, the repo can add names', ()
 test('doppler settings from fleet.config.json, with defaults', () => {
   assert.deepEqual(
     { ...dopplerSettings({}), appTokens: null },
-    { project: null, devConfig: 'dev', workplace: null, appTokens: null, tokenLabel: 'local' },
+    { project: null, devConfig: 'dev', projects: [], workplace: null, appTokens: null, tokenLabel: 'local' },
   )
   const d = dopplerSettings({ doppler: { project: 'shared', devConfig: 'dev2', workplace: 'acme' } })
   assert.equal(d.project, 'shared')

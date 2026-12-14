@@ -12,8 +12,7 @@ import { labelsForFiles } from './config.mjs'
  *         "paths": ["apps/api/**"],              files that belong to it (globs: ** any depth, * within a folder)
  *         "label": "api",                        optional: its label (default: the name)
  *         "option": "API",                       optional: its option in the Project field (default: the name)
- *         "reviewUrl": "https://{stage}.api.example.test",   optional: where a stage deploy is reviewed
- *         "owners": ["login"]                    optional: who owns it (list --owner)
+ *         "reviewUrl": "https://{stage}.api.example.test"   optional: where a stage deploy is reviewed
  *       }
  *     }
  *   }
@@ -30,7 +29,6 @@ export function projectSettings(board = {}) {
     label: p?.label ?? name,
     option: p?.option ?? name,
     reviewUrl: p?.reviewUrl ?? null,
-    owners: [p?.owners ?? []].flat().map(String),
   }))
   return {
     configured: projects.length > 0,

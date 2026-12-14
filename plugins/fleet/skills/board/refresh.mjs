@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { boardSettings, findConfig, keyOf } from './lib/config.mjs'
+import { matches } from './lib/filters.mjs'
 import { createClient, ghTransport } from './lib/github.mjs'
 import { patchState, readState } from './lib/state.mjs'
 import { createTrust, isTrustedRole, oneLine } from './lib/trust.mjs'
@@ -36,6 +37,7 @@ export function buildGroups(
     statusKey = () => null,
     ghReplies = {},
     unverifiedLabels = [],
+    filters = {},
   },
 ) {
   const unverified = new Set(unverifiedLabels)
@@ -43,7 +45,10 @@ export function buildGroups(
   const mine = items.filter((i) => !repo || i.repo?.toLowerCase() === repo.toLowerCase())
   const byN = new Map(mine.map((i) => [i.number, i]))
   const shown = mine.filter(
-    (i) => i.open && (!want.size || i.labels.some((l) => want.has(l)) || notes[i.number]),
+    (i) =>
+      i.open &&
+      (((!want.size || i.labels.some((l) => want.has(l))) && matches(i, filters)) ||
+        notes[i.number]),
   )
   // A note on a card that isn't on the board (a PR, another repo's issue) still shows; one on a closed card doesn't.
   const offBoard = Object.keys(notes)
@@ -121,6 +126,7 @@ export async function refreshOnce(
     groups = buildGroups(items, {
       repo,
       labels: cur.labels ?? [],
+      filters: cur.filters ?? {},
       notes: cur.notes ?? {},
       roles,
       statusKey: (name) => keyOf(project.status.options, name, statusOverrides),

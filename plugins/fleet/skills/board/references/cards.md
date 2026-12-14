@@ -9,9 +9,9 @@ Read on demand from the `board` skill. `board --help` lists every command and fl
 | `board move <n>... --to <status>`                                                       | `todo`, `building`, `landed`, `fixRequested`, `banked`, `done` or a column name. `done` closes the issue.                                                                                                                                                          |
 | `board comment <n> --body T`                                                            | Comment with the agent footer. `--body-file -` reads stdin.                                                                                                                                                                                                        |
 | `board verdict <n> --pass\|--fail [--stage s] [--body T]`                               | Tester's result: pass → Done (closed); fail → Fix requested.                                                                                                                                                                                                       |
-| `board land <n>... --stage s [--sha] [--url https://…]`                                 | Only after the deploy is live: → Landed, a review link, back to the reporter (others unassigned).                                                                                                                                                                  |
+| `board land <n>... --stage s [--sha] [--url https://…]`                                 | Only after the deploy is live: → Landed, a review link, back to the reporter (others unassigned). Without `--url`, each card's project (`board.projects`, by label) gives its own `reviewUrl` for the stage.                                                       |
 | `board hold <n> --reason T`                                                             | Park a card for a person (hold label + comment).                                                                                                                                                                                                                   |
-| `board list [--label a,b] [--status s] [--json]`                                        | Open cards on the board, titles fenced.                                                                                                                                                                                                                            |
+| `board list [--label a,b] [--status s] [--json]`                                        | Open cards on the board, titles fenced. `--project p`, `--owner u` (`@me`), `--not-owner u`, `--unclaimed` narrow it.                                                                                                                                              |
 | `board resolve --files a,b \| --url U \| --changed [--base b]`                          | The owning project(s): of those files, of a review URL (and its stage), or of everything this branch changed (`board.baseBranch`, default `main`). Without `board.projects`: the label rule.                                                                       |
 | `board init [--dry-run]`                                                                | Checks the board's Project field and options (a person adds missing ones in the board's settings: exit 2 names them) and creates each project's label.                                                                                                             |
 | `board form [--name N] [--label L]`                                                     | Prints a GitHub issue form (YAML) with the Project dropdown, for `.github/ISSUE_TEMPLATE/`. Writes nothing.                                                                                                                                                        |
@@ -26,7 +26,7 @@ Read on demand from the `board` skill. `board --help` lists every command and fl
   column (`{"fixRequested": "Todo"}`).
 - **Projects (multi-project boards):** `board.projects` in `fleet.config.json` maps each project to its files and
   more: `{ "api": { "paths": ["apps/api/**"], "label": "api", "option": "API", "reviewUrl":
-"https://{stage}.api.example.test", "owners": ["login"] } }` (`label` and `option` default to the name). A card
+"https://{stage}.api.example.test" } }` (`label` and `option` default to the name). A card
   has one project: `board file --project api`, or `--files` inside one project, adds its label and sets the board's
   single-select Project field (`board.projectField`, default `Project`) to its option. A board without the field
   or option still gets the card, with a warning to run `board init`. Unset: projects are labels, as before.
@@ -61,3 +61,22 @@ Read on demand from the `board` skill. `board --help` lists every command and fl
 - **Hold:** a card from someone without write access that asks for CI, build, dependency, secrets or permission
   changes is parked with `board hold <n> --reason …` (`read` says so). Held cards (`agent:hold`, or
   `board.holdLabel`) aren't claimed or reported as NEW; a person decides first.
+
+## Landing from CI
+
+A deploy workflow can land cards once a branch deploy is live: a step after the deploy step that calls `board land`
+with the cards the branch's commits name. An example for the repo's own workflow (fleet ships no workflow):
+
+```yaml
+- name: Land the branch's cards
+  if: success()
+  env:
+    GH_TOKEN: ${{ secrets.BOARD_TOKEN }} # writes issues and the project board
+    STAGE: ${{ env.STAGE }}
+  run: |
+    cards=$(git log --format=%B origin/main..HEAD | grep -oE '#[0-9]+' | tr -d '#' | sort -un)
+    [ -z "$cards" ] || node path/to/fleet/bin/board land $cards --stage "$STAGE" --sha "$GITHUB_SHA"
+```
+
+Check out with `fetch-depth: 0` so the log reaches main. Without `agent-gh` on the runner, `board` writes as the
+token's account. With `board.projects` each card gets its own project's review URL; pass `--url` to give one for all.

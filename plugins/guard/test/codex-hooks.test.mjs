@@ -13,12 +13,19 @@ const PRE = join(GUARD, 'secret-guard', 'pretooluse.mjs')
 const POST = join(GUARD, 'secret-guard', 'posttooluse.mjs')
 const TOKEN = `ghp_${'A1b2C3d4'.repeat(5)}` // a fake GitHub token shape
 
+/**
+ * This process's env without the caller's loadout markers. A runner started on a loadout carries FLEET_MCP, which
+ * would deny every `mcp__` tool outside its list; hook runs judge as a hand-started session (#258).
+ */
+const CLEAN_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^FLEET_(?:LOADOUT|LOADOUT_HOOKS|SPAWN|ZONES|MCP)$/.test(k)))
+
 /** The hook's JSON answer, or {} when it exits silently (no objection). */
 function run(script, event, harness) {
   const args = harness ? [script, '--harness', harness] : [script]
   const out = execFileSync(process.execPath, args, {
     input: JSON.stringify(event),
     encoding: 'utf8',
+    env: CLEAN_ENV,
   })
   return out.trim() === '' ? {} : JSON.parse(out)
 }
@@ -234,7 +241,7 @@ describe('hooks/codex.json', () => {
     const out = execFileSync(
       'sh',
       [join(GUARD, 'secret-guard', 'selftest.sh'), '--harness', 'codex'],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: CLEAN_ENV },
     )
     assert.equal(out, '')
   })

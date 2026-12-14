@@ -32,7 +32,7 @@
         ]
       },
       {
-        "matcher": "^Bash$",
+        "matcher": "^(Bash|exec_command|shell|local_shell|unified_exec|container\\.exec|write_stdin)$",
         "hooks": [
           {
             "type": "command",

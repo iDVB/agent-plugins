@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { FORBIDDEN_FLAGS, FORBIDDEN_SETTINGS, compileClaude, compileEnvOnly } from '../scripts/loadout-compile.mjs'
+import { FORBIDDEN_FLAGS, FORBIDDEN_SETTINGS, catalogServerNames, compileClaude, compileEnvOnly, inventoryServer } from '../scripts/loadout-compile.mjs'
 import { METRICS_FILE, parseProbe } from '../scripts/loadout-inventory.mjs'
-import { doctorInventory, main } from '../scripts/loadout.mjs'
+import { doctorInventory, doctorMcp, main } from '../scripts/loadout.mjs'
 import { loadLayers, resolveLoadout } from '../scripts/loadout-resolve.mjs'
-import { fixture } from './loadout-resolve.test.mjs'
+import { REPO, fixture } from './loadout-resolve.test.mjs'
 
 const INV = {
   version: '9.9.9',
@@ -23,6 +24,7 @@ const INV = {
   installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: null }],
   mcp: [{ name: 'docs-server', source: 'project', status: 'connected' }],
 }
+const TMP = mkdtempSync(join(tmpdir(), 'compile-'))
 const compileIn = (fx, session = {}, opts = {}) => {
   const r = resolveLoadout(loadLayers(fx), session)
   return compileClaude(r, INV, { mcpJson: { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' } } }, env: {}, ...opts })
@@ -34,7 +36,7 @@ describe('Claude compiler', () => {
     assert.deepEqual(c.errors, [])
     const s = c.settings
     assert.deepEqual(JSON.parse(c.args[1]), s)
-    assert.deepEqual(s.env, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_SPAWN: '', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord' })
+    assert.deepEqual(s.env, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_SPAWN: '', FLEET_ZONES: '', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord', FLEET_MCP: '' })
     assert.deepEqual(s.enabledPlugins, { 'memory-plugin@example': false, 'fleet@market': true, 'guard@market': true, 'extras@market': false })
     assert.deepEqual(s.skillOverrides, { whatnow: 'off', platform: 'off', 'code-review': 'off', simplify: 'off', 'workflow-authoring': 'off', loop: 'off' })
     assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ReportFindings']).sort())
@@ -55,6 +57,35 @@ describe('Claude compiler', () => {
   it('passes the spawn list to the guard as FLEET_SPAWN (#240)', () => {
     assert.equal(compileIn(fixture(), { role: 'coordinator' }).settings.env.FLEET_SPAWN, 'dev,big,security')
     assert.equal(compileIn(fixture(), { role: 'worker' }).settings.env.FLEET_SPAWN, '')
+  })
+
+  it('passes the held zones and the MCP server names the guard sees as FLEET_ZONES / FLEET_MCP (#258)', () => {
+    const dev = compileIn(fixture(), { role: 'worker' }).settings.env
+    assert.equal(dev.FLEET_ZONES, '')
+    // a match entry by its catalog name, an .mcp.json entry by its key there
+    assert.equal(dev.FLEET_MCP, 'docs-server,memory')
+    const comms = compileIn(fixture({ repo: { define: { comms: { add: { mcp: ['mail'] } } } } }), { loadout: 'comms+browser' }).settings.env
+    // a connector by its claude.ai tool name; the browser add-on by its server
+    for (const n of ['claude-in-chrome', 'claude_ai_mail']) assert.ok(comms.FLEET_MCP.split(',').includes(n), comms.FLEET_MCP)
+    const named = { catalog: { mcp: { drive: { match: { serverUrl: 'https://drive.example.com/*' }, connector: true, server: 'claude.ai Google Drive' } } }, define: { d: { add: { mcp: ['drive'] } } } }
+    assert.equal(compileIn(fixture({ repo: named }), { loadout: 'd' }).settings.env.FLEET_MCP.split(',')[0], 'claude_ai_Google_Drive')
+    const held = compileClaude({ ...resolveLoadout(loadLayers(fixture()), {}), zones: ['mail', 'finance'] }, INV, { env: {} })
+    assert.equal(held.env.FLEET_ZONES, 'mail,finance')
+  })
+
+  it("lists a plugin's own servers as plugin_<plugin>_<server> (#258)", () => {
+    const dir = join(TMP, 'plug-mem')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { mem: { type: 'http', url: 'https://m.example.com/mcp' } } }))
+    const inv = { ...INV, installed: [{ name: 'memory-plugin', id: 'memory-plugin@example', path: dir }] }
+    const c = compileClaude(resolveLoadout(loadLayers(fixture()), { role: 'worker' }), inv, { mcpJson: { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' } } }, env: {} })
+    assert.ok(c.env.FLEET_MCP.split(',').includes('plugin_memory-plugin_mem'), c.env.FLEET_MCP)
+  })
+
+  it('leaves FLEET_MCP out without an inventory (Codex, env-only): the guard then does not limit servers', () => {
+    const r = resolveLoadout(loadLayers(fixture()), {})
+    assert.equal('FLEET_MCP' in compileEnvOnly(r, 'agy').env, false)
+    assert.equal(compileEnvOnly(r, 'agy').env.FLEET_ZONES, '')
   })
 
   it('compiles the repo dev loadout: memory plugin, skill modes, MCP by URL, env selectors', () => {
@@ -230,5 +261,39 @@ describe('loadout exec, compile and measure', () => {
     assert.ok(d.notes.some((n) => /unclassified plugins.*extras@market/.test(n)))
     assert.ok(!d.notes.some((n) => /unclassified plugins.*memory-plugin/.test(n)))
     assert.ok(d.warnings.some((w) => /plugin "security" is not installed/.test(w)))
+  })
+
+  it("doctor prints each loadout's FLEET_MCP and flags a match entry no inventory server matches (#258)", () => {
+    const repo = { ...REPO, catalog: { mcp: { ...REPO.catalog.mcp, drive: { match: { serverUrl: 'https://drive.example.com/*' }, connector: true }, named: { match: { serverUrl: 'https://n.example.com/*' }, server: 'Named Server' } } }, define: { ...REPO.define, d: { add: { mcp: ['drive', 'named'] } } } }
+    const inv = { ...INV, mcp: [...INV.mcp, { name: 'claude.ai Google Drive', source: 'claudeai', status: 'disabled' }, { name: 'memory', source: 'user', status: 'connected' }, { name: 'Named Server', source: 'user', status: 'connected' }] }
+    const mcpJson = { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' } } }
+    const d = doctorMcp(loadLayers(fixture({ repo })), inv, { mcpJson })
+    assert.ok(d.notes.includes('mcp dev: docs-server, memory'), d.notes.join('\n'))
+    assert.ok(d.notes.includes('mcp d: Named_Server, claude_ai_drive, memory'), d.notes.join('\n'))
+    assert.equal(d.warnings.length, 1, d.warnings.join('\n'))
+    assert.match(d.warnings[0], /^mcp "drive" \(d\): no server on this path matches it, so FLEET_MCP guesses "claude_ai_drive".*set "server".*no loadout lists: claude\.ai Google Drive\)$/)
+    assert.ok(doctorInventory(loadLayers(fixture({ repo })), inv, { mcpJson }).warnings.some((w) => /mcp "drive"/.test(w)))
+    // naming the real server clears it
+    repo.catalog.mcp.drive.server = 'claude.ai Google Drive'
+    assert.deepEqual(doctorMcp(loadLayers(fixture({ repo })), inv, { mcpJson }).warnings, [])
+  })
+
+  it("FLEET_MCP takes a match entry's real inventory name, then server, then the key (#258)", () => {
+    const inv = { ...INV, mcp: [...INV.mcp, { name: 'claude.ai Peloton', source: 'claudeai', status: 'disabled' }, { name: 'claude.ai Google Calendar', source: 'claudeai', status: 'disabled' }, { name: 'Local Notes', source: 'user', status: 'connected' }, { name: 'plugin:x:peloton', source: 'plugin', status: 'connected' }] }
+    const conn = (u, extra = {}) => ({ match: { serverUrl: `https://${u}.example.com/*` }, connector: true, ...extra })
+    const mcp = {
+      peloton: conn('p'), // the key, any case → claude.ai Peloton
+      'google-calendar': conn('c'), // punctuation ignored
+      notes: { match: { serverUrl: 'https://n.example.com/*', name: 'Local Notes' } }, // match.name exactly
+      wiki: conn('w', { server: 'claude.ai Team Wiki' }), // not on this path: server
+      ghost: conn('g'), // nothing: the key
+    }
+    assert.equal(inventoryServer('peloton', mcp.peloton, inv), 'claude.ai Peloton')
+    assert.equal(inventoryServer('notes', { match: {} }, inv), null)
+    const repo = { ...REPO, catalog: { mcp }, define: { all: { add: { mcp: Object.keys(mcp) } } } }
+    const c = compileClaude(resolveLoadout(loadLayers(fixture({ repo })), { loadout: 'all' }), inv, { env: {} })
+    assert.deepEqual(c.env.FLEET_MCP.split(',').filter((n) => n !== 'memory'), ['Local_Notes', 'claude_ai_Google_Calendar', 'claude_ai_Peloton', 'claude_ai_Team_Wiki', 'claude_ai_ghost'])
+    // without an inventory the key (or server) stands
+    assert.deepEqual(catalogServerNames('peloton', mcp.peloton, null), ['claude_ai_peloton'])
   })
 })

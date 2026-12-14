@@ -28,6 +28,8 @@
  *
  * Defaults come from the repo's fleet.config.json `doppler` block: `project` (else $DOPPLER_PROJECT, else
  * the folder's own Doppler setup), `devConfig` (default `dev`) and `workplace` (for the temporary login).
+ * A repo with a Doppler project per service lists `projects` instead: the default is the pair whose `path` holds
+ * the current folder, and a read of a listed pair uses that pair's read-only token from `secret login`.
  *
  * The one rule this file must never break: a secret value may live in memory, may be handed to a child
  * process, and may be hashed, but it is never written to stdout, stderr, a file, an argv, or an env var of
@@ -39,14 +41,18 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { dopplerShape, tempLogin, tokenScopedExactlyTo, writeScope } from './lib/doppler-session.mjs'
-import { agentEnvVar, dopplerSettings, firstError, forbiddenConfig, isCI, isInteractiveHuman, repoSettings } from './lib/env.mjs'
+import { dopplerShape, scopesWithTokens, tempLogin, tokenScopedExactlyTo, writeScope } from './lib/doppler-session.mjs'
+import { agentEnvVar, dopplerSettings, firstError, forbiddenConfig, isCI, isInteractiveHuman, repoSettings, settingsRoot } from './lib/env.mjs'
+import { defaultPair, readArgs } from './lib/login-plan.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REDACTOR = join(HERE, '..', 'secret-guard', 'redact.mjs')
 const SETTINGS = repoSettings()
 const DOPPLER = dopplerSettings(SETTINGS)
 const FORBIDDEN = forbiddenConfig(SETTINGS)
+const ROOT = settingsRoot(SETTINGS)
+/** The default project/config: doppler.project, else the doppler.projects pair for this folder (login-plan.mjs). */
+const PAIR = defaultPair(DOPPLER, ROOT)
 
 const argv = process.argv.slice(2)
 const cmd = argv.shift()
@@ -101,7 +107,16 @@ const label = (project, config) => (project || config ? `${project ?? '(folder)'
 const NOT_FOUND = /Could not find requested secret/i
 /** Which Doppler credential a call uses: extra args (`--scope …`) and env (a temp DOPPLER_CONFIG_DIR). */
 const AMBIENT = { args: [], env: process.env, hint: '' }
-function getValue(name, project, config, session = AMBIENT) {
+/** Scopes holding a token, read once, only in a repo that may have per-service read tokens. */
+let SCOPED
+/** The credential for a read of project/config: its own read token when `secret login` installed one, else the folder's. */
+function readSession(project, config) {
+  if (DOPPLER.project && DOPPLER.projects.length === 0) return AMBIENT
+  SCOPED ??= scopesWithTokens()
+  const args = readArgs(project, config, DOPPLER, ROOT, SCOPED)
+  return args.length ? { ...AMBIENT, args } : AMBIENT
+}
+function getValue(name, project, config, session = readSession(project, config)) {
   const r = spawnSync('doppler', ['secrets', 'get', name, '--plain', ...where(project, config), ...session.args], { encoding: 'utf8', env: session.env })
   if (r.error) return { ok: false, missing: false, error: `doppler did not run (${r.error.code ?? r.error.message})` }
   if (r.status !== 0) {
@@ -142,7 +157,10 @@ function refuseLocalProd(project, config) {
 /** Default config: the dev config for the repo's project (or any project), unless the env names one. */
 function defaultConfig(project) {
   if (process.env.DOPPLER_CONFIG) return process.env.DOPPLER_CONFIG
-  return project ? DOPPLER.devConfig : null
+  if (!project) return null
+  if (project === DOPPLER.project) return DOPPLER.devConfig
+  if (PAIR && project === PAIR.project) return PAIR.config
+  return DOPPLER.projects.find((p) => p.project === project)?.config ?? DOPPLER.devConfig
 }
 
 /**
@@ -151,7 +169,7 @@ function defaultConfig(project) {
  * the person approves in the browser (writeSession), after the agent guard's yes/no.
  */
 function target({ write = false } = {}) {
-  const project = flag('project', process.env.DOPPLER_PROJECT || DOPPLER.project) || null
+  const project = flag('project', process.env.DOPPLER_PROJECT || DOPPLER.project || PAIR?.project) || null
   const config = flag('config', defaultConfig(project)) || null
   const prod = Boolean(config && FORBIDDEN.test(config)) && !isCI()
   if (write && prod) {
@@ -193,7 +211,7 @@ function runDoppler(args, { quiet = false } = {}) {
 
 /** Secret names from `doppler secrets --only-names` (table or JSON). */
 function namesIn(project, config) {
-  return runDoppler(['secrets', '--only-names', ...where(project, config)])
+  return runDoppler(['secrets', '--only-names', ...where(project, config), ...readSession(project, config).args])
     .stdout.split('\n')
     .map((l) => l.replace(/[│|]/g, ' ').trim())
     .filter((l) => /^[A-Z][A-Z0-9_]*$/.test(l))
@@ -614,7 +632,7 @@ if (cmd === 'create') {
 // ------------------------------------------------------------------------------ ls
 if (cmd === 'ls' || cmd === 'list') {
   const { project, config } = target()
-  const r = runDoppler(['secrets', '--only-names', ...where(project, config)])
+  const r = runDoppler(['secrets', '--only-names', ...where(project, config), ...readSession(project, config).args])
   process.stdout.write(r.stdout)
   process.exit(0)
 }
@@ -664,7 +682,7 @@ if (cmd === 'fingerprint' || cmd === 'fp') {
 
 // ---------------------------------------------------------------------------- diff
 if (cmd === 'diff') {
-  const project = flag('project', process.env.DOPPLER_PROJECT || DOPPLER.project) || null
+  const project = flag('project', process.env.DOPPLER_PROJECT || DOPPLER.project || PAIR?.project) || null
   const configs = allFlags('config')
   if (configs.length !== 2) die('usage: secret diff [--project P] --config A --config B')
   const [a, b] = configs
@@ -696,7 +714,7 @@ if (cmd === 'run') {
 
   // doppler injects; the redactor guarantees that whatever the child prints about its own
   // configuration cannot carry a value back out.
-  const child = spawn('doppler', ['run', ...where(project, config), '--', ...after], {
+  const child = spawn('doppler', ['run', ...where(project, config), ...readSession(project, config).args, '--', ...after], {
     stdio: ['inherit', 'pipe', 'pipe'],
   })
   for (const stream of ['stdout', 'stderr']) {
@@ -848,8 +866,9 @@ if (cmd === 'run') {
       '  secret create-project NAME [--configs dev,prd]   temporary login; adds missing configs, removes none',
       '  secret login [--paste | --status]           (human) this folder\'s read-only token + dev read/write tokens',
       '',
-      'Defaults: --project $DOPPLER_PROJECT, else fleet.config.json doppler.project, else the folder\'s Doppler setup;',
-      '--config $DOPPLER_CONFIG, else doppler.devConfig ("dev").',
+      'Defaults: --project $DOPPLER_PROJECT, else fleet.config.json doppler.project, else the doppler.projects pair',
+      'whose path holds this folder, else the folder\'s Doppler setup; --config $DOPPLER_CONFIG, else that pair\'s',
+      'config, else doppler.devConfig ("dev"). A listed pair is read with its own token from `secret login`.',
       'Locally, prod and platform configs: reads are refused unless a human runs this at a terminal; set, create and',
       'delete run a temporary Doppler login the person approves in the browser (revoked before exit).',
       'The clipboard is refused when it holds a Doppler login code or token (--doppler-token allows a service token).',

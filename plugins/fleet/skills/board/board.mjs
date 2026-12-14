@@ -18,14 +18,17 @@ import {
   uploadScreenshot,
 } from './lib/card-input.mjs'
 import { boardSettings, findConfig, keyOf, labelsForFiles, statusOption } from './lib/config.mjs'
+import { filtersFromFlags, hasFilters, matches } from './lib/filters.mjs'
 import { createClient, ghTransport, runCommand, writerTransport } from './lib/github.mjs'
 import { ownWritesPath, recordOwnWrites } from './lib/own-writes.mjs'
 import {
   findProject,
   issueForm,
+  projectOfLabels,
   projectSettings,
   resolveFiles,
   resolveUrl,
+  reviewUrlFor,
 } from './lib/projects.mjs'
 import { setupKeys } from './lib/replies.mjs'
 import { defaultStatePath, patchState } from './lib/state.mjs'
@@ -60,9 +63,10 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
   board verdict <n> (--pass | --fail) [--stage s] [--body T | --body-file f]
                                                          tester's result: pass → Done (closed), fail → Fix requested
   board land <n>... --stage s [--sha <sha>] [--url <review url>]
-                                                         after the deploy is live: → Landed, back to the reporter
+                                                         after the deploy is live: → Landed, back to the reporter;
+                                                         without --url, each card's project reviewUrl for the stage
   board hold <n> --reason T                              park for a person (hold label + comment)
-  board list [--label a,b] [--status s,...] [--closed] [--json]
+  board list [--label a,b] [--status s,...] [--project p] [--owner u|@me] [--not-owner u] [--unclaimed] [--closed] [--json]
   board resolve (--files a,b | --url <review url> | --changed [--base main])
                                                          the project or projects that own those files / that URL / this branch
   board init [--dry-run]                                 check the Project field and its options; create the project labels
@@ -73,7 +77,8 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
   board need <n> [--text T] [--rec T] [--where T] [--step T]... [--title T] [--state f] | <n> --clear
                                                          what a card waits on the person for, kept with it in the pane
                                                          (NEED YOUR VERDICT); --where alone notes an open card
-  board watch <state.json> [--every 60] | --mark <state.json>
+  board watch <state.json> [--every 60] [--project p] [--owner u] [--not-owner u] [--unclaimed | --unfiltered]
+             | --mark <state.json>
                                                          the /board watch (watch.mjs)
   board reply-setup [--force]                            the person, once: the key that signs answers from the board pane
                                                          (private key in the Keychain; agents are denied this command)
@@ -96,6 +101,8 @@ export function parseArgs(argv) {
     'mark',
     'clear',
     'changed',
+    'unclaimed',
+    'unfiltered',
   ])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -220,6 +227,7 @@ export function context({
   err = (s) => process.stderr.write(s),
   stdin = () => fs.readFileSync(0, 'utf8'),
   git = spawnSync,
+  runWatch = null,
 } = {}) {
   const { root, config } = findConfig(cwd)
   const settings = boardSettings(config)
@@ -248,6 +256,7 @@ export function context({
     settings,
     projects: projectSettings(config.board),
     cardFields: cardFieldSettings(config.board),
+    runWatch,
     client,
     person,
     agent,
@@ -581,6 +590,7 @@ async function cmdLand(ctx, { positional, flags }) {
   const trust = ctx.trust()
   const me = await ctx.me()
   const done = []
+  const ps = ctx.projects
   for (const n of ns) {
     const issue = await ctx.client.issue(repo, n, p.id)
     if (!issue.open) throw new Error(`#${n} is closed; nothing to land`)
@@ -592,18 +602,27 @@ async function cmdLand(ctx, { positional, flags }) {
         isWriter,
       }),
     })
+    // Each card's own project's review URL for the stage, unless --url names one for all of them.
+    const project = ps.configured ? projectOfLabels(ps, issue.labels) : null
+    const url = flags.url || reviewUrlFor(project, flags.stage)
     await ctx.client.setStatus(p, await ctx.client.ensureItem(p, issue), landed.id)
     await ctx.client.comment(
       repo,
       n,
-      landComment({ stage: flags.stage, sha, repo, reporter, url: flags.url }) + agentFooter(me),
+      landComment({ stage: flags.stage, sha, repo, reporter, url }) + agentFooter(me),
     )
     if (reporter) {
       const stale = issue.assignees.filter((a) => a !== reporter)
       if (stale.length) await ctx.client.unassign(repo, n, stale)
       if (!issue.assignees.includes(reporter)) await ctx.client.assign(repo, n, [reporter])
     }
-    done.push({ number: n, status: landed.name, reporter })
+    done.push({
+      number: n,
+      status: landed.name,
+      reporter,
+      ...(project ? { project: project.name } : {}),
+      ...(url ? { url } : {}),
+    })
   }
   ctx.own(ns)
   ctx.print({
@@ -632,17 +651,29 @@ async function cmdHold(ctx, { positional, flags }) {
   return EXIT.ok
 }
 
+/** --project / --owner / --not-owner / --unclaimed as filters; @me is looked up only when used. */
+async function cardFilters(ctx, flags) {
+  const ps = ctx.projects
+  const usesMe = [flags.owner, flags['not-owner']].some((v) => /^@?me$/.test(String(v ?? '')))
+  return filtersFromFlags(flags, {
+    projectLabel: (p) => (ps.configured ? findProject(ps, p).label : p),
+    me: usesMe ? await ctx.me() : null,
+  })
+}
+
 async function cmdList(ctx, { flags }) {
   const p = await ctx.project()
   const labels = new Set(list(flags.label))
   const wanted = flags.status ? new Set(list(flags.status).map((s) => ctx.status(p, s).name)) : null
+  const filters = await cardFilters(ctx, flags)
   const repo = ctx.settings.repo.toLowerCase()
   const items = (await ctx.client.listItems(p)).filter(
     (i) =>
       i.repo?.toLowerCase() === repo &&
       (flags.closed || i.open) &&
       (!labels.size || i.labels.some((l) => labels.has(l))) &&
-      (!wanted || wanted.has(i.statusName)),
+      (!wanted || wanted.has(i.statusName)) &&
+      matches(i, filters),
   )
   if (flags.json) {
     ctx.print({
@@ -656,6 +687,7 @@ async function cmdList(ctx, { flags }) {
         url: i.url,
         open: i.open,
         labels: i.labels,
+        assignees: i.assignees,
       })),
     })
     return EXIT.ok
@@ -893,9 +925,29 @@ function cmdNeed(ctx, { positional, flags }) {
   return EXIT.ok
 }
 
-function cmdWatch(ctx, { argv }) {
+/** Filter flags go into the state file (`filters`), where the watch and its pane read them; the rest to watch.mjs. */
+export const WATCH_FILTER_FLAGS = ['project', 'owner', 'not-owner']
+
+async function cmdWatch(ctx, { argv, flags }) {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'watch.mjs')
-  const r = spawnSync(process.execPath, [script, ...argv], { stdio: 'inherit' })
+  const rest = []
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i].startsWith('--') ? argv[i].slice(2).split('=')[0] : null
+    if (key === 'unclaimed' || key === 'unfiltered') continue
+    if (WATCH_FILTER_FLAGS.includes(key)) {
+      if (!argv[i].includes('=')) i++
+      continue
+    }
+    rest.push(argv[i])
+  }
+  const filters = await cardFilters(ctx, flags)
+  if (hasFilters(filters) || flags.unfiltered) {
+    const file = rest.find((a) => !a.startsWith('--') && rest[rest.indexOf(a) - 1] !== '--every')
+    if (!file) throw new Error('usage: board watch <state.json> [filters]')
+    patchState(path.resolve(ctx.cwd, file), () => ({ filters: flags.unfiltered ? {} : filters }))
+  }
+  if (ctx.runWatch) return ctx.runWatch(rest)
+  const r = spawnSync(process.execPath, [script, ...rest], { stdio: 'inherit' })
   return r.status ?? EXIT.error
 }
 

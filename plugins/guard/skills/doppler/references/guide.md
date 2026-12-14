@@ -17,8 +17,9 @@ which project and config this folder uses). No `doppler.yaml`: this skill doesn'
    | `helper` | The secret helper command (wraps `doppler` so values are never printed). Default: this plugin's `secret` (`secret ls`, `check`, `run --`, `set NAME --from-clipboard`, `verify`). Prefer it to raw `doppler` |
    | `devConfigs` | Configs agents may use (default: `dev` and `dev_*`) |
    | `prodConfigs` | Configs agents never use (default: `prd`, `prod`, `production`, their `_*` branch configs, `dev-platform`) |
-   | `loginCommand` | The command the person runs once per checkout to install read-only service tokens. Default: `secret login` (needs `project`, `workplace`) |
+   | `loginCommand` | The command the person runs once per checkout to install read-only service tokens. Default: `secret login` (needs `project` or `projects`, and `workplace`) |
    | `project`, `devConfig`, `workplace` | The project and dev config `secret` and `secret login` default to; the workplace logins are checked against |
+   | `projects` | A repo with one Doppler project per service (no repo-wide dev config): its dev project/config pairs, each with an optional `path`. Each gets its own read-only token; `secret` inside a `path` defaults to that pair, elsewhere pass `--project` |
    | `docs` | The repo's own secrets doc: read it for its projects, configs and CI setup |
 
 3. **`docs`**, if set: the repo-specific rules there win over the defaults below.
@@ -47,6 +48,13 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
   the person says yes to the guard's prompt, then approves a temporary login in the browser.
 - Dev holds dev-grade values only: nothing copied from prod, and no references to a prod config
   (`${project.prd.NAME}`).
+- **`doppler.yaml` pointing at prod.** The guard's doppler pack turns on with any `doppler.yaml` and has no
+  opt-out and no prod allowance: config only ever adds protection, and agents never read prod. When the root
+  `doppler.yaml` names a prod config, a plain `doppler run` reads prod and every agent read of it is denied. The fix
+  is the repo's: point the root `doppler.yaml` at a dev config (`setup: { project: <p>, config: dev }`), so prod is
+  always an explicit `--config prd` that the person runs (in Claude Code, `! <cmd>`); docs that show prod commands
+  say so. Until it is changed, agents pass `--config <dev config>` on every Doppler or helper command and tell the
+  person once (the session-start warning says the same).
 
 ## Logins: service tokens per checkout, never a user login
 

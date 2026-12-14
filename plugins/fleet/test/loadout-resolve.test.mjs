@@ -75,6 +75,35 @@ describe('loadout resolver', () => {
     assert.deepEqual(r.spawn, ['dev', 'big', 'security'])
   })
 
+  it('zones (#258): each loadout in the chain and each add-on adds its own; validated', () => {
+    const repo = { ...REPO, define: { ...REPO.define, dev: { ...REPO.define.dev, zones: ['code'] }, big: { ...REPO.define.big, zones: ['logs', 'code'] }, mail: { zones: ['mail'] }, bad: { zones: 'mail' }, bad2: { zones: ['a b'] } } }
+    const fx = fixture({ repo })
+    assert.deepEqual(resolveIn(fx, { loadout: 'big' }).zones, ['code', 'logs'])
+    assert.deepEqual(resolveIn(fx, { loadout: 'big+mail' }).zones, ['code', 'logs', 'mail'])
+    assert.deepEqual(resolveIn(fixture(), { loadout: 'dev' }).zones, [])
+    const errors = resolveIn(fx, { loadout: 'dev' }).errors
+    assert.ok(errors.some((e) => /loadout bad .*\.zones: a list of zone names/.test(e)), errors.join('\n'))
+    assert.ok(errors.some((e) => /loadout bad2 .*\.zones: a list of zone names/.test(e)))
+    assert.match(showText(resolveIn(fx, { loadout: 'big+mail' })), /^zones: code, logs, mail$/m)
+  })
+
+  it('doctor warns about a zone no config defines (#258)', () => {
+    const repo = { ...REPO, define: { ...REPO.define, mail: { zones: ['mail', 'ghost'] } } }
+    const loaded = loadLayers(fixture({ repo }))
+    assert.deepEqual([...loaded.zoneNames], [])
+    loaded.zoneNames.add('mail')
+    const { warnings } = doctorConfig(loaded)
+    assert.ok(warnings.some((w) => /loadout mail: zone "ghost" is not defined/.test(w)), warnings.join('\n'))
+    assert.ok(!warnings.some((w) => /zone "mail"/.test(w)))
+  })
+
+  it('loadLayers reads zone names from the top-level zones of the repo and user config (#258)', () => {
+    const fx = fixture()
+    write(join(fx.cwd, 'fleet.config.json'), { loadouts: REPO, zones: { mail: { paths: ['~/Mail'] } } })
+    write(join(fx.home, '.config', 'fleet', 'config.json'), { loadouts: USER, zones: { finance: { paths: ['~/Money'] }, mail: {} } })
+    assert.deepEqual([...loadLayers(fx).zoneNames].sort(), ['finance', 'mail'])
+  })
+
   it('asks.from defaults to coordinator, takes the nearest def that sets it, and is validated', () => {
     assert.deepEqual(resolveIn(fixture(), { role: 'coordinator' }).asks, { from: ['coordinator'] })
     const repo = { ...REPO, define: { ...REPO.define, dev: { ...REPO.define.dev, asks: { from: ['*'] } }, bad: { asks: { from: 'x' } } } }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -35,6 +35,7 @@ function fakeGitHub({
   issue = {},
   card = {},
   duplicates = [],
+  items = [],
 } = {}) {
   const calls = []
   const state = {
@@ -118,6 +119,32 @@ function fakeGitHub({
           },
         })
       }
+      if (q.includes('items(first'))
+        return ok({
+          data: {
+            node: {
+              items: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: items.map((i) => ({
+                  id: `item-${i.number}`,
+                  status: { name: i.status ?? 'Todo' },
+                  content: {
+                    __typename: 'Issue',
+                    number: i.number,
+                    title: i.title ?? `card ${i.number}`,
+                    url: `https://github.com/o/r/issues/${i.number}`,
+                    state: 'OPEN',
+                    updatedAt: '2030-01-01T00:00:00Z',
+                    author: { login: 'writer' },
+                    repository: { nameWithOwner: 'o/r' },
+                    labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
+                    assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) },
+                  },
+                })),
+              },
+            },
+          },
+        })
       if (q.includes('addProjectV2ItemById'))
         return ok({ data: { addProjectV2ItemById: { item: { id: 'item-new' } } } })
       if (q.includes('updateProjectV2ItemFieldValue'))
@@ -329,7 +356,9 @@ test('land: → landed (falls back to In Progress), review link, back to the rep
     gh,
   )
   const out = r.json()
-  assert.deepEqual(out.cards, [{ number: 7, status: 'In Progress', reporter: 'writer' }])
+  assert.deepEqual(out.cards, [
+    { number: 7, status: 'In Progress', reporter: 'writer', url: 'https://dev.example.test/x' },
+  ])
   const comment = restWrite(gh, 'POST', '/comments').body.body
   assert.match(
     comment,
@@ -496,6 +525,100 @@ test('land: an unverified card is not handed back to its "Filed for" name', asyn
     fakeGitHub({ issue: { author: node('bot', 'Bot') }, card: formCard }),
   )
   assert.equal(trusted.json().cards[0].reporter, 'writer')
+})
+
+// #212: per-project review URLs, filters.
+
+const PROJECTS = {
+  api: { paths: ['apps/api/**'], label: 'api', reviewUrl: 'https://{stage}.api.example.test' },
+  web: { paths: ['apps/web/**'] },
+}
+
+test('land: without --url, the card’s project reviewUrl for the stage; --url still wins', async () => {
+  const cwd = checkout({ projects: PROJECTS })
+  const gh = fakeGitHub({ issue: { labels: ['api', 'bug'] } })
+  const out = (
+    await board(['land', '7', '--stage', 'pr-12', '--sha', 'abc1234'], gh, { cwd })
+  ).json()
+  assert.deepEqual(
+    [out.cards[0].project, out.cards[0].url],
+    ['api', 'https://pr-12.api.example.test'],
+  )
+  assert.match(
+    restWrite(gh, 'POST', '/comments').body.body,
+    /\*\*Review it here:\*\* https:\/\/pr-12\.api\.example\.test/,
+  )
+  const given = await board(
+    ['land', '7', '--stage', 'dev', '--sha', 'abc1234', '--url', 'https://x.example.test'],
+    fakeGitHub({ issue: { labels: ['api'] } }),
+    { cwd },
+  )
+  assert.equal(given.json().cards[0].url, 'https://x.example.test')
+  const noUrl = await board(
+    ['land', '7', '--stage', 'dev', '--sha', 'abc1234'],
+    fakeGitHub({ issue: { labels: ['web'] } }),
+    { cwd },
+  )
+  assert.equal(noUrl.json().cards[0].url, undefined)
+  await assert.rejects(
+    board(
+      ['land', '7', '--stage', 'a/b', '--sha', 'abc1234'],
+      fakeGitHub({ issue: { labels: ['api'] } }),
+      { cwd },
+    ),
+    /can't go in a URL/,
+  )
+})
+
+test('list --project / --owner / --not-owner / --unclaimed', async () => {
+  const items = [
+    { number: 1, labels: ['api'], assignees: ['me'] },
+    { number: 2, labels: ['api'], assignees: [] },
+    { number: 3, labels: ['web'], assignees: ['writer'] },
+  ]
+  const cwd = checkout({ projects: PROJECTS })
+  const ns = async (...flags) =>
+    (await board(['list', '--json', ...flags], fakeGitHub({ items }), { cwd }))
+      .json()
+      .items.map((i) => i.n)
+  assert.deepEqual(await ns('--project', 'api'), [1, 2])
+  assert.deepEqual(await ns('--owner', '@me'), [1])
+  assert.deepEqual(await ns('--not-owner', 'me'), [2, 3])
+  assert.deepEqual(await ns('--unclaimed'), [2])
+  assert.deepEqual(await ns('--project', 'api', '--unclaimed'), [2])
+  await assert.rejects(ns('--project', 'nope'), /no project "nope"/)
+  await assert.rejects(ns('--owner', 'a b'), /not a GitHub login/)
+})
+
+test('watch: filter flags go into the state file; the rest goes to watch.mjs', async () => {
+  const cwd = checkout({ projects: PROJECTS })
+  const file = join(cwd, 'state.json')
+  writeFileSync(file, JSON.stringify({ labels: ['api'], seen: {} }))
+  let passed = null
+  const run = async (argv) => {
+    let out = ''
+    await main(argv, {
+      cwd,
+      env: {},
+      run: fakeGitHub().run,
+      out: (s) => (out += s),
+      err: () => {},
+      runWatch: (rest) => ((passed = rest), 0),
+    })
+  }
+  await run(['watch', file, '--every', '30', '--project', 'api', '--unclaimed'])
+  assert.deepEqual(passed, [file, '--every', '30'])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, {
+    label: 'api',
+    unclaimed: true,
+  })
+  await run(['watch', file])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, {
+    label: 'api',
+    unclaimed: true,
+  })
+  await run(['watch', file, '--unfiltered'])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, {})
 })
 
 test('unknown command prints usage and fails', async () => {

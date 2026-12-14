@@ -3,7 +3,7 @@ import path from 'node:path'
 
 /**
  * The board state file (`.fleet/board/<branch>.json`) is written by three scripts: the pane's refresher (groups,
- * updated), the watch (seen, since, replyOffset, replySeen, ghReplies) and `board need` (notes). Each one patches
+ * updated), the watch (seen, since, replyOffset, replySeen, ghReplies), `board need` (notes) and `board watch` filter flags (filters). Each one patches
  * only its own keys on a fresh read and replaces the file atomically, so none of them overwrites another's keys.
  */
 export function readState(file) {

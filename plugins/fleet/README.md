@@ -46,8 +46,9 @@ The whole file is in [guard's README](../guard/README.md#configure). fleet uses:
 | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `ownerName`, `repo`, `board`, `labelRule` | Who the human is, the GitHub repo and board for `board` cards, and how cards are labelled |
 | `board.unverifiedLabel`                   | Label (or list) marking cards filed for someone unverified: NOT TRUSTED even from an App (#211) |
-| `board.projects`, `board.projectField`, `board.baseBranch` | Multi-project boards: each project's paths, label, Project-field option, review URL and owners; `board resolve`, `board file --project` (#208) |
+| `board.projects`, `board.projectField`, `board.baseBranch` | Multi-project boards: each project's paths, label, Project-field option, review URL; `board resolve`, `board file --project` (#208) |
 | `board.cardFields`, `board.rules`, `board.screenshots.command` | `board file --severity/--kind` (field options, label prefix), the shared card rules text cards point to, and the repo uploader `--screenshot` uses (#210) |
+| `board.projects.<p>.reviewUrl`          | `board land` builds each card's review URL (`{stage}`); `board list\|watch --project/--owner/--not-owner/--unclaimed`; CI auto-land example in the board skill (#212) |
 | `branchPrefix`                            | Prefix for `tree new` branches (default `feat-`)                                          |
 | `sweep.repos`                             | Extra repos for `tree sweep` (paths relative to the repo root)                            |
 | `guard.allowSubagentsEnv`                 | Aliases of `FLEET_ALLOW_SUBAGENTS`                                                        |
@@ -99,7 +100,11 @@ hooks = true
 ```
 
 Then trust the plugin's hooks once in a Codex session with `/hooks` (Codex skips untrusted or changed hooks,
-so trust again after an update that changes them).
+so trust again after **every** update: it trusts a plugin's hooks by a hash of the whole plugin, and until you do,
+the guard doesn't run in Codex and says nothing). `loadout doctor` shows whether Codex trusts the fleet plugins'
+hooks, and `loadout exec … -- codex` refuses to start (exit 3) while it doesn't; `--allow-untrusted-hooks` starts
+anyway. After each release: `codex plugin add` the plugins, open Codex and choose "Trust all and continue", then run
+`node plugins/guard/scripts/codex-live-check.mjs` (without `--bypass-hook-trust`) to see the hooks fire.
 
 ## Harness support
 
@@ -111,7 +116,7 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Trials at session start            | yes                | yes                                     | root `hooks.json`     | Antigravity: injected as a system message                                                                                 |
 | Skills                             | `skills/`          | `skills/` (plugin) or `.agents/skills/` | `skills/` (plugin)    | Some steps name Claude tools; others follow the text                                                                      |
 | `fleet-msg`                        | inbox socket       | `codex queue`                           | `--allow-typing` only | `ask`/`reply` too; Antigravity: an ask is typed (one line), and an asker gets answers only with `--wait`                |
-| Pane input guard                   | yes                | yes                                     | yes (`run_command`)   | Same script; Antigravity through `scripts/antigravity-hook.mjs`                                                           |
+| Pane input guard                   | yes                | `Bash`, `exec_command`, `shell`, `local_shell`, `unified_exec`, `container.exec`, `write_stdin` (#266) | yes (`run_command`)   | Same script; Antigravity through `scripts/antigravity-hook.mjs`; Codex: `cmd` as a string or an argv (`zsh -lc`) |
 | Subagent guard (inside Herdr)      | `Agent`/`Task`     | `spawn_agent` (all denied)              | no                    | Codex subagents get every tool, so none count as read-only                                                                |
 | Usage footer                       | yes                | no                                      | no                    | Claude accounts only                                                                                                      |
 | Board pane answers (`y`, `r`, `m`) | yes                | yes                                     | yes                   | The pane is a plain terminal program; the coordinator wakes when its `board watch` task exits on `REPLY #n by you (pane)` |
@@ -120,6 +125,7 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Passive loadout recorder           | Stop hook          | Stop hook (`token_count` events)        | no                    | Codex rows have no tool list; Antigravity has no Stop transcript (yet)                                                    |
 | Loadout launcher (`claude()`)      | yes                | no                                      | no                    | no `codex()`/`agy()` function yet: start them through `loadout exec`                                                    |
 | Loadout: launch (`loadout exec`)   | ✅ inline `--settings` | ✅ `--profile fleet-<l>` + `-c` patches | ◐ env only          | Codex profiles are files the person writes with `loadout sync codex --write`; missing or stale: all `-c`, with a warning |
+| Codex hook trust check (#270)      | n/a                | ✅ `loadout doctor`, `loadout exec` refuses (exit 3) | n/a        | Re-computes Codex's plugin bundle hash and compares it with `[hooks.state]` in `$CODEX_HOME/config.toml` (read only) for the guard's marketplace. A state from an older Codex (no content hash) shows as unverified |
 | Loadout: plugins per session       | ✅ `enabledPlugins` | ✅ `[plugins."<id>"] enabled`, both ways | ❌                  | `agy --settings` has no plugin key; `agy plugin enable/disable` is machine-wide                                         |
 | Loadout: skills per session        | ✅ `skillOverrides`, not one plugin skill | ✅ `[[skills.config]] name`, one plugin skill too | ❌ | Codex's name entry removes every copy of a listed name                                                                   |
 | Loadout: one plugin skill off      | ◐ `Skill(<p>:<s>)` deny + `FLEET_SKILLS_OFF` | ✅ `[[skills.config]] enabled = false` | ❌ | `fleet:board=off` (#228). Claude Code: the deny blocks the call, the skill may still show in `/`; Antigravity has no per-skill switch |
@@ -264,19 +270,23 @@ patch that mentions it wins. A user or repo `never` can't be added back; the bas
 - **Items.** `plugins` by catalog name (`catalog.plugins.<name>` = `plugin@marketplace`), else the installed plugin
   of that name. `skills` by the exact listed name; `=name-only`, `=user-invocable-only` or `=off` set the mode.
   `mcp` by catalog name: `{ "match": { "serverUrl": "https://…/*" } }` (an existing server; add `"connector": true`
-  for a claude.ai connector), `{ "mcpJson": "<name in .mcp.json>" }`, or `{ "bundle": "<name>" }` (a server on the
+  for a claude.ai connector; `FLEET_MCP` takes its real server name from the inventory, matching the catalog name
+  without case or punctuation against `claude.ai <Name>` or the server name, so set `"server"` or `match.name` only
+  when they don't match; `loadout doctor` says which), `{ "mcpJson": "<name in .mcp.json>" }`, or `{ "bundle": "<name>" }` (a server on the
   `portal.url` gateway). `hooks` are the text ids of the hook gate above. `tools` are built-in tool names; the base
   turns `*` on and trims the rarely used ones. Names may end in `*`.
 - **Definitions** take `describe`, `when`, `cost` (shown in `loadout list --brief`), `extends`, `add`, `trim`,
   `browser`, `memory` (`shared`, `off` or a folder), `env`, `rules.exclude` (CLAUDE.md globs), `spawn` (which
-  loadouts a session on it may start) and `asks.from` (who may ask it through `fleet-msg ask`: `coordinator`, `*` or
+  loadouts a session on it may start), `zones` (the guard zones a session on it holds, #258; each loadout in the
+  `extends` chain and each `+add-on` adds its own, so `dev+mail` holds `mail`; zones themselves are top-level `zones`
+  in the repo or user config, see the guard README) and `asks.from` (who may ask it through `fleet-msg ask`: `coordinator`, `*` or
   loadout names; default `coordinator`, meaning the asked agent's own coordinator).
 - **`env`** carries selectors only: names ending in `TOKEN`, `KEY`, `SECRET`, `PASSWORD` and the like are refused.
 
 ```bash
 loadout show [dev+browser] [--role worker] [--why] [--json]   # resolved loadout; --why names the layer per item
 loadout list --brief                                          # one line per loadout, for coordinators
-loadout doctor                                                # config errors and names that match nothing
+loadout doctor                                                # config errors, names that match nothing, each loadout's FLEET_MCP
 loadout inventory [--refresh]                                 # what this path can load (cached in .fleet/cache/)
 loadout compile [name] [--format json|shell|settings]         # the launch args, nothing written
 loadout exec [name] [--role worker] [--coordinator c] -- claude --name <agent> …   # compile and start
@@ -293,7 +303,9 @@ init event, cached per worktree and refreshed when Claude Code's version changes
 installed plugin, `skillOverrides` for every skill not added, `permissions.deny` for trimmed built-in tools,
 `allowedMcpServers` by URL or command (a plugin's own server comes with the plugin; `[]` = none),
 `disableClaudeAiConnectors` unless a catalog entry is a `connector`, and `env`: `FLEET_LOADOUT`,
-`FLEET_LOADOUT_HOOKS`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR` and the layers' selectors. It never
+`FLEET_LOADOUT_HOOKS`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR`, `FLEET_SPAWN`, `FLEET_ZONES` (the
+zones it holds; empty holds none), `FLEET_MCP` (the MCP server names, in tool-name form, the guard lets it call; sent
+only with an inventory, so not for Codex or Antigravity) and the layers' selectors. It never
 emits `disableAllHooks`, `--bare`, `--safe-mode`, `--setting-sources`, `--strict-mcp-config` or a permission mode,
 and `exec` refuses those flags (and `--settings`) from the caller. A skill that teaches a tool stays on while its
 tool does (`workflow-authoring` with `Workflow`). Skills inside a plugin follow their plugin; `skillOverrides` can't

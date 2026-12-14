@@ -6,7 +6,8 @@
  *   loadout list [--brief]                 one line per loadout a coordinator can start (≤0.3k tokens)
  *   loadout doctor                         config errors, names that match nothing, unclassified inventory
  *   loadout compile [name] [--format json|shell|settings] [--name agent] [--coordinator c]
- *   loadout exec [name] [--role R] [--name agent] [--coordinator c] -- <claude|codex|agy> [args…]
+ *   loadout exec [name] [--role R] [--name agent] [--coordinator c] [--allow-untrusted-hooks] -- <claude|codex|agy> [args…]
+ *                                          on Codex, refuses (exit 3) while Codex doesn't trust the fleet plugins' hooks
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
  *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
@@ -22,8 +23,9 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
-import { compileClaude, compileCodex, compileEnvOnly, ownedFlagsIn, withoutTree } from './loadout-compile.mjs'
+import { catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, toolForm, withoutTree } from './loadout-compile.mjs'
 import { cachedInventory, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
@@ -85,6 +87,7 @@ export function showText(r, { why = false } = {}) {
   const env = Object.entries(r.env)
   if (env.length) lines.push(`env: ${env.map(([k, v]) => `${k}=${v.value}${why ? ` (${v.by})` : ''}`).join(', ')}`)
   if (r.spawn.length) lines.push(`may start: ${r.spawn.join(', ')}`)
+  if (r.zones?.length) lines.push(`zones: ${r.zones.join(', ')}`)
   for (const w of r.warnings) lines.push(`warning: ${w}`)
   for (const e of r.errors) lines.push(`error: ${e}`)
   return lines.join('\n')
@@ -126,6 +129,9 @@ export function doctorConfig(loaded, { mcpJson = null } = {}) {
   }
   for (const [name, { def }] of loaded.defs)
     for (const s of def.spawn ?? []) if (!known(s)) warnings.add(`loadout ${name}: spawn names unknown loadout "${s}"`)
+  for (const [name, { def }] of loaded.defs)
+    for (const z of Array.isArray(def.zones) ? def.zones : [])
+      if (loaded.zoneNames && !loaded.zoneNames.has(z)) warnings.add(`loadout ${name}: zone "${z}" is not defined (top-level \`zones\` in the repo or user config), so it guards nothing`)
   // Resolve every loadout once: errors and warnings in any of them show up here.
   for (const n of names) {
     const r = resolveLoadout(loaded, { loadout: n })
@@ -142,8 +148,12 @@ export function doctorConfig(loaded, { mcpJson = null } = {}) {
   return { errors: [...errors], warnings: [...warnings] }
 }
 
+/** Codex hook trust for this CODEX_HOME (#270); `ctx.codexTrust` stands in for it in tests. */
+const trustFor = (ctx) => (ctx.codexTrust ?? codexHookTrust)({ home: ctx.codexHome ?? codexHome() })
+
 COMMANDS.doctor = ({ ctx }) => {
   const loaded = loadLayers(ctx)
+  const trust = trustFor(ctx)
   const { errors, warnings } = doctorConfig(loaded, { mcpJson: ctx.readMcpJson?.() ?? null })
   const extra = ctx.doctorInventory?.(loaded) ?? { errors: [], warnings: [], notes: [] }
   const lines = [
@@ -152,6 +162,7 @@ COMMANDS.doctor = ({ ctx }) => {
     ...[...errors, ...extra.errors].map((e) => `error: ${e}`),
     ...[...warnings, ...extra.warnings].map((w) => `warning: ${w}`),
     ...(extra.notes ?? []),
+    ...trust.lines.map((l) => (trust.plugins.some((p) => p.status === 'stale' && l.includes(` ${p.id} `)) ? `warning: ${l}` : l)),
   ]
   if (!errors.length && !extra.errors.length) lines.push('ok: every loadout resolves')
   ctx.out(lines.join('\n'))
@@ -207,6 +218,15 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
   const ownedCodex = harness === 'codex' ? ownedCodexFlags(rest.slice(1)) : []
   if (ownedCodex.length) throw new Error(`${ownedCodex.join(', ')}: the loadout sets these; change the loadout instead`)
   opts.name ??= argValue(rest, '--name') ?? argValue(rest, '-n')
+  // #270: after a plugin update Codex skips the plugin's hooks (the guard's too) until the person trusts them again
+  if (harness === 'codex' && !opts.flags.has('allow-untrusted-hooks')) {
+    const t = trustFor(ctx)
+    if (!t.ok) {
+      const stale = t.plugins.filter((p) => p.status === 'stale').map((p) => `${p.id} ${p.version}`)
+      ctx.err(`loadout: Codex doesn't trust the hooks of ${stale.join(', ')}, so it would run them unguarded: ${TRUST_FIX} (or pass --allow-untrusted-hooks)`)
+      return 3
+    }
+  }
   const c = compileFor(ctx, opts, harness)
   for (const w of c.warnings) ctx.err(`loadout: ${w}`)
   if (c.errors.length) {
@@ -343,8 +363,39 @@ COMMANDS.sync = ({ opts, positional, ctx }) => {
 
 COMMANDS.setup = setup
 
+/**
+ * The MCP server names each loadout sends the guard (`FLEET_MCP`, #258), and the catalog `match` entries no inventory
+ * server matches: FLEET_MCP then holds a guessed name, and the guard would deny the real server's tools.
+ */
+export function doctorMcp(loaded, inv, { mcpJson = null } = {}) {
+  const warnings = []
+  const notes = []
+  const misses = new Map() // catalog name → { names, loadouts }
+  const listed = new Set()
+  for (const n of ['base', ...loaded.defs.keys()]) {
+    const r = resolveLoadout(loaded, { loadout: n })
+    if (r.errors.length) continue
+    const list = (compileClaude(r, inv, { mcpJson }).env.FLEET_MCP ?? '').split(',').filter(Boolean)
+    for (const x of list) listed.add(x)
+    notes.push(`mcp ${n}: ${list.join(', ') || 'none'}`)
+    for (const i of r.items.mcp) {
+      const entry = r.catalog.mcp[i.name]
+      if (!i.on || !entry?.match || inventoryServer(i.name, entry, inv)) continue
+      const m = misses.get(i.name) ?? { names: catalogServerNames(i.name, entry, inv), loadouts: [] }
+      m.loadouts.push(n)
+      misses.set(i.name, m)
+    }
+  }
+  const unlisted = inv.mcp.filter((m) => m.source !== 'plugin' && !String(m.name).startsWith('plugin:') && !listed.has(toolForm(m.name))).map((m) => m.name)
+  for (const [name, { names, loadouts }] of misses)
+    warnings.push(
+      `mcp "${name}" (${loadouts.join(', ')}): no server on this path matches it, so FLEET_MCP guesses "${names.join(', ')}" and the guard may deny its tools; set "server" (or match.name) in its catalog entry to the real name${unlisted.length ? ` (servers no loadout lists: ${unlisted.join(', ')})` : ''}`,
+    )
+  return { warnings, notes }
+}
+
 /** Inventory checks for doctor (cached inventory only; doctor never probes). */
-export function doctorInventory(loaded, inv) {
+export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
   const errors = []
   const warnings = []
   const notes = []
@@ -386,6 +437,9 @@ export function doctorInventory(loaded, inv) {
     const server = name && inv.mcp.find((m) => m.name === name)
     if (server?.status === 'disabled') warnings.push(`mcp "${n}" (${name}) is switched off for this path; a loadout can't turn it back on`)
   }
+  const mcp = doctorMcp(loaded, inv, { mcpJson })
+  warnings.push(...mcp.warnings)
+  notes.push(...mcp.notes)
   notes.push(`inventory: claude ${inv.version}, ${inv.at}`)
   return { errors, warnings, notes }
 }
@@ -405,7 +459,7 @@ export async function main(argv, ctx = {}) {
     return 2
   }
   if (parsed.opts.cwd) ctx.cwd = parsed.opts.cwd
-  ctx.doctorInventory ??= (loaded) => doctorInventory(loaded, cachedInventory({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home }))
+  ctx.doctorInventory ??= (loaded) => doctorInventory(loaded, cachedInventory({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home }), { mcpJson: ctx.readMcpJson() })
   ctx.readMcpJson ??= () => {
     const root = treeRoot(ctx.cwd ?? process.cwd())
     try {

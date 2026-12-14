@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * PreToolUse hook (matcher `Bash`): never type into the pane the human is using.
+ * PreToolUse hook (Claude Code: matcher `Bash`; Codex: its shell tools and `write_stdin`, see SHELL_TOOLS):
+ * never type into the pane the human is using.
  *
  * `herdr agent prompt`, `herdr agent send-keys`, `herdr pane send-text`, `herdr pane send-keys` and
  * `herdr pane run` write keystrokes into a pane's input. If the human is halfway through typing a
@@ -24,6 +25,42 @@ import { pathToFileURL } from 'node:url'
 import { dropDataHeredocs } from './lib/heredoc.mjs'
 
 export const OVERRIDE = 'FLEET_ALLOW_PANE_INPUT'
+
+/**
+ * Tools that run a shell command. Claude Code and older Codex say `Bash` (`{ command }`); Codex 0.177 runs shell as
+ * `exec_command` (`{ cmd, workdir }`) and also `shell`, `local_shell`, `unified_exec`, `container.exec` (#266).
+ */
+export const SHELL_TOOLS = new Set([
+  'Bash',
+  'exec_command',
+  'shell',
+  'local_shell',
+  'unified_exec',
+  'container.exec',
+])
+/** Codex: text typed into a process an earlier call left running; an open shell runs it as a command. */
+export const STDIN_TOOLS = new Set(['write_stdin'])
+
+const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'"'"'`)}'`)
+
+/**
+ * A call's command text: `command` or `cmd`, a string or an argv (`["zsh", "-lc", "<script>"]` is the script);
+ * for `write_stdin`, the text sent (`chars` or `input`). Null when there is none to read.
+ */
+export function commandOf(toolName, input = {}) {
+  if (STDIN_TOOLS.has(toolName)) {
+    const t = input?.chars ?? input?.input
+    return typeof t === 'string' ? t : null
+  }
+  const c = input?.command ?? input?.cmd
+  if (typeof c === 'string') return c
+  if (Array.isArray(c) && c.length && c.every((x) => typeof x === 'string')) {
+    if (c.length >= 3 && /(?:^|\/)(?:ba|z|da|k)?sh$/.test(c[0]) && /^-[a-z]*c[a-z]*$/.test(c[1]))
+      return c[2]
+    return c.map(shellQuote).join(' ')
+  }
+  return null
+}
 
 export const REASON =
   'That pane has focus, so the human may be typing in it: `herdr agent prompt` / `send-keys` / `pane send-text` / ' +
@@ -78,9 +115,10 @@ export function herdrFocused(target) {
  * @returns {{ verdict: 'allow' | 'deny', reason?: string }}
  */
 export function decide({ toolName, toolInput = {}, env, isFocused = herdrFocused }) {
-  if (toolName !== 'Bash') return { verdict: 'allow' }
+  if (!SHELL_TOOLS.has(toolName) && !STDIN_TOOLS.has(toolName)) return { verdict: 'allow' }
   if (env.HERDR_ENV !== '1' || env[OVERRIDE] === '1') return { verdict: 'allow' }
-  const command = typeof toolInput.command === 'string' ? toolInput.command : ''
+  // A payload it can't read passes: a workflow rule, not a security boundary (unlike guard, which fails closed).
+  const command = commandOf(toolName, toolInput) ?? ''
   for (const { target, remote } of findInputCommands(command)) {
     if (remote) continue
     if (/[$`]/.test(target)) return { verdict: 'deny', reason: REASON_UNRESOLVED }

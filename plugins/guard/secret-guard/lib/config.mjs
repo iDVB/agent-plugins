@@ -5,7 +5,9 @@
  *   floor   `defaults.json` next to the guard, if present (a vendoring plugin pins its own rules there)
  *   layer   `fleet.config.json` at or above the project dir, else `~/.config/fleet/config.json`
  *
- * Lists are unioned, so neither layer can remove what the floor turns on. One list grants instead of protects:
+ * Lists are unioned, so neither layer can remove what the floor turns on. Zones (`zones.<name>: { paths, mcp }`,
+ * #258) are read from the repo config AND the user config (a zone only adds protection), unioned by name; relative paths
+ * are relative to the file that names them. One list grants instead of protects:
  * `guard.pluginMarketplaces`, the marketplaces whose plugins agents may install, update and uninstall (#259); it is
  * empty unless a layer names one, and agents can't write any layer. A config file that exists
  * but can't be read turns every vendor pack on (fail closed). Agents can't write either file
@@ -77,6 +79,37 @@ export const findRepoConfig = (start) => findUp(start, CONFIG_FILE)
  */
 export const findDopplerYaml = (start) => findUp(start, 'doppler.yaml')
 
+/**
+ * `zones` of one config file, as { name: { paths: [absolute paths, `*` allowed in a segment], mcp: [server names] } }.
+ * A trailing `/**` is dropped (everything under a zone path is in the zone); `~/` is the home folder.
+ */
+export function zonesOf(config, dir, home = homedir()) {
+  const out = {}
+  const zones = config?.zones
+  if (!zones || typeof zones !== 'object' || Array.isArray(zones)) return out
+  for (const [name, z] of Object.entries(zones)) {
+    if (!/^[\w-]+$/.test(name) || !z || typeof z !== 'object') continue
+    const paths = strings(z.paths).map((p) => {
+      const bare = p.replace(/\/\*\*$/, '').replace(/\/+$/, '') || '/'
+      return bare === '~' || bare.startsWith('~/') ? join(home, bare.slice(1)) : resolve(dir ?? home, bare)
+    })
+    out[name] = { paths, mcp: strings(z.mcp) }
+  }
+  return out
+}
+
+/** Zones of several layers, unioned by name. */
+export function mergeZones(...layers) {
+  const out = {}
+  for (const zones of layers)
+    for (const [name, z] of Object.entries(zones ?? {})) {
+      const into = (out[name] ??= { paths: [], mcp: [] })
+      into.paths = union(into.paths, z.paths)
+      into.mcp = union(into.mcp, z.mcp)
+    }
+  return out
+}
+
 /** Parsed object, `null` when there is no file, `undefined` when it exists but is unreadable. */
 function read(file) {
   if (!file || !existsSync(file)) return null
@@ -108,10 +141,15 @@ export function mergeConfig(...layers) {
 /** Floor plus the repo's config (else the user's), plus the doppler pack when the repo has a `doppler.yaml`. */
 export function loadConfig({ start = process.env.CLAUDE_PROJECT_DIR || process.cwd(), home = homedir(), defaultsFile = DEFAULTS_FILE } = {}) {
   const floor = read(defaultsFile)
-  const repo = read(findRepoConfig(start))
-  const layer = repo === null ? read(join(home, '.config', 'fleet', 'config.json')) : repo
+  const repoFile = findRepoConfig(start)
+  const repo = read(repoFile)
+  const userFile = join(home, '.config', 'fleet', 'config.json')
+  const user = read(userFile)
+  const layer = repo === null ? user : repo
   const detected = findDopplerYaml(start) ? { packs: ['doppler'] } : {}
-  return mergeConfig(BUILTIN, floor === null ? {} : floor, layer === null ? {} : layer, agentAppLayer(layer), detected)
+  const merged = mergeConfig(BUILTIN, floor === null ? {} : floor, layer === null ? {} : layer, agentAppLayer(layer), detected)
+  merged.zones = mergeZones(zonesOf(floor, dirname(defaultsFile), home), zonesOf(repo, repoFile && dirname(repoFile), home), zonesOf(user, home, home))
+  return merged
 }
 
 export const CONFIG = loadConfig()

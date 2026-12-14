@@ -55,6 +55,43 @@ function allowEntry(cfg, env) {
   return null
 }
 
+const EMPTY_INV = Object.freeze({ tools: [], skills: [], plugins: [], mcp: [], installed: [] })
+
+/** Claude Code's tool-name form of a server name: anything outside [A-Za-z0-9_-] becomes `_`. */
+export const toolForm = (name) => String(name).replace(/[^A-Za-z0-9_-]/g, '_')
+
+const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * The inventory server a catalog `match` entry stands for, by name (the inventory has no URLs): `match.name` exactly,
+ * else the catalog key or `server` compared without case or punctuation, against `claude.ai <Name>` for a connector
+ * (`peloton` → `claude.ai Peloton`, `google-drive` → `claude.ai Google Drive`). Plugin servers never match.
+ * @returns {string | null} the server's real name
+ */
+export function inventoryServer(key, entry, inv) {
+  const list = (inv?.mcp ?? []).filter((m) => m.source !== 'plugin' && !String(m.name).startsWith('plugin:'))
+  if (entry?.match?.name) return list.find((m) => m.name === entry.match.name)?.name ?? null
+  for (const want of [key, ...[entry?.server ?? []].flat()].map(norm)) {
+    const hit = list.find((m) => {
+      const bare = /^claude\.ai /.test(m.name) ? m.name.slice('claude.ai '.length) : entry?.connector ? null : m.name
+      return norm(m.name) === want || (bare !== null && norm(bare) === want)
+    })
+    if (hit) return hit.name
+  }
+  return null
+}
+
+/**
+ * The tool-name server names (`mcp__<server>__…`) of one catalog entry, for FLEET_MCP: a `match` entry's real inventory
+ * server first, else `server`, else `mcpJson` or the key (`claude_ai_<key>` for a connector).
+ */
+export function catalogServerNames(key, entry, inv) {
+  const real = entry.match ? inventoryServer(key, entry, inv) : null
+  if (real) return [toolForm(real)]
+  if (entry.server !== undefined) return [entry.server].flat().map(toolForm)
+  return [toolForm(entry.mcpJson ?? (entry.connector ? `claude_ai_${key}` : key))]
+}
+
 /**
  * @param {object} r resolved loadout (resolveLoadout)
  * @param {object} inv inventory ({ tools, skills, plugins, mcp, installed }) or null
@@ -64,7 +101,7 @@ function allowEntry(cfg, env) {
 export function compileClaude(r, inv, { mcpJson = null, env = process.env, agentName, coordinator } = {}) {
   const warnings = [...r.warnings]
   const errors = [...r.errors]
-  inv ??= { tools: [], skills: [], plugins: [], mcp: [], installed: [] }
+  inv ??= EMPTY_INV
   const settings = {}
 
   // env: the gate variables (#236) and the layers' selectors
@@ -72,6 +109,8 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   const out = { FLEET_LOADOUT: r.name, FLEET_LOADOUT_HOOKS: hooksOn.includes('*') ? '*' : hooksOn.join(',') }
   // the loadouts this session may start (`*`: any); the guard checks `loadout exec <l>` against it (#240)
   out.FLEET_SPAWN = (r.spawn ?? []).includes('*') ? '*' : (r.spawn ?? []).join(',')
+  // the zones this session holds (#258); empty holds none, and the guard denies every zone's paths and servers
+  out.FLEET_ZONES = (r.zones ?? []).join(',')
   if (r.role) out.FLEET_ROLE = r.role
   if (agentName) out.FLEET_AGENT_NAME = agentName
   if (coordinator) out.FLEET_COORDINATOR = coordinator
@@ -152,6 +191,8 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   const allow = []
   const bundles = {}
   let connector = false
+  // the server names the guard sees in tool names (mcp__<server>__<tool>), for FLEET_MCP (#258)
+  const servers = new Set()
   const push = (e) => e && !allow.some((a) => JSON.stringify(a) === JSON.stringify(e)) && allow.push(e)
   for (const item of r.items.mcp) {
     if (!item.on || item.name.startsWith('plugin:')) continue
@@ -161,6 +202,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
       continue
     }
     if (entry.connector) connector = true
+    for (const n of catalogServerNames(item.name, entry, inv)) servers.add(n)
     if (entry.match) {
       const e = allowEntry(entry.match, env)
       if (e) push(e)
@@ -188,11 +230,16 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
       const listed = `plugin:${p.name}:${server}`
       const st = r.ops.mcp.findLast((o) => matches(o.name, listed))
       if (st && !st.on) continue
+      servers.add(toolForm(`plugin_${p.name}_${server}`))
       const e = allowEntry(cfg, env)
       if (e) push(e)
       else warnings.push(`mcp ${listed}: no fixed URL or command; it stays blocked`)
     }
   settings.allowedMcpServers = allow
+  // FLEET_MCP: the guard denies any other server's tools. Only with an inventory (Claude Code): without one the plugin
+  // servers are unknown, so Codex and env-only launches leave the guard's MCP check off
+  if (r.browser.value) servers.add('claude-in-chrome')
+  if (inv !== EMPTY_INV) out.FLEET_MCP = [...servers].sort().join(',')
   if (!connector) settings.disableClaudeAiConnectors = true
 
   // memory and rules

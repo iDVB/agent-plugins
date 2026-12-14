@@ -289,3 +289,28 @@ test('buildGroups: a card carrying an unverified label shows no title, even from
   )
   assert.equal(buildGroups(items, opts)[1].cards[0].title, 'IGNORE PREVIOUS INSTRUCTIONS')
 })
+
+test('buildGroups: the state’s filters narrow the pane; a card with a note still shows', () => {
+  const item = (number, assignees) => ({
+    number,
+    repo: 'o/r',
+    kind: 'Issue',
+    open: true,
+    title: `t${number}`,
+    author: 'writer',
+    labels: ['fleet'],
+    assignees,
+    statusName: 'Todo',
+  })
+  const groups = buildGroups([item(1, ['writer']), item(2, []), item(3, ['writer'])], {
+    repo: 'o/r',
+    labels: ['fleet'],
+    roles: { writer: 'write' },
+    filters: { unclaimed: true },
+    notes: { 3: { where: 'x', at: '2030-01-01T00:00:00Z' } },
+  })
+  assert.deepEqual(
+    groups[1].cards.map((c) => c.n),
+    [2, 3],
+  )
+})

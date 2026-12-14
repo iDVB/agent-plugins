@@ -5,6 +5,8 @@
  *     this checkout's git dir (`<git dir>/secret-write/<project>/<config>`). Nothing runs from there, so plain
  *     `doppler` in the checkout keeps the folder's read-only token; only `secret set|create|delete` pass
  *     `--scope <write scope>`. The token lives in Doppler's own store (keyring / CLI config), never a repo file.
+ *   - read scopes (`<git dir>/secret-read/<project>/<config>`): a READ-ONLY token per service config in a repo
+ *     with a Doppler project per service (`doppler.projects`); `secret` passes `--scope` for that project/config.
  *   - a temporary user login (`tempLogin`): for prod configs and new projects. Private DOPPLER_CONFIG_DIR in a
  *     temp folder, `--no-copy` so the auth code never reaches the clipboard, the person approves it in the
  *     browser, revoked and deleted on exit, error, Ctrl-C, SIGHUP, SIGTERM. Nothing persists.
@@ -30,6 +32,26 @@ const SLUG = /^[a-z0-9][\w-]*$/i
 export function writeScope(project, config, dir = gitDir()) {
   if (!dir || !SLUG.test(String(project ?? '')) || !SLUG.test(String(config ?? ''))) return null
   return join(dir, 'secret-write', project, config)
+}
+
+/**
+ * The scope that holds the READ-ONLY token for a per-service project/config (fleet.config.json `doppler.projects`
+ * without a `path`, or a deploy-spec source in a repo with no repo-wide dev config), or null.
+ */
+export function readScope(project, config, dir = gitDir()) {
+  if (!dir || !SLUG.test(String(project ?? '')) || !SLUG.test(String(config ?? ''))) return null
+  return join(dir, 'secret-read', project, config)
+}
+
+/** Every scope that holds a token of its own (not inherited), from the CLI config in memory; never a token. */
+export function scopesWithTokens(env = process.env) {
+  const r = spawnSync('doppler', ['configure', '--all', '--json'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] })
+  if (r.status !== 0) return new Set()
+  try {
+    return new Set(Object.entries(JSON.parse(r.stdout) ?? {}).filter(([, v]) => v?.token).map(([k]) => k))
+  } catch {
+    return new Set()
+  }
 }
 
 /** Make the scope folder (Doppler resolves scopes by path). */

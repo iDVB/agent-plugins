@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 
 import { spawnSync } from 'node:child_process'
 
-import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, checkCommand, credentialScope, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
+import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, checkCommand, checkMcpAccess, credentialScope, zoneOf, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
 import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
 import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
@@ -77,7 +77,21 @@ const eventCwd = (event) => (typeof event.cwd === 'string' ? event.cwd : process
  * @param {string} toolName @param {string | undefined} target
  * @param {unknown[]} written all text written (repo-mode check) @param {unknown[]} structural text checked for credentials
  */
+/** A file tool on a path in a zone this session doesn't hold (#258). Parents count only for a search (`ancestor`). */
+function checkZone(toolName, paths, cwd, { ancestor = false } = {}) {
+  for (const p of paths) {
+    const hit = zoneOf(p, cwd)
+    if (hit && (ancestor || !hit.ancestor)) {
+      deny(
+        `agent-guard: blocked (zone) — ${toolName} on ${p}: ${hit.ancestor ? 'a search over a parent of' : 'a path in'} zone "${hit.zone}", ` +
+          "which this session doesn't hold (FLEET_ZONES). Ask your coordinator (or the human) for an agent that holds it; don't retry another way.",
+      )
+    }
+  }
+}
+
 function checkFileWrite(toolName, target, written, structural, cwd) {
+  if (target) checkZone(toolName, [target], cwd)
   if (target && isGitConfigPath(target, cwd)) {
     deny(
       `agent-guard: blocked (git-config-write) — ${target} is a git config file; a remote.<r>.push or branch merge ` +
@@ -278,6 +292,8 @@ try {
     for (const g of [toolName === 'Glob' ? toolInput.pattern : null, toolInput.glob].map(str).filter(Boolean)) {
       candidates.push(g.startsWith('/') || g.startsWith('~') || g.startsWith('$HOME') ? g : `${base.replace(/\/+$/, '')}/${g}`)
     }
+    checkZone(toolName, candidates, cwd)
+    if (toolName === 'Grep' || toolName === 'Glob') checkZone(toolName, [base], cwd, { ancestor: true })
     let target = candidates.find((p) => credentialScope(p, cwd) === 'inside')
     // Grep reads file contents: searching the home dir (or ~/.config, ~/Library) reads the stores too.
     if (!target && toolName === 'Grep' && credentialScope(base, cwd) === 'ancestor') target = base
@@ -293,6 +309,8 @@ try {
   // ---------------------------------------------------------------- connector (MCP) tools
   if (typeof toolName === 'string' && toolName.startsWith('mcp__')) {
     const mcpCwd = typeof event.cwd === 'string' ? event.cwd : process.cwd()
+    const access = checkMcpAccess(toolName)
+    if (access) deny(agentGuardReason(access))
     const found = checkMcp(toolName, toolInput)
     if (found?.decision === 'deny') deny(agentGuardReason(found))
     if (found?.decision === 'ask') {

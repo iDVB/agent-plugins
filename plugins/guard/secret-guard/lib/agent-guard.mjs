@@ -54,6 +54,8 @@ import { parse, splitWords } from './shell.mjs'
  *   devPulumiBackends?: string[],
  *   protectedBranches?: string[],
  *   pluginMarketplaces?: string[],
+ *   hookEnv?: Record<string, string | undefined>,
+ *   zones?: Record<string, { paths: string[], mcp: string[] }>,
  * }} Ctx
  */
 
@@ -474,6 +476,7 @@ function exec(args, env, state, depth, stdin) {
   checkArgs(args, state)
 
   checkCredentialPaths(args, state)
+  checkZonePaths(args, state)
 
   const head = args[0]
   if (!head.known) {
@@ -1389,18 +1392,70 @@ function codePathLiterals(code, lang) {
     const re = new RegExp(`${q}(${body}(?:\\.git\\/(?:config|worktrees\\/${body})|\\.gitconfig|git\\/config|\\.claude\\/settings${body}|fleet\\.config\\.json|\\.fleet\\/loadout\\.json|fleet-[^/${q}\\n]*\\.config\\.toml|\\.config\\/fleet\\/(?:config\\.json|board-reply\\.pub|loadouts))${body})${q}`, 'g')
     out.push(...code.matchAll(re))
   }
-  return out
+  // A path names the file by a whole segment (`x/fleet.config.json`, `~/.gitconfig`); prose that mentions one
+  // (`'reads fleet.config.json'`) is text being edited, not a target (#268)
+  return out.filter((m) => PROTECTED_SEGMENT.test(m[1]))
+}
+const PROTECTED_SEGMENT = /(?:^|\/)(?:\.git\/(?:config|worktrees\/)|\.gitconfig|git\/config|\.claude\/settings|fleet\.config\.json|\.fleet\/loadout\.json|fleet-[^/]*\.config\.toml|\.config\/fleet\/(?:config\.json|board-reply\.pub|loadouts))/
+
+/**
+ * Python that can only read and write files (#268): its imports are file and text modules, and outside its string
+ * literals and comments it names no process, network or dynamic-code call. Its strings are then data (the source
+ * text an edit script writes), so GitHub routes and GraphQL in them are not calls it makes; a protected path it
+ * writes is still refused. f-strings run code, so a script with one is never judged this way. JavaScript isn't
+ * either: its regex literals make stripping strings unreliable.
+ */
+const PY_FILE_MODULES = new Set(['re', 'json', 'sys', 'os', 'os.path', 'pathlib', 'glob', 'fnmatch', 'textwrap', 'difflib', 'itertools', 'collections', 'functools', 'string', 'io', 'typing', 'shutil', 'datetime', 'math'])
+const PY_CAPABILITY = /\b(?:subprocess|socket|urllib|http|requests|httpx|ctypes|pty|webbrowser|importlib|__import__|eval|exec|execv\w*|execl\w*|compile|getattr|setattr|delattr|globals|locals|vars|breakpoint|modules|system|popen|spawn\w*|posix_spawn\w*|fork\w*|startfile|kill\w*|input|__\w+__)\b/
+export function pythonFileOnly(code) {
+  let bare = ''
+  for (let i = 0; i < code.length; ) {
+    if (code[i] === '#') {
+      while (i < code.length && code[i] !== '\n') i++
+      continue
+    }
+    const lit = /^([rRbBuUfF]{0,2})('''|"""|'|")/.exec(code.slice(i, i + 5))
+    if (lit && (lit[1] === '' || !/\w/.test(code[i - 1] ?? ''))) {
+      if (/[fF]/.test(lit[1])) return false
+      const raw = /[rR]/.test(lit[1])
+      const q = lit[2]
+      let j = i + lit[0].length
+      for (;;) {
+        if (j >= code.length) return false // unterminated: not judged
+        if (!raw && code[j] === '\\') j += 2
+        else if (code.startsWith(q, j)) break
+        else if (q.length === 1 && code[j] === '\n') return false
+        else j++
+      }
+      bare += '""'
+      i = j + q.length
+      continue
+    }
+    bare += code[i]
+    i++
+  }
+  if (PY_CAPABILITY.test(bare)) return false
+  for (const stmt of bare.split(/[\n;]/)) {
+    const from = /^\s*from\s+([\w.]+)\s+import\b/.exec(stmt)
+    const imp = /^\s*import\s+(.+)$/.exec(stmt)
+    if (from && !PY_FILE_MODULES.has(from[1])) return false
+    if (imp && !imp[1].split(',').every((m) => PY_FILE_MODULES.has(m.trim().split(/\s+as\s+/)[0].trim()))) return false
+    if (!from && !imp && /\bimport\b/.test(stmt)) return false
+  }
+  return true
 }
 
 function inspectCode(code, state, depth, lang = '') {
   // Backticks run a command only in ruby, perl and php (in JS they are template strings).
   const backticksRun = /^(?:ruby|perl|php)$/.test(lang)
   if ((lang === 'osascript' ? OSA_READS_CLIPBOARD : CODE_READS_CLIPBOARD).test(code.replace(/\bset\s+the\s+clipboard\s+to\b/gi, ''))) clipboardDeny('inline code')
-  if (OCTOKIT.test(code)) deny('code-github-write', 'inline code calls a GitHub API that changes repo settings or protection')
-  const octo = OCTOKIT_ASK.exec(code)
+  // a file-editing script's strings are text it writes, not calls it makes (#268)
+  const dataOnly = /^python[\d.]*$/.test(lang) && pythonFileOnly(code)
+  if (!dataOnly && OCTOKIT.test(code)) deny('code-github-write', 'inline code calls a GitHub API that changes repo settings or protection')
+  const octo = dataOnly ? null : OCTOKIT_ASK.exec(code)
   if (octo) ask(state, prAsk('code-pr-write', octo[1] === 'merge' ? 'merge' : 'approve', null, null, `inline code (pulls.${octo[1]})`))
-  if (GQL_MUTATIONS.test(code)) deny('code-github-write', 'inline code contains a GitHub GraphQL mutation that writes refs or changes repo settings')
-  if ((/\bmutation\b/.test(code) && /graphql/i.test(code)) || GQL_ASK.test(code)) graphqlCheck(code, 'inline code (GraphQL)', 'code-github-write', state)
+  if (!dataOnly && GQL_MUTATIONS.test(code)) deny('code-github-write', 'inline code contains a GitHub GraphQL mutation that writes refs or changes repo settings')
+  if (!dataOnly && ((/\bmutation\b/.test(code) && /graphql/i.test(code)) || GQL_ASK.test(code))) graphqlCheck(code, 'inline code (GraphQL)', 'code-github-write', state)
   // Writing a git config or Claude settings file from code (open(..., 'a'), writeFileSync, …). A path
   // is a whole string literal: both ends the same quote, and a backtick quotes only in JavaScript (or
   // unknown code), so markdown `fleet.config.json` inside a python string is text, not a path (#178).
@@ -1421,7 +1476,7 @@ function inspectCode(code, state, depth, lang = '') {
   if (/\bkeyring\b/.test(code) && /\b(?:get_password|get_credential|getPassword|findCredentials|gh:github\.com)\b/.test(code)) {
     deny('keychain', 'inline code reads the OS keyring (it holds the human\'s GitHub login)')
   }
-  const writeVerb = /\b(?:POST|PUT|PATCH|DELETE)\b/i.test(code)
+  const writeVerb = !dataOnly && /\b(?:POST|PUT|PATCH|DELETE)\b/i.test(code)
   if (writeVerb) {
     for (const m of code.matchAll(/["'`]([^"'`\n]*\b(?:repos|orgs)\/[^"'`\n]*)["'`]/g)) {
       const path = normalizeGithubPath(m[1])
@@ -1799,8 +1854,108 @@ function checkCredentialPaths(args, state) {
   }
 }
 
-const scopeOf = (args, state) => args.some((x) => pathCandidates(x.text).some((c) => credentialScope(c, state.cwd) !== null))
+const scopeOf = (args, state) => {
+  const zone = args.map((x) => pathCandidates(x.text).map((c) => zoneOf(c, state.cwd, zoneCtx(state))).find(Boolean)).find(Boolean)
+  if (zone) deny('zone', `${zone.text} reaches into zone "${zone.zone}", which this session doesn't hold (${heldText(zoneCtx(state))}). ${ZONE_ASK}`)
+  return args.some((x) => pathCandidates(x.text).some((c) => credentialScope(c, state.cwd) !== null))
+}
 const recursiveDeny = (what) => deny('credential-store', `${what} over the home directory (or ~/.config, ~/Library) also reads the credential stores; point it at a narrower folder`)
+
+// ---------------------------------------------------------------------------- zones and MCP (#258)
+
+/**
+ * Zones (`zones.<name>: { paths, mcp }` in user or repo config) are folders and MCP servers only a session that holds
+ * the zone may use. The launcher marks the holder with `FLEET_ZONES` (comma list); no marker holds nothing, so a
+ * hand-made or broken launch fails closed. Separately, a session started on a loadout (`FLEET_LOADOUT`) whose
+ * launcher sent `FLEET_MCP` may call only the MCP servers listed there.
+ */
+const ZONE_ASK = 'A zone is held only by the loadout that owns it: ask your coordinator (or the human) for an agent that holds it; do not retry another way'
+
+/** @param {{ env?: object, zones?: object }} [ctx] */
+export function zoneCtx(ctx = {}) {
+  const c = ctx.ctx ?? ctx // a walk state or a plain ctx
+  const env = c.hookEnv ?? c.env ?? process.env
+  const zones = c.zones ?? CONFIG.zones ?? {}
+  const held = new Set(String(env.FLEET_ZONES ?? '').split(',').map((x) => x.trim()).filter(Boolean))
+  return { env, zones, held }
+}
+const heldText = (z) => (z.held.size ? `it holds ${[...z.held].join(', ')}` : 'it holds no zone')
+
+/**
+ * The unheld zone a path argument reaches: `inside` one of its folders, or (`ancestor: true`) a parent of one, which a
+ * recursive reader or a file search would walk into. Globs on either side match by segment.
+ * @returns {{ zone: string, text: string, ancestor: boolean } | null}
+ */
+export function zoneOf(text, cwd, z = zoneCtx()) {
+  const names = Object.keys(z.zones).filter((n) => !z.held.has(n))
+  if (!names.length) return null
+  let p = String(text)
+  if (/^~(?=\/|$)/.test(p)) p = HOME + p.slice(1)
+  else if (/^\$\{?HOME\}?(?=\/|$)/.test(p)) p = p.replace(/^\$\{?HOME\}?/, HOME)
+  else if (!p.startsWith('/')) {
+    if (!cwd || p === '' || /^[a-z][\w+.-]*:\/\//i.test(p) || p.startsWith('$')) return null
+    p = resolve(cwd, p)
+  }
+  let found = null
+  for (const one of expandBraces(p)) {
+    const segs = segsOf(resolve(one))
+    for (const name of names)
+      for (const zp of z.zones[name].paths ?? []) {
+        const zs = segsOf(zp)
+        const n = Math.min(zs.length, segs.length)
+        let match = true
+        for (let i = 0; i < n && match; i++) match = globSegment(zs[i])(segs[i]) || globSegment(segs[i])(zs[i])
+        if (!match) continue
+        if (segs.length >= zs.length) return { zone: name, text, ancestor: false }
+        found ??= { zone: name, text, ancestor: true }
+      }
+  }
+  return found
+}
+
+/** Shell arguments inside an unheld zone's folder. */
+function checkZonePaths(args, state) {
+  const z = zoneCtx(state)
+  for (const x of args)
+    for (const c of pathCandidates(x.text)) {
+      const hit = zoneOf(c, state.cwd, z)
+      if (hit && !hit.ancestor) deny('zone', `${x.text} is in zone "${hit.zone}", which this session doesn't hold (${heldText(z)}). ${ZONE_ASK}`)
+    }
+}
+
+/**
+ * The server part of an MCP tool name, as Claude Code and Codex spell it: `mcp__<server>__<tool>`. A server name never
+ * holds `__` itself except the remote-devices bridge (`mcp__remote-devices__Claude_Browser__…`), named by its first part.
+ */
+export const mcpServerOf = (toolName) => /^mcp__(.+?)__/.exec(String(toolName))?.[1] ?? null
+
+/** Claude Code's tool-name form of a server name: anything outside [A-Za-z0-9_-] becomes `_`. */
+export const mcpNameForm = (name) => String(name).replace(/[^A-Za-z0-9_-]/g, '_')
+
+/**
+ * The zone and loadout checks for one MCP tool call.
+ * @returns {{ decision: 'deny', id: string, why: string } | null}
+ */
+export function checkMcpAccess(toolName, ctx = {}) {
+  const server = mcpServerOf(toolName)
+  if (!server) return null
+  const z = zoneCtx(ctx)
+  for (const [name, zone] of Object.entries(z.zones)) {
+    if (z.held.has(name)) continue
+    if ((zone.mcp ?? []).some((m) => mcpNameForm(m) === server || globSegment(mcpNameForm(m))(server))) {
+      return { decision: 'deny', id: 'zone', why: `\`${toolName}\` is a server of zone "${name}", which this session doesn't hold (${heldText(z)}). ${ZONE_ASK}` }
+    }
+  }
+  // FLEET_MCP missing (not empty): a launcher older than #258 or a hand-started session, not limited
+  if (!z.env.FLEET_LOADOUT || z.env.FLEET_MCP === undefined) return null
+  const list = String(z.env.FLEET_MCP).split(',').map((x) => x.trim()).filter(Boolean)
+  if (list.includes('*') || list.some((m) => mcpNameForm(m) === server)) return null
+  return {
+    decision: 'deny',
+    id: 'loadout-mcp',
+    why: `\`${toolName}\`: server "${server}" is not in this session's loadout (${z.env.FLEET_LOADOUT}: ${list.length ? list.join(', ') : 'no servers'}). Ask your coordinator for an agent whose loadout has it; never widen your own`,
+  }
+}
 
 /** `find ~ … -exec cat {} \;`: find over a parent of a store that runs something on each file. */
 function checkFind(a, state) {
