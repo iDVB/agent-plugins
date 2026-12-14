@@ -196,6 +196,8 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Board lines watch, no pane (`board watch <s> --lines`) | yes: background task                               | ◐ foreground or a looped short `--every`                                                               | ◐ foreground or a looped short `--every` | Prints one fenced batch of NEW / REPLY / UNTRUSTED lines and exits (#295); Claude Code wakes when its `run_in_background` task exits                                                                                                                   |
 | Passive loadout recorder                               | Stop hook                                          | Stop hook (`token_count` events)                                                                       | no                                       | Codex rows have no tool list; Antigravity has no Stop transcript (yet)                                                                                                                                                                                 |
 | Loadout launcher (`claude()`)                          | yes                                                | no                                                                                                     | no                                       | no `codex()`/`agy()` function yet: start them through `loadout exec`                                                                                                                                                                                   |
+| Loadout: this session (`loadout now`, #383)            | ✅ `/fleet:loadout now`                            | ✅ `$loadout now` or the shell command; needs a `loadout exec` start                                   | ◐ env only (shell command)               | Reads the launch record `loadout exec` puts in the env; a session started otherwise shows "none". Can't see which servers connected (`/mcp`)                                                                                                           |
+| Launcher skipped at startup (#384)                     | SessionStart hook                                  | no                                                                                                     | no                                       | Codex and Antigravity have no launcher function to skip; start them through `loadout exec`                                                                                                                                                             |
 | Plugin update vs resume (#378)                         | launcher note on `-c`/`--resume`, `loadout doctor` | no                                                                                                     | no                                       | Codex: `codex resume` not checked; start Codex fresh after a plugin update                                                                                                                                                                             |
 | Loadout: launch (`loadout exec`)                       | ✅ inline `--settings`                             | ✅ `--profile fleet-<l>` + `-c` patches                                                                | ◐ env only                               | Codex profiles are files the person writes with `loadout sync codex --write`; missing or stale: all `-c`, with a warning                                                                                                                               |
 | Codex hook trust check (#270)                          | n/a                                                | ✅ `loadout doctor`, `loadout exec` refuses (exit 3)                                                   | n/a                                      | Re-computes Codex's plugin bundle hash and compares it with `[hooks.state]` in `$CODEX_HOME/config.toml` (read only) for the guard's marketplace. A state from an older Codex (no content hash) shows as unverified                                    |
@@ -367,7 +369,16 @@ add a user-scope copy on its own. `loadout doctor` and `loadout setup status` pr
 it would use, its version and why; when a checkout and an install both count, the newer one wins and the line names
 the other (#317). When the account's install records sit at different versions (a user-scope copy behind a local
 one, say), both also print `warning: fleet installs differ: …` with the `claude plugin update` that fixes it (#307).
-Re-run `loadout setup write` so the launcher copy picks this up.
+**The launcher copy hands off (#384).** Once the copy in `~/.local/share/fleet/` has found the fleet that applies to
+the folder, it runs that fleet's own `bin/fleet-claude.mjs` (falling back to itself if that can't load), so a plugin
+update reaches hand-started sessions without a new `setup write`. A copy written before this hands-off code can't do
+that: `setup status` and `loadout doctor` call it stale and ask for one `loadout setup write --yes`.
+
+**A session that skipped the launcher (#384).** At startup, when fleet applies to the folder but the session has no
+loadout (its pane's shell started before the fleet block was added, `command claude`, an IDE start), a SessionStart
+hook prints one line saying so, with the folder's loadout and the fix: `exec zsh` (your shell) in that pane, then a
+fresh `claude`; or `/fleet:loadout setup` when the rc has no block. `FLEET_LAUNCHER=off` silences it; resumes and
+compactions don't print it.
 
 **Launch notes (#307).** At launch, `loadout exec` (and so the `claude()` launcher) prints one stderr line for each
 thing the loadout drops that the repo itself turns on: a `.mcp.json` server the repo's `.claude/settings.json` or
@@ -434,6 +445,7 @@ stops the launch, so the launcher falls back to the plain shim.
 - **`env`** carries selectors only: names ending in `TOKEN`, `KEY`, `SECRET`, `PASSWORD` and the like are refused.
 
 ```bash
+loadout now [--harness claude|codex]                          # this session: its loadout and how chosen, role, coordinator, add-ons, what stacks on it, edits since launch (/fleet:loadout now)
 loadout show [dev+browser] [--role worker] [--why] [--json]   # resolved loadout; --why names the layer per item, the always-on built-ins and user-layer skills not in this tree
 loadout list --brief                                          # one line per loadout, for coordinators
 loadout doctor                                                # config errors, names that match nothing, each loadout's FLEET_MCP, the Claude config dir in use
@@ -445,6 +457,15 @@ loadout measure --report [name…]                              # before/after p
 loadout setup <shell|status|write|off> [--yes]               # the portable claude() rc line (/fleet:loadout)
 loadout sync codex [loadout…] [--write]                       # print (with --write: write) $CODEX_HOME/fleet-<l>.config.toml
 ```
+
+**This session (`loadout now`, #383).** `exec` records the launch in the session's env: `FLEET_LOADOUT`, the layer
+that chose it (`FLEET_LOADOUT_BY`), a fingerprint of what it resolved to (`FLEET_LOADOUT_SIG`) and the launch flags
+(`FLEET_LOADOUT_ADD`/`_TRIM`); these names are reserved. `now` reads that record and resolves the same name again with
+`show`'s resolver: it prints the loadout, how it was chosen, role, agent name, coordinator, add-ons, what it switches,
+the loadouts that can stack on it (one line each) and the `loadout exec` command to start fresh with one added. A
+session not started through the launcher gets "none" and the fix. Edits since launch get one line: the same name now
+resolves differently (fingerprint), or the folder now picks another loadout. It can't see which tools or MCP servers
+actually connected, and says so. Agents run it instead of reading the environment.
 
 **Launch (Claude Code).** `exec` compiles to one `--settings` value plus `--chrome`/`--no-chrome` (and
 `--mcp-config` for portal bundles) in front of your args, then starts the harness. Claude Code's switches are on by

@@ -3,6 +3,8 @@
  * loadout — resolve, inspect and launch fleet loadouts (README § Loadouts).
  *
  *   loadout show [name] [--role R] [--add kind:x] [--trim kind:x] [--why] [--json]
+ *   loadout now [--harness claude|codex]  this session's loadout, how it was chosen, what it switches, what can stack
+ *                                          on it, and edits since launch (#383; loadout-now.mjs). No model work
  *   loadout list [--brief]                 one line per loadout a coordinator can start (≤0.3k tokens)
  *   loadout doctor                         config errors, names that match nothing, unclassified inventory
  *   loadout compile [name] [--format json|shell|settings] [--name agent] [--coordinator c]
@@ -27,10 +29,11 @@ import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
 import { launchDrops } from './loadout-drops.mjs'
+import { nowLines } from './loadout-now.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
-import { LAUNCHER_SRC, setup } from './loadout-setup.mjs'
+import { copyLine, LAUNCHER_SRC, setup } from './loadout-setup.mjs'
 
 export const COMMANDS = {}
 
@@ -59,6 +62,7 @@ export function parseArgs(argv) {
     else if (a === '--format') opts.format = val()
     else if (a === '--shell') opts.shell = val()
     else if (a === '--rc') opts.rc = val()
+    else if (a === '--harness') opts.harness = val()
     else if (a.startsWith('--')) opts.flags.add(a.slice(2))
     else positional.push(a)
   }
@@ -110,6 +114,15 @@ COMMANDS.show = ({ opts, ctx }) => {
     const inv = why ? (ctx.showInventory ?? (() => cachedInventory({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home })))() : null
     ctx.out(showText(r, { why, inv }))
   }
+  return r.errors.length ? 1 : 0
+}
+
+// ---------- now ----------
+
+COMMANDS.now = ({ opts, ctx }) => {
+  const env = ctx.env ?? process.env
+  const r = nowLines(loadLayers(ctx), { env, show: (x) => showText(x), harness: opts.harness, bin: ctx.bin })
+  ctx.out(r.lines.join('\n'))
   return r.errors.length ? 1 : 0
 }
 
@@ -178,7 +191,8 @@ async function launcherHere(ctx) {
     const { launcherLine, installSkewLine, loadedSkewLines } = await import(pathToFileURL(LAUNCHER_SRC).href)
     const where = { cwd: ctx.cwd ?? process.cwd(), env: ctx.env ?? process.env, home: ctx.home }
     // #378: the copy this session loaded (PATH) against the one installed here
-    return [launcherLine(where), installSkewLine(where), ...(loadedSkewLines?.(where) ?? [])].filter(Boolean).join('\n')
+    // #384: a launcher copy too old to hand off to the fleet here
+    return [launcherLine(where), installSkewLine(where), ...(loadedSkewLines?.(where) ?? []), copyLine(where)].filter(Boolean).join('\n')
   } catch (e) {
     return `launcher here: unknown (${e.message.split('\n')[0]})`
   }

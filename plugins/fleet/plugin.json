@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fleet",
-  "version": "0.36.0",
+  "version": "0.37.0",
   "description": "Run a fleet of coding agents in Herdr tabs: coordinate, park, unpark, tree, board, fleet-msg messaging, context checkpoints before compaction, and Herdr guards. Claude Code reads .claude-plugin/plugin.json; Codex and Antigravity read this file.",
   "license": "MIT",
   "extensions": {

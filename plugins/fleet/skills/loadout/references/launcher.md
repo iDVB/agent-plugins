@@ -3,7 +3,8 @@
 `L` is `node <fleet>/scripts/loadout.mjs`, as in `SKILL.md`. `write` copies `bin/fleet-claude.mjs` to `~/.local/share/fleet/` (a path no plugin update moves) and
 adds a `claude()` function that runs it. At each call it finds fleet (the checkout when run inside one, else the
 newest `fleet@…` installed for this folder; a user-scope one only with `launch: "all"`) and runs
-`loadout exec -- claude "$@"`. If fleet is missing or the loadout fails before launch, it starts plain `claude` with
+`loadout exec -- claude "$@"`, handing off to that fleet's own `bin/fleet-claude.mjs` first (#384), so the copy never
+needs refreshing after a plugin update; `L setup status` calls a copy too old to hand off stale. If fleet is missing or the loadout fails before launch, it starts plain `claude` with
 a one-line warning. A failed inventory probe counts as a loadout failure (#357): after one retry, `loadout exec`
 refuses to start on a partial loadout (no plugins known, so their MCP servers would be blocked), and the session starts
 without a loadout instead, saying why. Subcommands (`claude mcp …`, `--version`) pass straight through.
@@ -17,6 +18,9 @@ account's `extraSettings` (README § Loadouts). Codex and Antigravity: not cover
 path and version, or plain `claude`) and a `warning: fleet installs differ` line when the account's install records
 disagree. At launch, one stderr line names each repo `.mcp.json` server or repo skill the loadout drops;
 `FLEET_LAUNCH_NOTES=off` hides them.
+
+A session started here without the launcher (a pane whose shell predates the rc block, `command claude`) gets one
+SessionStart line saying so and the fix: `exec zsh` in that pane, then a fresh `claude` (#384).
 
 After a plugin update, start fresh (#378): a resumed session (`claude -c` or `--resume`, one resume path) is not sure
 to load the update. A resume launch prints one stderr line per plugin installed for this folder that was updated after

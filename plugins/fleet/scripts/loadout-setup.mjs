@@ -136,6 +136,26 @@ export function removeBlock(rc) {
 
 const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '')
 
+/**
+ * The launcher copy's state (#384): `current`, `missing`, `hands off` (another version, but it runs the launcher of
+ * the fleet that applies to each folder, so it needs no refresh) or `stale` (too old to hand off; `setup write` once).
+ */
+export function copyState(abs, src = LAUNCHER_SRC) {
+  if (!existsSync(abs)) return { state: 'missing', text: 'missing' }
+  const copy = read(abs)
+  if (copy === read(src)) return { state: 'current', text: 'current' }
+  if (copy.includes('@fleet-launcher-hands-off'))
+    return { state: 'hands off', text: "another version, but it runs the launcher of the fleet that applies to each folder; nothing to do" }
+  return { state: 'stale', text: 'older than this fleet and runs its own old code: run /fleet:loadout setup (setup write --yes) once to refresh it' }
+}
+
+/** One `loadout doctor` line about the launcher copy, or null when it's current, hands off, or there is none. */
+export function copyLine({ env = process.env, home = homedir() } = {}) {
+  const lp = launcherPath(env, home)
+  const s = copyState(lp.abs)
+  return s.state === 'stale' ? `warning: launcher copy ${lp.abs} is ${s.text}` : null
+}
+
 export async function setup({ positional, opts, ctx }) {
   const sub = opts.loadout ?? positional[0] ?? 'status'
   const env = ctx.env ?? process.env
@@ -157,11 +177,7 @@ export async function setup({ positional, opts, ctx }) {
     const text = read(rc)
     const has = text.split('\n').includes(BEGIN)
     const old = text.split('\n').find((l) => OLD_LINE.test(l))
-    const copy = existsSync(lp.abs)
-      ? read(lp.abs) === read(LAUNCHER_SRC)
-        ? 'current'
-        : 'older than this fleet'
-      : 'missing'
+    const copy = copyState(lp.abs).text
     // Imported here, not at the top: the launcher imports loadout.mjs, so a static import would be a cycle.
     const { launcherLine, installSkewLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
     const where = { cwd: ctx.cwd ?? process.cwd(), env, home }

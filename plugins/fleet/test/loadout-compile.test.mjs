@@ -42,7 +42,10 @@ describe('Claude compiler', () => {
     assert.deepEqual(c.errors, [])
     const s = c.settings
     assert.deepEqual(JSON.parse(c.args[1]), s)
-    assert.deepEqual(s.env, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_SPAWN: '', FLEET_ZONES: '', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord', FLEET_MCP: '' })
+    const { FLEET_LOADOUT_BY, FLEET_LOADOUT_SIG, ...launchEnv } = s.env
+    assert.equal(FLEET_LOADOUT_BY, 'base')
+    assert.match(FLEET_LOADOUT_SIG, /^[0-9a-f]{12}$/)
+    assert.deepEqual(launchEnv, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_SPAWN: '', FLEET_ZONES: '', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord', FLEET_MCP: '' })
     assert.deepEqual(s.enabledPlugins, { 'memory-plugin@example': false, 'fleet@market': true, 'guard@market': true, 'extras@market': false })
     assert.deepEqual(s.skillOverrides, { whatnow: 'off', platform: 'off', 'code-review': 'off', simplify: 'off', 'workflow-authoring': 'off', loop: 'off' })
     assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ReportFindings']).sort())

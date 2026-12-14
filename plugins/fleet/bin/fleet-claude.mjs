@@ -18,15 +18,23 @@
  * user config (`loadouts.accounts["<config dir>"].extraSettings`, #292) names its settings file, and the loadout
  * merges it into the one `--settings` value printed here.
  *
- * Self-contained on purpose (only node: imports): the copy outlives plugin versions.
+ * Self-contained on purpose (only node: imports): the copy outlives plugin versions. It hands off (#384): once it has
+ * found the fleet that applies to the folder, it runs that copy's own `bin/fleet-claude.mjs` (same `main`) when that
+ * is another file, so a copy written by an older `setup write` still runs the current launcher code. It falls back
+ * to itself when the hand-off can't load. `setup status` and `loadout doctor` look for the marker below.
+ * @fleet-launcher-hands-off
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ENTRY = join('scripts', 'loadout.mjs')
+const LAUNCHER = join('bin', 'fleet-claude.mjs')
+/** The marker a launcher copy that hands off carries (#384). */
+export const HANDS_OFF = '@fleet-launcher-hands-off'
+const SELF = fileURLToPath(import.meta.url)
 // Claude Code subcommands and info flags: no session starts, so no loadout.
 const PASS = new Set([
   'mcp',
@@ -356,6 +364,14 @@ export function resumeNoteLines(args, { cwd = process.cwd(), env = process.env, 
   return lines
 }
 
+function realOr(p) {
+  try {
+    return realpathSync(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
 function mtime(f) {
   try {
     return statSync(f).mtimeMs
@@ -411,13 +427,26 @@ export async function main(argv, ctx = {}) {
     return emit ? 0 : spawn('claude', args, env)
   }
   if (env.FLEET_LAUNCHER === 'off' || PASS.has(args[0])) return plain(null)
+  const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })
+  // #384: run the launcher of the fleet that applies here, when it is another file than this copy
+  if (fleet && !ctx.delegated) {
+    const theirs = join(fleet.root, LAUNCHER)
+    if (existsSync(theirs) && realOr(theirs) !== realOr(ctx.self ?? SELF)) {
+      let next = null
+      try {
+        next = (await (ctx.loadLauncher ?? ((p) => import(pathToFileURL(realpathSync(p)).href)))(theirs))?.main
+      } catch (e) {
+        err(`fleet-claude: can't run the launcher of the ${copyName(fleet)} (${e.message.split('\n')[0]}); using this copy`)
+      }
+      if (typeof next === 'function') return next(argv, { ...ctx, delegated: true })
+    }
+  }
   // #378: a resume after a plugin update may not load it; one stderr line per updated plugin, never in the session
   if (env.FLEET_LAUNCH_NOTES !== 'off') {
     try {
       for (const l of resumeNoteLines(args, { cwd: ctx.cwd, env, home: ctx.home })) err(l)
     } catch {}
   }
-  const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })
   if (!fleet) return plain('fleet not found (no checkout here, no fleet installed for this folder)')
   let mod
   try {

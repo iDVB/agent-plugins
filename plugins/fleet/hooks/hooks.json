@@ -1,5 +1,5 @@
 {
-  "description": "fleet: Agent-tool guard and pane-input guard inside Herdr, active trials at session start, Herdr pane name kept across a restart, context checkpoints before Claude Code compacts in place",
+  "description": "fleet: Agent-tool guard and pane-input guard inside Herdr, active trials at session start, Herdr pane name kept across a restart, context checkpoints before Claude Code compacts in place, a line when a session here skipped the loadout launcher",
   "hooks": {
     "SessionStart": [
       {
@@ -18,6 +18,11 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/pane-name.mjs\" session; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/loadout-skipped.mjs\"; exit 0",
             "timeout": 5
           }
         ]

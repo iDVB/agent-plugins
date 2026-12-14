@@ -21,12 +21,14 @@ export const METRICS_FILE = join('.fleet', 'metrics', 'loadouts.jsonl')
 export const REAL_PROMPT = 'Reply with the single word ok.'
 export const REAL_MODEL = 'claude-haiku-5-5'
 /** Variables a probe must not inherit: they would tie it to this pane or this session's loadout. */
-const PROBE_UNSET = ['HERDR_PANE_ID', 'FLEET_LOADOUT', 'FLEET_LOADOUT_HOOKS', 'FLEET_AGENT_NAME', 'FLEET_COORDINATOR', 'CLAUDECODE']
+const PROBE_UNSET = ['HERDR_PANE_ID', 'FLEET_LOADOUT', 'FLEET_LOADOUT_HOOKS', 'FLEET_LOADOUT_BY', 'FLEET_LOADOUT_SIG', 'FLEET_LOADOUT_ADD', 'FLEET_LOADOUT_TRIM', 'FLEET_AGENT_NAME', 'FLEET_COORDINATOR', 'CLAUDECODE']
 
 /** Run the harness; injectable for tests. @returns {{ status: number, stdout: string, stderr: string }} */
 export function runHarness(cmd, args, { cwd, env = process.env, timeout = 180000 } = {}) {
   const childEnv = { ...env }
   for (const k of PROBE_UNSET) delete childEnv[k]
+  // #384: a probe is not a hand-started session; keep the launcher-skipped line out of its context
+  childEnv.FLEET_LAUNCHER = 'off'
   const r = spawnSync(cmd, args, { cwd, env: childEnv, encoding: 'utf8', timeout, maxBuffer: 64 << 20 })
   return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? (r.error ? String(r.error.message) : '') }
 }

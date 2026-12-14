@@ -14,7 +14,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { compileCodexLaunch } from './loadout-codex.mjs'
 import { expandEnv, hasVar, unsetVars } from './lib/expand-env.mjs'
-import { itemState, matches, resolveLoadout } from './loadout-resolve.mjs'
+import { itemState, loadoutSig, matches, resolveLoadout } from './loadout-resolve.mjs'
 
 /** Keys and flags a compiled launch must never carry: each would silence guard or widen the session. */
 export const FORBIDDEN_SETTINGS = ['disableAllHooks', 'defaultMode', 'allowManagedHooksOnly', 'apiKeyHelper']
@@ -152,6 +152,11 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   out.FLEET_SPAWN = (r.spawn ?? []).includes('*') ? '*' : (r.spawn ?? []).join(',')
   // the zones this session holds (#258); empty holds none, and the guard denies every zone's paths and servers
   out.FLEET_ZONES = (r.zones ?? []).join(',')
+  // the launch record `loadout now` reads (#383): which layer chose the loadout, what it resolved to, the launch flags
+  out.FLEET_LOADOUT_BY = r.chosenBy
+  out.FLEET_LOADOUT_SIG = loadoutSig(r)
+  if (r.flags?.add?.length) out.FLEET_LOADOUT_ADD = r.flags.add.join(',')
+  if (r.flags?.trim?.length) out.FLEET_LOADOUT_TRIM = r.flags.trim.join(',')
   if (r.role) out.FLEET_ROLE = r.role
   if (agentName) out.FLEET_AGENT_NAME = agentName
   if (coordinator) out.FLEET_COORDINATOR = coordinator

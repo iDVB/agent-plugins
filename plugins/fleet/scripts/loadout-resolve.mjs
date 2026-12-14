@@ -9,6 +9,7 @@
  * Patches apply in this order: base → user `always` → the loadout (its `extends` chain, itself, then each
  * `+add-on`) → user, repo, tree and session `add`/`trim`. For any item the last patch that mentions it wins.
  */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -219,7 +220,7 @@ function checkScalars(p, where, errors) {
     for (const [k, v] of Object.entries(obj(p.env))) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) errors.push(`${where}.env: "${k}" is not a variable name`)
       else if (SECRET_ENV.test(k)) errors.push(`${where}.env: "${k}" looks like a secret; loadouts carry non-secret selectors only`)
-      else if (/^FLEET_(LOADOUT|LOADOUT_HOOKS|ZONES)$/.test(k)) errors.push(`${where}.env: "${k}" is set by the launcher`)
+      else if (/^FLEET_(LOADOUT|LOADOUT_HOOKS|LOADOUT_BY|LOADOUT_SIG|LOADOUT_ADD|LOADOUT_TRIM|ZONES)$/.test(k)) errors.push(`${where}.env: "${k}" is set by the launcher`)
       if (typeof v !== 'string') errors.push(`${where}.env.${k}: must be a string`)
     }
   }
@@ -381,6 +382,8 @@ export function resolveLoadout(loaded, session = {}) {
     addons,
     chosenBy,
     role,
+    // the session's launch flags, recorded at launch (FLEET_LOADOUT_ADD/TRIM) so `loadout now` resolves the same (#383)
+    flags: { add: list(session.add).map(String), trim: list(session.trim).map(String) },
     chain: chain.map((c) => c.name),
     ops,
     floor,
@@ -435,6 +438,23 @@ function listItems(resolved, kind) {
     out.push({ name: o.name, ...itemState(resolved, kind, o.name) })
   }
   return out
+}
+
+/**
+ * A short fingerprint of what a resolved loadout switches (items, browser, memory, env, zones, spawn, rules). The
+ * launcher records it as FLEET_LOADOUT_SIG; `loadout now` compares it with today's resolution of the same name (#383).
+ */
+export function loadoutSig(r) {
+  const shape = {
+    items: Object.fromEntries(KINDS.map((k) => [k, (r.items?.[k] ?? []).map((i) => [i.name, i.on, i.mode ?? null]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))])),
+    browser: r.browser?.value ?? false,
+    memory: r.memory?.value ?? null,
+    env: Object.entries(r.env ?? {}).map(([k, v]) => `${k}=${v.value}`).sort(),
+    zones: [...(r.zones ?? [])].sort(),
+    spawn: [...(r.spawn ?? [])].sort(),
+    rules: (r.rulesExclude ?? []).map((x) => x.value).sort(),
+  }
+  return createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0, 12)
 }
 
 /** Everything on disk, resolved for one session. */

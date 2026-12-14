@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: 'Agent fleet: coordinate or fan out agents, Herdr tabs/panes, new or removed worktrees ("new tree"), park/unpark the fleet, the board, usage footer. Load before any of these.'
+description: 'Agent fleet: coordinate or fan out agents, Herdr tabs/panes, new or removed worktrees ("new tree"), park/unpark, the board, usage footer, loadouts ("which loadout is loaded": /fleet:loadout now). Load before any of these.'
 ---
 
 # Fleet
@@ -16,5 +16,6 @@ row and use the repo's own.
 | New, list, remove or sweep worktrees | `/tree` | `${CLAUDE_PLUGIN_ROOT}/skills/tree/SKILL.md` |
 | Park the fleet for the night / resume it | `/park` `/unpark` | `${CLAUDE_PLUGIN_ROOT}/skills/{park,unpark}/SKILL.md` |
 | The project board, cards, `/board watch` | `/board` | `${CLAUDE_PLUGIN_ROOT}/skills/board/SKILL.md` |
+| Which loadout this session loaded, what can be added; the `claude()` launcher | `/fleet:loadout` | `${CLAUDE_PLUGIN_ROOT}/skills/loadout/SKILL.md` |
 | Usage footer: set up, read, fix, remove | `/usage` | `${CLAUDE_PLUGIN_ROOT}/skills/usage/SKILL.md` |
 | Context diet: split this repo's skills, MCPs and plugins into loadouts (once per repo) | `/diet` | `${CLAUDE_PLUGIN_ROOT}/skills/diet/SKILL.md` |
