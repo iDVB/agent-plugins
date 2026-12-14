@@ -7,7 +7,10 @@ import path from 'node:path'
  *   "repo": "owner/name",
  *   "board": {
  *     "owner": "owner", "number": 1,                       the GitHub project (user or org)
- *     "status": { "todo": "Todo", "building": "In Progress", "done": "Done" },   optional: key → option name
+ *     "status": { "todo": "Inbox", "landed": "On {stage}", "done": "Done" },   optional: key → option name (or
+ *                                                          a list); `*` matches any text, `{stage}` the stage
+ *                                                          `board land --stage` names (any text elsewhere)
+ *     "skipLabels": ["agent:skip", "design"],              optional: agents skip cards carrying any of these
  *     "reporters": { "org": "my-org", "team": "triagers" }, optional: a team whose members' cards are trusted
  *     "holdLabel": "agent:hold",                           optional
  *     "unverifiedLabel": "fb:unverified"                   optional (string or list): a card carrying it was filed
@@ -48,6 +51,33 @@ export const STATUS_FALLBACK = {
   done: ['done'],
 }
 
+/** The option names (patterns) that stand for status `key`: board.status's (a string or list), else the defaults. */
+export function statusNames(key, overrides = {}) {
+  const o = overrides?.[key]
+  const list = (Array.isArray(o) ? o : o ? [o] : []).map(String).filter(Boolean)
+  return list.length ? list : STATUS_NAMES[key]
+}
+
+/**
+ * Whether option `name` matches status name `pattern` (any case): `*` is any text, `{stage}` is `vars.stage` when
+ * given, else any text.
+ */
+export function statusNameMatches(pattern, name, vars = {}) {
+  const re = String(pattern)
+    .split(/(\*|\{stage\})/)
+    .map((part) =>
+      part === '*'
+        ? '.*'
+        : part === '{stage}'
+          ? vars.stage
+            ? String(vars.stage).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            : '.+'
+          : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    )
+    .join('')
+  return new RegExp(`^${re}$`, 'i').test(String(name ?? ''))
+}
+
 /** A label setting as a list: a string, a list of strings, or nothing. */
 export function labelList(v) {
   return (Array.isArray(v) ? v : v ? [v] : []).map((l) => String(l).trim()).filter(Boolean)
@@ -63,6 +93,7 @@ export function boardSettings(config) {
     status: b.status ?? {},
     reporters: b.reporters ?? null,
     holdLabel: b.holdLabel ?? HOLD_LABEL,
+    skipLabels: labelList(b.skipLabels),
     unverifiedLabels: labelList(b.unverifiedLabel ?? b.unverifiedLabels),
     appName: config.github?.agentApp?.name ?? null,
   }
@@ -72,7 +103,7 @@ export function boardSettings(config) {
  * The option for `want` (a status key or an option name) on a board whose Status options are
  * `options` ([{ id, name }]). Returns { key, id, name, fellBack } or throws with the board's options.
  */
-export function statusOption(options, want, overrides = {}) {
+export function statusOption(options, want, overrides = {}, vars = {}) {
   const byName = (name) => options.find((o) => o.name.toLowerCase() === String(name).toLowerCase())
   const direct = byName(want)
   if (direct)
@@ -88,9 +119,8 @@ export function statusOption(options, want, overrides = {}) {
       `no status "${want}" (have: ${options.map((o) => o.name).join(', ')}; keys: ${Object.keys(STATUS_NAMES).join(', ')})`,
     )
   for (const k of STATUS_FALLBACK[key]) {
-    const names = overrides[k] ? [overrides[k]] : STATUS_NAMES[k]
-    for (const name of names) {
-      const hit = byName(name)
+    for (const pattern of statusNames(k, overrides)) {
+      const hit = options.find((o) => statusNameMatches(pattern, o.name, vars))
       if (hit) return { key: k, id: hit.id, name: hit.name, fellBack: k !== key }
     }
   }
@@ -101,10 +131,8 @@ export function statusOption(options, want, overrides = {}) {
 
 /** The status key an option name stands for, or null. */
 export function keyOf(options, name, overrides = {}) {
-  const lower = String(name ?? '').toLowerCase()
-  for (const [k, names] of Object.entries(STATUS_NAMES)) {
-    if ((overrides[k] ? [overrides[k]] : names).some((n) => n.toLowerCase() === lower)) return k
-  }
+  for (const k of Object.keys(STATUS_NAMES))
+    if (statusNames(k, overrides).some((n) => statusNameMatches(n, name))) return k
   return null
 }
 

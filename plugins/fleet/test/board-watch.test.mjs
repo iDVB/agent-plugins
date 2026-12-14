@@ -91,6 +91,18 @@ test('held cards and this session’s own writes are skipped and marked seen', a
   assert.deepEqual(Object.keys(quiet).sort(), ['1', '2'])
 })
 
+test('a NEW card with a board.skipLabels label is skipped and marked seen, like a held one (#298)', async () => {
+  const items = [issue(2, { labels: [{ name: 'fleet' }, { name: 'design' }] }), issue(3)]
+  const cards = { 2: card(2), 3: card(3) }
+  const { lines, quiet } = await run(items, cards, { skipLabels: ['design', 'agent:skip'] })
+  assert.deepEqual(lines, ['NEW #3 (issue) card 3'])
+  assert.deepEqual(Object.keys(quiet).sort(), ['2', '3'])
+  assert.deepEqual((await run(items, cards)).lines, [
+    'NEW #2 (issue) card 2',
+    'NEW #3 (issue) card 3',
+  ])
+})
+
 test('a trusted GitHub reply goes to the pane, not the model; a stranger’s is UNTRUSTED REPLY', async () => {
   const agent = {
     id: 'a',

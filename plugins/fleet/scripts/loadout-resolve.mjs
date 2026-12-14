@@ -2,7 +2,7 @@
  * Loadouts: resolve the layers into one loadout. Harness-neutral and read-only; nothing here writes a file.
  *
  * Layers, farthest first: base (this plugin's `loadouts/base.json`) → user (`~/.config/fleet/config.json` →
- * `loadouts`, plus `~/.config/fleet/loadouts/<name>.json`) → repo (`fleet.config.json` → `loadouts`) → tree
+ * `loadouts`, plus `~/.config/fleet/loadouts/<name>.json`; per Claude account, see pickAccount) → repo (`fleet.config.json` → `loadouts`) → tree
  * (`.fleet/loadout.json` at the worktree root) → session (launch flags). One rule: the nearest layer wins, item
  * by item. A `never` (user or repo) can't be added back; the base's `floor` can't be trimmed.
  *
@@ -61,7 +61,7 @@ export function treeRoot(start) {
  * Read every layer from disk. Missing files are fine (an empty layer); unreadable ones are errors.
  * @returns {{ layers: object, defs: Map<string, {def: object, layer: string, file: string}>, files: object, errors: string[], zoneNames: Set<string> }}
  */
-export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = FLEET_ROOT } = {}) {
+export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = FLEET_ROOT, env = process.env, configDir = env.CLAUDE_CONFIG_DIR } = {}) {
   const errors = []
   const files = {}
   const layers = { base: {}, user: {}, repo: {}, tree: {}, session: {} }
@@ -84,16 +84,16 @@ export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = 
         if (def) define(basename(f, '.json'), def, 'plugin', join(loadoutsDir, f))
       }
 
+  // The user layer is chosen per Claude account, keyed by its config dir (#292).
   const userFile = join(home, '.config', 'fleet', 'config.json')
-  if (existsSync(userFile)) {
-    files.user = userFile
-    const cfg = readJson(userFile, errors)
-    layers.user = obj(cfg?.loadouts)
-    for (const z of Object.keys(obj(cfg?.zones))) zoneNames.add(z)
-  }
+  const userCfg = existsSync(userFile) ? readJson(userFile, errors) : null
+  for (const z of Object.keys(obj(userCfg?.zones))) zoneNames.add(z)
+  const account = pickAccount(obj(userCfg?.loadouts), { home, configDir, errors, file: userFile })
+  layers.user = account.layer
+  if (userCfg && account.source !== 'none') files.user = userFile
   for (const [name, def] of Object.entries(obj(layers.user.define))) define(name, def, 'user', userFile)
-  const userDir = join(home, '.config', 'fleet', 'loadouts')
-  if (existsSync(userDir) && statSync(userDir).isDirectory())
+  const userDir = account.dir
+  if (userDir && existsSync(userDir) && statSync(userDir).isDirectory())
     for (const f of readdirSync(userDir).sort())
       if (f.endsWith('.json')) {
         const def = readJson(join(userDir, f), errors)
@@ -114,7 +114,56 @@ export function loadLayers({ cwd = process.cwd(), home = homedir(), fleetRoot = 
     files.tree = join(root, TREE_FILE)
     layers.tree = readJson(files.tree, errors) ?? {}
   }
-  return { layers, defs, files, errors, zoneNames }
+  const { layer: _l, ...accountInfo } = account
+  return { layers, defs, files, errors, zoneNames, account: accountInfo }
+}
+
+/** `~/x` and relative paths (against `base`) → an absolute path without a trailing slash. */
+export function expandHome(p, home, base = home) {
+  const s = String(p)
+  if (s === '~') return resolve(home)
+  if (s.startsWith('~/')) return resolve(home, s.slice(2))
+  return resolve(base, s)
+}
+
+/** Keys an `accounts` entry takes besides the user layer's own. */
+export const ACCOUNT_KEYS = ['dir', 'extraSettings']
+
+/**
+ * The user layer for this Claude account (#292). The default config dir (`~/.claude`, or no CLAUDE_CONFIG_DIR) uses
+ * the top-level `loadouts` keys and `~/.config/fleet/loadouts/`; any other dir uses `loadouts.accounts["<dir>"]`
+ * (its `dir`: a loadouts folder, `extraSettings`: a settings file merged into the launch), or no user layer at all.
+ * @returns {{ layer: object, configDir: string, source: 'default'|'account'|'none', key: string|null, dir: string|null, extraSettings: string|null }}
+ */
+export function pickAccount(loadouts, { home, configDir, errors = [], file = 'user config' }) {
+  const fleetDir = join(home, '.config', 'fleet')
+  const defaultDir = expandHome('~/.claude', home)
+  const dir = configDir ? expandHome(configDir, home, process.cwd()) : defaultDir
+  const { accounts, ...top } = obj(loadouts)
+  if (accounts !== undefined && (!accounts || typeof accounts !== 'object' || Array.isArray(accounts))) errors.push(`${file}: loadouts.accounts must be an object keyed by Claude config dir`)
+  const entries = Object.entries(obj(accounts))
+  for (const [k, e] of entries) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) errors.push(`${file}: loadouts.accounts["${k}"] must be an object`)
+    for (const key of ACCOUNT_KEYS) if (obj(e)[key] !== undefined && (typeof e[key] !== 'string' || !e[key])) errors.push(`${file}: loadouts.accounts["${k}"].${key}: a path`)
+  }
+  const hit = entries.find(([k]) => expandHome(k, home) === dir)
+  if (dir === defaultDir) {
+    if (hit) errors.push(`${file}: loadouts.accounts["${hit[0]}"] is the default config dir, which uses the top-level loadouts keys; move them there`)
+    return { layer: top, configDir: dir, source: 'default', key: null, dir: join(fleetDir, 'loadouts'), extraSettings: null }
+  }
+  if (!hit) return { layer: {}, configDir: dir, source: 'none', key: null, dir: null, extraSettings: null }
+  const [key, entry] = hit
+  const { dir: d, extraSettings: x, ...layer } = obj(entry)
+  const path = (v) => (typeof v === 'string' && v ? expandHome(v, home, fleetDir) : null)
+  return { layer, configDir: dir, source: 'account', key, dir: path(d), extraSettings: path(x) }
+}
+
+/** One line naming the user layer this account got (for `doctor` and `show --why`). */
+export function accountLine(account) {
+  if (!account) return 'user layer: default'
+  if (account.source === 'default') return `user layer: default account (${account.configDir}): top-level loadouts keys`
+  if (account.source === 'none') return `user layer: none: no loadouts.accounts entry for ${account.configDir} (repo and tree layers still apply)`
+  return `user layer: loadouts.accounts["${account.key}"] (${account.configDir})${account.extraSettings ? `; extraSettings ${account.extraSettings}` : ''}`
 }
 
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
@@ -344,6 +393,7 @@ export function resolveLoadout(loaded, session = {}) {
     portal,
     budgets: obj(layers.base.budgets),
     files: loaded.files ?? {},
+    account: loaded.account ?? null,
     warnings,
     errors,
   }

@@ -29,7 +29,8 @@ through.
 
 A `claude` function defined before the block (an account shim) is kept as `__fleet_claude_prev`; fleet launches
 through it, adding only the loadout's env and args, so the shim still picks the account (#285). `loadout doctor`
-names the config dir in use. Codex and Antigravity: not covered yet (README § Harness support).
+names the config dir and its user layer (one per account, #292). A shim's own `--settings` file belongs in the
+account's `extraSettings` (README § Loadouts). Codex and Antigravity: not covered yet (README § Harness support).
 
 If a guard refuses the write, don't try another spelling: give the person the `L setup write --yes` command with its
 absolute path to run themselves.

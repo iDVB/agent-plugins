@@ -10,6 +10,11 @@ import { doctorInventory, doctorMcp, main } from '../scripts/loadout.mjs'
 import { loadLayers, resolveLoadout } from '../scripts/loadout-resolve.mjs'
 import { REPO, fixture } from './loadout-resolve.test.mjs'
 
+const write = (file, value) => {
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, JSON.stringify(value))
+}
+
 const INV = {
   version: '9.9.9',
   at: '2026-01-01T00:00:00Z',
@@ -200,6 +205,38 @@ describe('loadout exec, compile and measure', () => {
     assert.equal(await main(['exec', 'nope', '--', 'claude'], ctx), 1)
     assert.ok(errs.some((e) => /--settings: the loadout sets these/.test(e)))
     assert.ok(errs.some((e) => /unknown loadout "nope"/.test(e)))
+  })
+
+  it('an account entry\'s extraSettings merge under the loadout\'s one --settings value (#292)', async () => {
+    const fx = fixture({ user: { accounts: { '~/.claude-work': { extraSettings: '~/.claude-work/extra.json' } } } })
+    const extra = { model: 'work-model', env: { WORK_REGION: 'eu', FLEET_LOADOUT: 'nope' }, permissions: { deny: ['Bash(rm:*)'], allow: ['Read'] }, allowedMcpServers: [{ serverName: 'x' }], disableAllHooks: true }
+    write(join(fx.home, '.claude-work', 'extra.json'), extra)
+    const calls = []
+    const errs = []
+    const ctx = ctxFor(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-work') }, spawn: (...a) => (calls.push(a), 0), err: (s) => errs.push(s) })
+    assert.equal(await main(['exec', 'base', '--', 'claude', 'hi'], ctx), 0)
+    const [, args] = calls[0]
+    assert.equal(args.filter((a) => a === '--settings').length, 1)
+    const s = JSON.parse(args[1])
+    assert.equal(s.model, 'work-model')
+    assert.equal(s.env.WORK_REGION, 'eu')
+    assert.equal(s.env.FLEET_LOADOUT, 'base', 'the loadout wins')
+    assert.ok(s.permissions.deny.includes('Bash(rm:*)'))
+    assert.deepEqual(s.permissions.allow, ['Read'])
+    assert.notDeepEqual(s.allowedMcpServers, extra.allowedMcpServers)
+    assert.equal('disableAllHooks' in s, false)
+    assert.ok(errs.some((e) => /"disableAllHooks" dropped/.test(e)))
+  })
+
+  it('a missing extraSettings file stops the launch; no entry means no merge (#292)', async () => {
+    const fx = fixture({ user: { accounts: { '~/.claude-work': { extraSettings: '~/.claude-work/extra.json' } } } })
+    const errs = []
+    const ctx = ctxFor(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-work') }, spawn: () => assert.fail('must not start'), err: (s) => errs.push(s) })
+    assert.equal(await main(['exec', 'base', '--', 'claude'], ctx), 1)
+    assert.ok(errs.some((e) => /extra\.json \(extraSettings\): missing/.test(e)))
+    const out = []
+    assert.equal(await main(['compile', 'base', '--format', 'settings'], ctxFor(fx, { out: (s) => out.push(s) })), 0)
+    assert.equal(JSON.parse(out[0]).model, undefined)
   })
 
   it('compile --format shell quotes the settings', async () => {

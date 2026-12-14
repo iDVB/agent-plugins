@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { duplicateQuery } from '../skills/board/board.mjs'
-import { labelsForFiles, statusOption } from '../skills/board/lib/config.mjs'
+import { keyOf, labelsForFiles, statusOption } from '../skills/board/lib/config.mjs'
 import { GitHubError, ghTransport, writerTransport } from '../skills/board/lib/github.mjs'
 import { hiddenText } from '../skills/board/lib/hidden.mjs'
 import { isOwnWrite } from '../skills/board/lib/own-writes.mjs'
@@ -154,6 +154,36 @@ test('sensitiveAsks flags CI, deps, secrets and permission asks', () => {
     'dependencies',
   ])
   assert.deepEqual(sensitiveAsks('The button is misaligned'), [])
+})
+
+test('status names: Inbox and Backlog are todo; board.status takes lists, * and On {stage} (#298)', () => {
+  const o = [
+    { id: 'i', name: 'Inbox' },
+    { id: 'b', name: 'Backlog' },
+    { id: 'p', name: 'In Progress' },
+    { id: 'd', name: 'On dev' },
+    { id: 's', name: 'On staging' },
+    { id: 'h', name: 'On hold' },
+    { id: 'x', name: 'Shipped' },
+  ]
+  assert.equal(statusOption(o, 'todo').name, 'Inbox')
+  assert.equal(statusOption([o[1], o[2]], 'todo').name, 'Backlog')
+  assert.equal(keyOf(o, 'Backlog'), 'todo')
+  const st = { landed: 'On {stage}', done: ['Shipped', 'Done'], todo: ['Backlog', 'Inbox'] }
+  assert.deepEqual(statusOption(o, 'landed', st, { stage: 'staging' }), {
+    key: 'landed',
+    id: 's',
+    name: 'On staging',
+    fellBack: false,
+  })
+  assert.equal(statusOption(o, 'landed', st, { stage: 'qa' }).name, 'In Progress')
+  assert.equal(statusOption(o, 'landed', st, { stage: 'd.v' }).fellBack, true)
+  assert.equal(statusOption(o, 'done', st).name, 'Shipped')
+  assert.equal(statusOption(o, 'todo', st).name, 'Backlog')
+  assert.equal(statusOption(o, 'On dev', st).key, 'landed')
+  assert.equal(keyOf(o, 'On staging', st), 'landed')
+  assert.equal(keyOf(o, 'On dev', { landed: 'On *' }), 'landed')
+  assert.equal(keyOf(o, 'On dev'), null)
 })
 
 test('statusOption: by key, by name, with fallbacks and overrides', () => {

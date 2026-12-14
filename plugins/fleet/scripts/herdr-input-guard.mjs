@@ -98,6 +98,9 @@ export function findInputCommands(command) {
   return out
 }
 
+// Herdr answers in milliseconds; the margin is for a loaded machine (a timed-out focus lookup passes the call).
+const HERDR_TIMEOUT_MS = 5000
+
 /** Default focus lookup: `herdr pane get` for a pane id, `herdr agent get` for an agent name. */
 export function herdrFocused(target) {
   const isPane = /^w[\w-]*:p[\w-]+$/.test(target)
@@ -105,7 +108,7 @@ export function herdrFocused(target) {
   const out = JSON.parse(
     execFileSync('herdr', args, {
       encoding: 'utf8',
-      timeout: 2000,
+      timeout: HERDR_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
     }),
   )
@@ -118,7 +121,7 @@ const herdrJson = (args) =>
   JSON.parse(
     execFileSync('herdr', args, {
       encoding: 'utf8',
-      timeout: 2000,
+      timeout: HERDR_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
     }),
   )
@@ -160,7 +163,7 @@ export function herdrIdleShell(target) {
     ['pane', 'read', paneId, '--lines', '5', '--source', 'recent'],
     {
       encoding: 'utf8',
-      timeout: 2000,
+      timeout: HERDR_TIMEOUT_MS,
       stdio: ['ignore', 'pipe', 'ignore'],
     },
   )

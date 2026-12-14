@@ -28,7 +28,7 @@ import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlag
 import { catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, toolForm, withoutTree } from './loadout-compile.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
-import { catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
+import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { setup } from './loadout-setup.mjs'
 
 export const COMMANDS = {}
@@ -88,6 +88,7 @@ export function showText(r, { why = false } = {}) {
   if (env.length) lines.push(`env: ${env.map(([k, v]) => `${k}=${v.value}${why ? ` (${v.by})` : ''}`).join(', ')}`)
   if (r.spawn.length) lines.push(`may start: ${r.spawn.join(', ')}`)
   if (r.zones?.length) lines.push(`zones: ${r.zones.join(', ')}`)
+  if (why && r.account) lines.push(accountLine(r.account))
   for (const w of r.warnings) lines.push(`warning: ${w}`)
   for (const e of r.errors) lines.push(`error: ${e}`)
   return lines.join('\n')
@@ -166,6 +167,7 @@ COMMANDS.doctor = ({ ctx }) => {
     `layers: ${['base', 'user', 'repo', 'tree'].map((l) => `${l} ${loaded.files[l] ? 'yes' : '—'}`).join(', ')}`,
     `loadouts: ${['base', ...loaded.defs.keys()].join(', ')}`,
     configDirLine(ctx),
+    accountLine(loaded.account),
     ...[...errors, ...extra.errors].map((e) => `error: ${e}`),
     ...[...warnings, ...extra.warnings].map((w) => `warning: ${w}`),
     ...(extra.notes ?? []),
@@ -202,7 +204,21 @@ export function compileFor(ctx, opts, harness = 'claude') {
   } catch (e) {
     r.warnings.push(`${e.message}; compiled without an inventory, so only named items are switched`)
   }
-  return { r, ...compileClaude(r, inv, copts) }
+  return { r, ...compileClaude(r, inv, { ...copts, extraSettings: readExtraSettings(r, ctx) }) }
+}
+
+/** The account entry's `extraSettings` file (#292) as { file, value }; unreadable: an error on the loadout. */
+function readExtraSettings(r, ctx) {
+  const file = r.account?.extraSettings
+  if (!file) return null
+  try {
+    const value = JSON.parse((ctx.readFile ?? ((f) => readFileSync(f, 'utf8')))(file))
+    if (value && typeof value === 'object' && !Array.isArray(value)) return { file, value }
+    r.errors.push(`${file} (extraSettings): not a JSON object`)
+  } catch (e) {
+    r.errors.push(`${file} (extraSettings): ${e.code === 'ENOENT' ? 'missing' : e.message}`)
+  }
+  return null
 }
 
 COMMANDS.compile = ({ opts, ctx }) => {

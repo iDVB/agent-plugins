@@ -13,24 +13,40 @@ Read on demand from the `board` skill. `board --help` lists every command and fl
 | `board hold <n> --reason T`                                                             | Park a card for a person (hold label + comment).                                                                                                                                                                                                                   |
 | `board list [--label a,b] [--status s] [--json]`                                        | Open cards on the board, titles fenced. `--project p`, `--owner u` (`@me`), `--not-owner u`, `--unclaimed`, `--milestone title\|none` narrow it.                                                                                                                         |
 | `board resolve --files a,b \| --url U \| --changed [--base b]`                          | The owning project(s): of those files, of a review URL (and its stage), or of everything this branch changed (`board.baseBranch`, default `main`). Without `board.projects`: the label rule.                                                                       |
-| `board init [--dry-run]`                                                                | Checks the board's Project field and options (a person adds missing ones in the board's settings: exit 2 names them) and creates each project's label.                                                                                                             |
+| `board init [--dry-run]`                                                                | Checks the board's Project field (with `board.addMissingOptions: true`, adds missing options when you can edit the board; else exit 2 names them for a person) and creates each project's label.                                                                                                             |
 | `board form [--name N] [--label L]`                                                     | Prints a GitHub issue form (YAML) with the Project dropdown, for `.github/ISSUE_TEMPLATE/`. Writes nothing.                                                                                                                                                        |
 | `board access`                                                                          | Who you are, your repo access, whether the agent App is set up, and who writes issues and the board.                                                                                                                                                               |
 | `board boards [--owner o]`                                                              | The owner's project boards; the configured one is marked.                                                                                                                                                                                                          |
 | `board milestone list [--state open\|closed\|all]`                                      | The repo's milestones, titles one-lined. Read only: create, edit and close milestones in GitHub.                                                                                                                                                                   |
+| `board milestone <n>... <title\|number>` / `--clear`                                    | Put cards in an existing milestone (by title, any case, or number; warns if closed), or take them out. Never creates one: create it in GitHub first.                                                                                                              |
 | `board read <n>`                                                                        | The card and its comments, fenced as untrusted data, each author with their trust.                                                                                                                                                                                 |
 | `board need <n> --text T [--rec T] [--step T]... [--where T] [--title T]`               | What the card waits on the person for, kept with it in the `/board watch` pane (NEED YOUR VERDICT); `--where` alone notes an open card. `--clear` removes it. Writes only the state file (`--state f`, default `.fleet/board/<branch>.json`).                      |
 | `board reply-setup [--force]`                                                           | **The person runs it, once** (agents are denied): the key that signs answers from the pane. See [watch.md § Answering from the pane](watch.md#answering-from-the-pane).                                                                                            |
 
 - **Statuses** match the board's column names at run time. A board without a column falls back: `landed` →
   `building`, `fixRequested` → `todo`, `banked` → `todo` (the output says so). `board.status` in `fleet.config.json` maps a key to a
-  column (`{"fixRequested": "Todo"}`).
+  column or a list of them (`{"fixRequested": "Todo", "todo": ["Inbox", "Backlog"]}`); `*` matches any text and
+  `{stage}` the stage `board land --stage` names (`{"landed": "On {stage}"}` lands on `On dev`, `On staging`…;
+  elsewhere any text, so keep an `On hold` column out of such a pattern). Without a mapping, `todo` matches Todo,
+  To do, Inbox, Backlog or New.
+- **Skipped cards (#298):** `board.skipLabels` (a list) names labels agents leave alone: `board claim` refuses those
+  cards (exit 2; `--force` only when a person asks), `board list` leaves them out unless `--skipped`, and
+  `board watch` never reports them as NEW.
 - **Projects (multi-project boards):** `board.projects` in `fleet.config.json` maps each project to its files and
   more: `{ "api": { "paths": ["apps/api/**"], "label": "api", "option": "API", "reviewUrl":
 "https://{stage}.api.example.test" } }` (`label` and `option` default to the name). A card
   has one project: `board file --project api`, or `--files` inside one project, adds its label and sets the board's
   single-select Project field (`board.projectField`, default `Project`) to its option. A board without the field
-  or option still gets the card, with a warning to run `board init`. Unset: projects are labels, as before.
+  or option still gets the card, with a warning to run `board init`. A missing option is added first when the writer
+  can edit the board and `board.addMissingOptions` is `true` (#294; off by default: the write replaces the field's
+  whole option list, sending existing options back with their ids, not yet proven on a real board). Unset: projects are labels, as before.
+- **Resolver (#293):** `board.resolver` is a repo command (`{ "command": [...], "timeoutMs": 10000 }`) that names
+  the project from changed paths or a page URL, for repos whose projects aren't fixed path patterns (an Nx graph,
+  hostnames). `board resolve` and `board file --files` ask it first; it may name projects `board.projects` doesn't
+  list (label and option = the name), stop the call for a person (`needsPerson`, exit 2) or give a `rule` that goes
+  in the card as `Project rule: …`. If it fails, one stderr line and `board.projects` answers (`fallback: false`:
+  exit 2 instead). The contract (argv
+  and stdin in, JSON out, timeout, fallback) is in the fleet README, "Board resolver contract".
 - **Richer `board file` (#210):** `--card f|-` reads the whole card as JSON from a form or tool (`title`, `body`,
   `labels`, `type`, `project`, `severity`, `kind`, `filedVia`, `filedFor`, `status`; flags on the command line
   win; other keys are refused). `--severity` and `--kind` need `board.cardFields`: `{ "severity": { "field":

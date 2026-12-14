@@ -24,7 +24,8 @@ export function fixture({ user, repo, tree, userFiles = {} } = {}) {
   if (repo !== null) write(join(cwd, 'fleet.config.json'), { branchPrefix: 'feat-', loadouts: repo ?? REPO })
   if (tree) write(join(cwd, '.fleet', 'loadout.json'), tree)
   write(join(cwd, '.mcp.json'), { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' } } })
-  return { home, cwd }
+  // env: {} keeps the default Claude account (#292) whatever CLAUDE_CONFIG_DIR the test runner has
+  return { home, cwd, env: {} }
 }
 
 export const USER = {
@@ -177,6 +178,81 @@ describe('loadout resolver', () => {
     assert.deepEqual(r.errors, [])
     assert.equal(r.name, 'base')
     assert.deepEqual(on(r, 'plugins'), ['guard', 'fleet'])
+  })
+
+  // #292: the user layer per Claude account, keyed by config dir
+  const WORK = {
+    always: { add: { plugins: ['work-tools'], mcp: ['work-portal'] } },
+    catalog: { mcp: { 'work-portal': { match: { serverUrl: 'https://portal.example.com/*' } } } },
+    define: { inline: { describe: 'work inline' } },
+    dir: 'work-loadouts',
+    extraSettings: '~/.claude-work/fleet-extra.json',
+  }
+  const accounts = (fx, extra = {}) => ({ ...fx, ...extra })
+
+  it('the default config dir keeps the top-level keys, even with accounts entries beside them (#292)', () => {
+    const fx = fixture({ user: { ...USER, accounts: { '~/.claude-work': WORK } } })
+    for (const env of [{}, { CLAUDE_CONFIG_DIR: join(fx.home, '.claude') }, { CLAUDE_CONFIG_DIR: `${join(fx.home, '.claude')}/` }]) {
+      const r = resolveIn(accounts(fx, { env }))
+      assert.deepEqual(r.errors, [])
+      assert.equal(r.account.source, 'default')
+      assert.ok(on(r, 'plugins').includes('memory'))
+      assert.ok(!on(r, 'plugins').includes('work-tools'))
+    }
+  })
+
+  it('a non-default config dir with an entry gets that layer, its loadouts dir and its extraSettings path (#292)', () => {
+    const fx = fixture({ user: { ...USER, accounts: { '~/.claude-work': WORK } }, userFiles: { personal: { describe: 'personal only' } } })
+    write(join(fx.home, '.config', 'fleet', 'work-loadouts', 'comms.json'), { describe: 'work comms', add: { mcp: ['work-chat'] } })
+    const loaded = loadLayers(accounts(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-work') } }))
+    assert.equal(loaded.account.source, 'account')
+    assert.equal(loaded.account.key, '~/.claude-work')
+    assert.equal(loaded.account.extraSettings, join(fx.home, '.claude-work', 'fleet-extra.json'))
+    assert.equal(loaded.defs.get('comms').layer, 'user')
+    assert.equal(loaded.defs.get('inline').layer, 'user')
+    assert.ok(!loaded.defs.has('personal'), 'the default account\'s loadouts dir is not read')
+    const r = resolveLoadout(loaded, {})
+    assert.deepEqual(r.errors, [])
+    assert.ok(on(r, 'plugins').includes('work-tools'))
+    assert.ok(!on(r, 'plugins').includes('memory'))
+    assert.ok(on(r, 'mcp').includes('work-portal'))
+    assert.equal(r.env.MEMORY_ACCOUNT, undefined)
+  })
+
+  it('a non-default config dir with no entry gets no user layer; repo and tree still apply (#292)', () => {
+    const fx = fixture({ user: { ...USER, accounts: { '~/.claude-work': WORK } }, tree: { add: { skills: ['tree-skill'] } } })
+    const r = resolveIn(accounts(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-other') } }))
+    assert.deepEqual(r.errors, [])
+    assert.equal(r.account.source, 'none')
+    assert.equal(r.files.user, undefined)
+    assert.equal(r.name, 'dev')
+    assert.deepEqual(on(r, 'plugins'), ['guard', 'fleet'])
+    assert.ok(on(r, 'skills').includes('platform'))
+    assert.ok(on(r, 'skills').includes('tree-skill'))
+    assert.ok(!on(r, 'skills').includes('whatnow'))
+  })
+
+  it('accounts entries are checked; one for the default dir is an error (#292)', () => {
+    const fx = fixture({ user: { ...USER, accounts: { '~/.claude': { always: {} }, '~/.claude-x': { dir: 3, bogus: 1 } } } })
+    assert.ok(resolveIn(fx).errors.some((e) => /accounts\["~\/.claude"\] is the default config dir/.test(e)))
+    const r = resolveIn(accounts(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-x') } }))
+    assert.ok(r.errors.some((e) => /accounts\["~\/.claude-x"\]\.dir: a path/.test(e)))
+    assert.ok(r.errors.some((e) => /user: unknown key "bogus"/.test(e)))
+  })
+
+  it('show --why and doctor name the account layer (#292)', async () => {
+    const fx = fixture({ user: { ...USER, accounts: { '~/.claude-work': WORK } } })
+    const work = accounts(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-work') } })
+    const out = []
+    await main(['show', '--why'], { ...work, out: (s) => out.push(s), err: () => {} })
+    assert.match(out[0], /user layer: loadouts\.accounts\["~\/\.claude-work"\]/)
+    out.length = 0
+    await main(['doctor'], { ...accounts(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-none') } }), out: (s) => out.push(s), err: () => {}, doctorInventory: () => ({ errors: [], warnings: [], notes: [] }), codexTrust: () => ({ ok: true, plugins: [], lines: [] }) })
+    assert.match(out[0], /user layer: none: no loadouts\.accounts entry/)
+    assert.match(out[0], /layers: base yes, user —/)
+    out.length = 0
+    await main(['show', '--why'], { ...fx, out: (s) => out.push(s), err: () => {} })
+    assert.match(out[0], /user layer: default account/)
   })
 
   it('splitName', () => {

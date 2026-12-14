@@ -575,6 +575,35 @@ test('land: without --url, the card’s project reviewUrl for the stage; --url s
   )
 })
 
+test('board.skipLabels: claim refuses those cards (exit 2, --force overrides); list leaves them out unless --skipped (#298)', async () => {
+  const cwd = checkout({ skipLabels: ['agent:skip', 'design'] })
+  let gh = fakeGitHub({ issue: { labels: ['design'] } })
+  const r = await board(['claim', '7'], gh, { cwd })
+  assert.equal(r.code, EXIT.needsPerson)
+  assert.deepEqual([r.json().result, r.json().numbers], ['skipped', [7]])
+  assert.match(r.json().fix, /agent:skip, design \(board\.skipLabels\)/)
+  assert.equal(writes(gh).length, 0)
+  gh = fakeGitHub({ issue: { labels: ['design'] } })
+  assert.equal((await board(['claim', '7', '--force'], gh, { cwd })).json().result, 'claimed')
+
+  const items = [
+    { number: 1, labels: ['api'] },
+    { number: 2, labels: ['api', 'agent:skip'] },
+    { number: 3, labels: ['design'] },
+  ]
+  const ns = async (...flags) =>
+    (await board(['list', '--json', ...flags], fakeGitHub({ items }), { cwd }))
+      .json()
+      .items.map((i) => i.n)
+  assert.deepEqual(await ns(), [1])
+  assert.deepEqual(await ns('--skipped'), [1, 2, 3])
+  assert.deepEqual(
+    (await board(['list', '--json'], fakeGitHub({ items }), { cwd: checkout() })).json().items
+      .length,
+    3,
+  )
+})
+
 test('list --project / --owner / --not-owner / --unclaimed', async () => {
   const items = [
     { number: 1, labels: ['api'], assignees: ['me'] },
@@ -651,6 +680,7 @@ test('milestone list: GET only, open by default, --state all; anything else is u
   )
   assert.equal(writes(gh).length, 0)
   await assert.rejects(board(['milestone', 'create', 'X'], gh), /usage: board milestone list/)
+  await assert.rejects(board(['milestone', '12'], gh), /usage: board milestone list/)
   await assert.rejects(board(['milestone', 'list', '--state', 'x'], gh), /open, closed or all/)
 })
 
@@ -682,6 +712,35 @@ test('file --milestone: by title or number; closed warns; unknown names the open
   gh = fakeGitHub()
   await board(fileArgs, gh)
   assert.equal('milestone' in restWrite(gh, 'POST', 'repos/o/r/issues').body, false)
+})
+
+test('milestone <n>... <title|number> | --clear: sets or clears an existing milestone (#296)', async () => {
+  let gh = fakeGitHub({ milestones: MILESTONES })
+  let r = await board(['milestone', '12', '#13', 'wave 2'], gh)
+  assert.deepEqual(r.json(), { result: 'milestone-set', numbers: [12, 13], milestone: 'Wave 2' })
+  assert.deepEqual(restWrite(gh, 'PATCH', 'repos/o/r/issues/12').body, { milestone: 1 })
+  assert.deepEqual(restWrite(gh, 'PATCH', 'repos/o/r/issues/13').body, { milestone: 1 })
+
+  gh = fakeGitHub({ milestones: MILESTONES })
+  r = await board(['milestone', '12', '2'], gh)
+  assert.equal(r.json().warning, 'that milestone is closed')
+  assert.deepEqual(restWrite(gh, 'PATCH', 'repos/o/r/issues/12').body, { milestone: 2 })
+
+  gh = fakeGitHub({ milestones: MILESTONES })
+  r = await board(['milestone', '12', '--clear'], gh)
+  assert.deepEqual(r.json(), { result: 'milestone-cleared', numbers: [12] })
+  assert.deepEqual(restWrite(gh, 'PATCH', 'repos/o/r/issues/12').body, { milestone: null })
+
+  gh = fakeGitHub({ milestones: MILESTONES })
+  await assert.rejects(
+    board(['milestone', '12', 'Nope'], gh),
+    /no milestone "Nope".*create it in GitHub first/,
+  )
+  await assert.rejects(
+    board(['milestone', '12', 'x', 'Wave 2'], gh),
+    /give one or more card numbers/,
+  )
+  assert.equal(writes(gh).length, 0)
 })
 
 test('watch: filter flags go into the state file; the rest goes to watch.mjs', async () => {
@@ -716,6 +775,13 @@ test('watch: filter flags go into the state file; the rest goes to watch.mjs', a
   await run(['watch', file, '--milestone', 'none', '--every', '30'])
   assert.deepEqual(passed, [file, '--every', '30'])
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, { milestone: { none: true } })
+  // --lines is a flag of its own: it never takes the next argument as its value (#295)
+  await run(['watch', '--lines', file, '--project', 'api'])
+  assert.deepEqual(passed, ['--lines', file])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, { label: 'api' })
+  await run(['watch', '--lines', '--reply', 'any', file, '--unclaimed'])
+  assert.deepEqual(passed, ['--lines', '--reply', 'any', file])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, { unclaimed: true })
 })
 
 test('unknown command prints usage and fails', async () => {

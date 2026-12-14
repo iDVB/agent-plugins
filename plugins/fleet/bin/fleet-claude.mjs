@@ -12,6 +12,9 @@
  * so the shim still picks the account, config dir, extra settings and binary. sh: an eval-able script
  * (`export K='v'` lines, then `set -- 'arg' …`). fish: NUL-separated tokens: the env count, `K=V` pairs, the args.
  * On any fallback it prints nothing (exit 0), and the rc calls the kept function with the original args.
+ * Claude Code doesn't document a second `--settings`, so a shim should not add its own: the account's entry in the
+ * user config (`loadouts.accounts["<config dir>"].extraSettings`, #292) names its settings file, and the loadout
+ * merges it into the one `--settings` value printed here.
  *
  * Self-contained on purpose (only node: imports): the copy outlives plugin versions.
  */
@@ -158,6 +161,7 @@ export async function main(argv, ctx = {}) {
   const status = await mod.main(['exec', '--', 'claude', ...args], {
     cwd: ctx.cwd,
     home: ctx.home,
+    env,
     err: (s) => (launched ? err(s) : errors.push(s)),
     spawn: (cmd, a, e) => {
       for (const w of errors.splice(0)) err(w)

@@ -1,6 +1,7 @@
 import path from 'node:path'
 
 import { labelsForFiles } from './config.mjs'
+import { PROJECT_NAME, resolverSettings } from './resolver.mjs'
 
 /**
  * Projects on a multi-project board, from fleet.config.json:
@@ -30,11 +31,32 @@ export function projectSettings(board = {}) {
     option: p?.option ?? name,
     reviewUrl: p?.reviewUrl ?? null,
   }))
+  const resolver = resolverSettings(board)
   return {
     configured: projects.length > 0,
     field: board.projectField ?? DEFAULT_PROJECT_FIELD,
-    fieldConfigured: Boolean(board.projectField) || projects.length > 0,
+    fieldConfigured: Boolean(board.projectField) || projects.length > 0 || Boolean(resolver),
     projects,
+    resolver,
+  }
+}
+
+/**
+ * A project the resolver named, as a project: the board.projects entry it names (by name, label or option), else
+ * one whose label and option are the name (or what the resolver gave).
+ */
+export function projectFromResolver(settings, p) {
+  const want = String(p.name).toLowerCase()
+  const known = settings.projects.find((x) =>
+    [x.name, x.label, x.option].some((v) => String(v).toLowerCase() === want),
+  )
+  if (known) return known
+  return {
+    name: p.name,
+    paths: [],
+    label: p.label ?? p.name,
+    option: p.option ?? p.name,
+    reviewUrl: p.reviewUrl ?? null,
   }
 }
 
@@ -136,12 +158,17 @@ export function reviewUrlFor(project, stage) {
   return url
 }
 
-/** The configured project named `want` (by name, label or option, any case), or throws listing them. */
+/**
+ * The configured project named `want` (by name, label or option, any case), or throws listing them. With a
+ * resolver any plain name is a project (the resolver may name projects board.projects doesn't list).
+ */
 export function findProject(settings, want) {
   const w = String(want).toLowerCase()
   const hit = settings.projects.find((p) =>
     [p.name, p.label, p.option].some((x) => String(x).toLowerCase() === w),
   )
+  if (!hit && settings.resolver && PROJECT_NAME.test(String(want)))
+    return projectFromResolver(settings, { name: String(want) })
   if (!hit)
     throw new Error(
       `no project "${want}" in board.projects (have: ${settings.projects.map((p) => p.name).join(', ') || 'none'})`,

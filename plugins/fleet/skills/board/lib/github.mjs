@@ -127,7 +127,9 @@ const ITEMS_QUERY = `query($p:ID!,$c:String){node(id:$p){... on ProjectV2{items(
     content{__typename ... on Issue{${ITEM_FIELDS}} ... on PullRequest{${ITEM_FIELDS}}}}
 }}}}`
 
-const FIELD_QUERY = `query($p:ID!,$f:String!){node(id:$p){... on ProjectV2{field(name:$f){__typename ... on ProjectV2SingleSelectField{id name options{id name}}}}}}`
+const FIELD_QUERY = `query($p:ID!,$f:String!){node(id:$p){... on ProjectV2{field(name:$f){__typename ... on ProjectV2SingleSelectField{id name options{id name color description}}}}}}`
+// Replaces the field's option list: existing options go back with their ids, so cards keep their values.
+const SET_OPTIONS = `mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]!){updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){projectV2Field{... on ProjectV2SingleSelectField{id name options{id name color description}}}}}`
 const BOARDS_FIELDS = 'projectsV2(first:50){nodes{number title url closed}}'
 const BOARDS_QUERY = `query($o:String!){repositoryOwner(login:$o){__typename ... on User{${BOARDS_FIELDS}} ... on Organization{${BOARDS_FIELDS}}}}`
 
@@ -206,6 +208,27 @@ export function createClient({ read, write = read, projectWrite = write }) {
       const data = await read.graphql(FIELD_QUERY, { p: project.id, f: name })
       const f = data?.node?.field
       return f?.options ? { id: f.id, name: f.name, options: f.options } : null
+    },
+
+    /**
+     * Adds options named `names` to single-select `field` (as `field()` returns it), keeping every existing option
+     * and its id. Returns the field with its new options. Throws when the writer can't edit the board.
+     */
+    async addOptions(field, names) {
+      const keep = field.options.map((o) => ({
+        id: o.id,
+        name: o.name,
+        color: o.color ?? 'GRAY',
+        description: o.description ?? '',
+      }))
+      const add = names.map((name) => ({ name, color: 'GRAY', description: '' }))
+      const data = await projectWrite.graphql(SET_OPTIONS, { f: field.id, o: [...keep, ...add] })
+      const f = data?.updateProjectV2Field?.projectV2Field
+      if (!f?.options) throw new Error('GitHub returned no field')
+      const lost = field.options.filter((o) => !f.options.some((n) => n.id === o.id))
+      if (lost.length)
+        throw new Error(`options lost their ids: ${lost.map((o) => o.name).join(', ')}`)
+      return { id: f.id, name: f.name, options: f.options }
     },
 
     async setField(project, itemId, fieldId, optionId) {
@@ -305,6 +328,13 @@ export function createClient({ read, write = read, projectWrite = write }) {
 
     async addLabels(repo, number, labels) {
       await write.rest('POST', `/repos/${repo}/issues/${Number(number)}/labels`, { labels })
+    },
+
+    /** Puts the issue in milestone `milestone` (its number), or takes it out with null. */
+    async setMilestone(repo, number, milestone) {
+      await write.rest('PATCH', `/repos/${repo}/issues/${Number(number)}`, {
+        milestone: milestone ?? null,
+      })
     },
 
     async close(repo, number) {

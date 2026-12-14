@@ -95,10 +95,10 @@ export function catalogServerNames(key, entry, inv) {
 /**
  * @param {object} r resolved loadout (resolveLoadout)
  * @param {object} inv inventory ({ tools, skills, plugins, mcp, installed }) or null
- * @param {{ mcpJson?: object, env?: object, agentName?: string, coordinator?: string }} opts
+ * @param {{ mcpJson?: object, env?: object, agentName?: string, coordinator?: string, extraSettings?: { file: string, value: object } }} opts
  * @returns {{ settings: object, args: string[], env: object, warnings: string[], errors: string[] }}
  */
-export function compileClaude(r, inv, { mcpJson = null, env = process.env, agentName, coordinator } = {}) {
+export function compileClaude(r, inv, { mcpJson = null, env = process.env, agentName, coordinator, extraSettings = null } = {}) {
   const warnings = [...r.warnings]
   const errors = [...r.errors]
   inv ??= EMPTY_INV
@@ -248,9 +248,35 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   if (r.rulesExclude.length) settings.claudeMdExcludes = r.rulesExclude.map((x) => x.value)
 
   for (const k of FORBIDDEN_SETTINGS) if (k in settings) throw new Error(`compiler bug: emitted ${k}`)
-  const args = ['--settings', JSON.stringify(settings), r.browser.value ? '--chrome' : '--no-chrome']
+  const merged = extraSettings ? mergeExtraSettings(settings, extraSettings.value, extraSettings.file, warnings) : settings
+  const args = ['--settings', JSON.stringify(merged), r.browser.value ? '--chrome' : '--no-chrome']
   if (Object.keys(bundles).length) args.push('--mcp-config', JSON.stringify({ mcpServers: bundles }))
-  return { settings, args, env: out, warnings, errors }
+  return { settings: merged, args, env: out, warnings, errors }
+}
+
+/**
+ * An account's own settings (`loadouts.accounts[dir].extraSettings`, #292) under the loadout's: Claude Code doesn't
+ * document what a second `--settings` does, so an account shim's settings go into fleet's one value instead. Keys
+ * the loadout sets win; `env` and `permissions` merge one level down (`permissions.deny` lists join). Keys that
+ * would silence the guard or widen the session are dropped with a warning.
+ */
+export function mergeExtraSettings(settings, extra, file = 'extraSettings', warnings = []) {
+  const x = { ...(extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : {}) }
+  for (const k of FORBIDDEN_SETTINGS)
+    if (k in x) {
+      delete x[k]
+      warnings.push(`${file}: "${k}" dropped; a loadout launch never carries it`)
+    }
+  const plain = (v) => v && typeof v === 'object' && !Array.isArray(v)
+  const out = { ...x, ...settings }
+  if (plain(x.env)) out.env = { ...x.env, ...settings.env }
+  if (plain(x.permissions) || settings.permissions) {
+    const p = { ...(plain(x.permissions) ? x.permissions : {}), ...settings.permissions }
+    const deny = [...(Array.isArray(x.permissions?.deny) ? x.permissions.deny : []), ...(settings.permissions?.deny ?? [])]
+    if (deny.length) p.deny = [...new Set(deny)]
+    out.permissions = p
+  }
+  return out
 }
 
 /**

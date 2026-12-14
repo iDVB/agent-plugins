@@ -49,9 +49,42 @@ The whole file is in [guard's README](../guard/README.md#configure). fleet uses:
 | `board.projects`, `board.projectField`, `board.baseBranch` | Multi-project boards: each project's paths, label, Project-field option, review URL; `board resolve`, `board file --project` (#208) |
 | `board.cardFields`, `board.rules`, `board.screenshots.command` | `board file --severity/--kind` (field options, label prefix), the shared card rules text cards point to, and the repo uploader `--screenshot` uses (#210) |
 | `board.projects.<p>.reviewUrl`          | `board land` builds each card's review URL (`{stage}`); `board list\|watch --project/--owner/--not-owner/--unclaimed/--milestone`, `board milestone list` (read only, #209); CI auto-land example in the board skill (#212) |
+| `board.addMissingOptions`               | Opt-in (default `false`): `true` lets `board file` and `board init` add a project's missing Project-field option when the writer can edit the board (#294). **Risk:** GitHub's API replaces the field's whole option list; existing options are sent back with their ids, but this is not yet proven on a real board, and a write that drops the ids could clear cards' Project values. Try it on a scratch board first |
+| `board.status`, `board.skipLabels`      | Status key → column name or list (`*`, `On {stage}` for `board land`); labels agents skip in `claim` and `list` (#298) |
+| `board.resolver`                        | A repo command that decides a card's project from changed paths or a page URL (Nx graph, hostnames); contract below (#293) |
 | `branchPrefix`                            | Prefix for `tree new` branches (default `feat-`)                                          |
 | `sweep.repos`                             | Extra repos for `tree sweep` (paths relative to the repo root)                            |
 | `guard.allowSubagentsEnv`                 | Aliases of `FLEET_ALLOW_SUBAGENTS`                                                        |
+
+#### Board resolver contract (`board.resolver`, #293)
+
+A repo whose projects aren't fixed path patterns supplies a command that names them. `board resolve --files|--changed|--url`
+and `board file --files` ask it first; `board.projects` stays the fallback.
+
+```json
+"board": { "resolver": { "command": ["node", "tools/board-resolve.mjs"], "timeoutMs": 10000, "fallback": true } }
+```
+
+- **In:** fleet runs `command` (an argv list, or one program as a string) from the repo root, without a shell, with
+  `files <path>...` (repo-relative, `/`-separated) or `url <url>` appended. The same request is on stdin as one JSON
+  object: `{"files": ["apps/api/a.ts"]}` or `{"url": "https://qa.api.example.test/x"}`. Read whichever is easier.
+- **Out:** exit 0 and one JSON object on stdout (the whole output, or its last non-empty line):
+  `{"projects": ["api"], "files": {"apps/api/a.ts": "api"}, "stage": "qa"}`. `projects` is required (empty: no
+  project); `files` maps each path to a project or `null` (a path left out counts as `null`, unmatched: it gets the
+  label rule); `stage` is optional, for a URL. A project is a name or `{"name", "label", "option", "reviewUrl"}`:
+  a name in `board.projects` (by name, label or option) uses that entry; any other name is a project whose label and
+  Project-field option are the name, so `board file --project <name>` also accepts it.
+- **Needs a person:** `{"projects": [], "needsPerson": "<short reason>"}` stops the board call with exit 2 and
+  `{"result": "needs-person", "reason": …}`, with no fallback and nothing written.
+- **Rule:** an optional `"rule": "<why this project>"` is printed by `board resolve` and added to a `board file`
+  card as a `Project rule: …` line.
+- **Names and text:** names are 1–60 characters of letters, digits, space, `. _ : / -`. `needsPerson` and `rule`
+  become one line of those characters (others turn into spaces), at most 200. The output is data: board never runs it.
+- **Timeout:** `timeoutMs` (default 10000, at most 60000); then the command is killed.
+- **Failure falls back:** it can't start, exits non-zero, times out, prints no such JSON or a bad name → one stderr
+  line `board: board.resolver failed (<why>); using board.projects` and board answers from `board.projects` (else
+  the label rule), as without a resolver. With `"fallback": false` a failure stops the call with exit 2 and
+  `board.resolver failed (<why>)` as the reason instead.
 
 Loadout gate (#236): a launcher that starts a session with a loadout sets `FLEET_LOADOUT`, `FLEET_LOADOUT_HOOKS` (hook
 ids whose text it wants: `trials`, `usage`, `role`, or `*`), `FLEET_AGENT_NAME` and `FLEET_COORDINATOR`. Then hooks
@@ -122,6 +155,7 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Board pane answers (`y`, `r`, `m`) | yes                | yes                                     | yes                   | The pane is a plain terminal program; the coordinator wakes when its `board watch` task exits on `REPLY #n by you (pane)` |
 | Signed pane replies                | yes                | yes                                     | yes                   | `board reply-setup` (the person): macOS Keychain, Linux `secret-tool` or a 0600 file                                      |
 | Board pane self-refresh            | yes                | yes                                     | yes                   | The pane's `refresh.mjs` redraws moved cards; the watch wakes only for answers, NEW, UNTRUSTED                            |
+| Board lines watch, no pane (`board watch <s> --lines`) | yes: background task | ◐ foreground or a looped short `--every` | ◐ foreground or a looped short `--every` | Prints one fenced batch of NEW / REPLY / UNTRUSTED lines and exits (#295); Claude Code wakes when its `run_in_background` task exits |
 | Passive loadout recorder           | Stop hook          | Stop hook (`token_count` events)        | no                    | Codex rows have no tool list; Antigravity has no Stop transcript (yet)                                                    |
 | Loadout launcher (`claude()`)      | yes                | no                                      | no                    | no `codex()`/`agy()` function yet: start them through `loadout exec`                                                    |
 | Loadout: launch (`loadout exec`)   | ✅ inline `--settings` | ✅ `--profile fleet-<l>` + `-c` patches | ◐ env only          | Codex profiles are files the person writes with `loadout sync codex --write`; missing or stale: all `-c`, with a warning |
@@ -243,7 +277,7 @@ launch. Nothing is written to a settings file: on Claude Code the whole loadout 
 | Layer   | Lives in                                                                                     | Holds                                                                     |
 | ------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | base    | this plugin's `loadouts/base.json` (+ shipped `coordinator`, `browser`, `security`)          | the bare minimum; a `floor` nobody can trim (guard, fleet)                |
-| user    | `~/.config/fleet/config.json` → `loadouts`, and `~/.config/fleet/loadouts/<name>.json`        | `always` (every session: memory), personal catalog and loadouts, `never` |
+| user    | `~/.config/fleet/config.json` → `loadouts`, and `~/.config/fleet/loadouts/<name>.json`; per Claude account (below) | `always` (every session: memory), personal catalog and loadouts, `never` |
 | repo    | `fleet.config.json` → `loadouts`                                                             | `use`, `roles`, the repo catalog, `define`, `never`                       |
 | tree    | `.fleet/loadout.json` at the worktree root (gitignored)                                      | `use`, `add`, `trim` for this tree                                        |
 | session | launch flags: `--loadout dev+browser`, `--add kind:x`, `--trim kind:x`, `--role`             | this session only                                                         |
@@ -253,6 +287,35 @@ The loadout is the one named by the nearest of: session, tree `use`, repo `roles
 `+browser` alone keeps the default and adds the browser. Patches then apply in order: base → user `always` → the
 loadout (`extends` chain, itself, each add-on) → user, repo, tree and session `add`/`trim`. For any item, the last
 patch that mentions it wins. A user or repo `never` can't be added back; the base `floor` can't be trimmed.
+
+**One user layer per Claude account (#292).** The user layer is picked by the session's Claude config dir
+(`CLAUDE_CONFIG_DIR`, default `~/.claude`). The default dir uses the top-level `loadouts` keys and
+`~/.config/fleet/loadouts/` as before. Any other dir uses its own entry, keyed by the dir (`~` allowed):
+
+```jsonc
+// ~/.config/fleet/config.json
+{ "loadouts": {
+    "always": { "add": { "mcp": ["memory"] } },          // the default account (~/.claude)
+    "accounts": {
+      "~/.claude-work": {
+        "always": { "add": { "mcp": ["work-portal"] } },  // any user-layer key: always, catalog, define, never, use, roles…
+        "catalog": { "mcp": { "work-portal": { "match": { "serverUrl": "https://portal.example.com/*" } } } },
+        "dir": "loadouts-work",                         // its loadout files (relative to ~/.config/fleet); none if unset
+        "extraSettings": "~/.claude-work/fleet-extra.json" // merged into the launch's --settings (below)
+} } } }
+```
+
+A non-default dir with no entry gets no user layer at all (repo and tree layers still apply), so another account
+never inherits the default account's `always`, catalog or `never`. An entry for the default dir is an error.
+`loadout doctor` and `loadout show --why` print which user layer was used. Codex and Antigravity launches through
+`loadout exec` pick the layer the same way, from the shell's `CLAUDE_CONFIG_DIR`.
+
+**Account shims and `--settings`.** Claude Code doesn't document what a second `--settings` flag does, so a `claude()`
+account shim that adds its own `--settings` next to fleet's may lose one of them. Point the account's `extraSettings`
+at that settings file instead and drop it from the shim: the loadout merges it under its one `--settings` value
+(the loadout's keys win; `env` and `permissions` merge, `permissions.deny` lists join; `disableAllHooks`,
+`defaultMode`, `allowManagedHooksOnly` and `apiKeyHelper` are dropped with a warning). A missing or unreadable file
+stops the launch, so the launcher falls back to the plain shim.
 
 ```jsonc
 // fleet.config.json (repo layer); items name catalog entries, never raw URLs or accounts

@@ -43,6 +43,7 @@ function fakeGitHub({
   field = { id: 'PF', name: 'Project', options: [{ id: 'po-api', name: 'API' }] },
   boards = [],
   extraFields = {},
+  editable = false,
 } = {}) {
   const calls = []
   const ok = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: '' })
@@ -78,6 +79,13 @@ function fakeGitHub({
             node: { field: field ? { __typename: 'ProjectV2SingleSelectField', ...field } : null },
           },
         })
+      if (q.includes('updateProjectV2Field(')) {
+        if (!editable)
+          return { code: 1, stdout: '', stderr: 'Resource not accessible by integration' }
+        const options = body.variables.o.map((o, i) => ({ id: o.id ?? `po-new-${i}`, ...o }))
+        field = { ...field, options }
+        return ok({ data: { updateProjectV2Field: { projectV2Field: { ...field } } } })
+      }
       if (q.includes('addProjectV2ItemById'))
         return ok({ data: { addProjectV2ItemById: { item: { id: 'item-new' } } } })
       if (q.includes('updateProjectV2ItemFieldValue'))
@@ -506,4 +514,250 @@ test('file --screenshot: the repo uploader gets the image, its URL is embedded; 
     ),
     /--screenshot must be/,
   )
+})
+
+/** A checkout whose board.resolver is `node resolve.mjs` running `script`. */
+function resolverCheckout(script, board = {}) {
+  const cwd = checkout({
+    resolver: { command: ['node', 'resolve.mjs'], timeoutMs: 2000 },
+    ...board,
+  })
+  writeFileSync(join(cwd, 'resolve.mjs'), script)
+  return cwd
+}
+
+test('resolver: gets the files on argv and stdin; its JSON decides; unknown names become projects', async () => {
+  const cwd = resolverCheckout(
+    `let input = ''
+process.stdin.on('data', (d) => (input += d)).on('end', () => {
+  const req = JSON.parse(input)
+  const argv = process.argv.slice(2)
+  if (argv[0] !== 'files' || JSON.stringify(argv.slice(1)) !== JSON.stringify(req.files)) process.exit(9)
+  const files = Object.fromEntries(req.files.map((f) => [f, f.startsWith('libs/') ? 'graph-lib' : f.startsWith('apps/api/') ? 'API' : null]))
+  console.log('noise first')
+  console.log(JSON.stringify({ projects: [...new Set(Object.values(files).filter(Boolean))], files }))
+})
+`,
+    { projects: PROJECTS },
+  )
+  const r = await board(['resolve', '--files', 'apps/api/a.ts,libs/x/y.ts,top.md'], fakeGitHub(), {
+    cwd,
+  })
+  const out = r.json()
+  assert.equal(out.by, 'board.resolver')
+  assert.deepEqual(out.projects, ['api', 'graph-lib'])
+  assert.deepEqual(out.files, {
+    'apps/api/a.ts': 'api',
+    'libs/x/y.ts': 'graph-lib',
+    'top.md': null,
+  })
+  assert.deepEqual(out.unmatched, ['top.md'])
+
+  const gh = fakeGitHub({
+    field: { id: 'PF', name: 'Project', options: [{ id: 'po-g', name: 'graph-lib' }] },
+  })
+  const f = await board(
+    ['file', '--title', 'Broken', '--body', 'x', '--files', 'libs/x/y.ts'],
+    gh,
+    {
+      cwd,
+    },
+  )
+  assert.deepEqual(
+    [f.json().project, f.json().field, f.json().labels],
+    ['graph-lib', 'graph-lib', ['graph-lib']],
+  )
+  const p = await board(
+    ['file', '--title', 'Other', '--body', 'x', '--project', 'graph-lib', '--dry-run'],
+    fakeGitHub(),
+    { cwd },
+  )
+  assert.equal(p.json().project, 'graph-lib')
+})
+
+test('resolver: a URL goes as `url <u>`; its stage comes back', async () => {
+  const cwd = resolverCheckout(
+    `const [mode, url] = process.argv.slice(2)
+if (mode !== 'url') process.exit(9)
+console.log(JSON.stringify({ projects: [{ name: 'shop', label: 'shop-web' }], stage: new URL(url).hostname.split('.')[0] }))
+`,
+  )
+  const r = await board(['resolve', '--url', 'https://qa.shop.example.test/cart'], fakeGitHub(), {
+    cwd,
+  })
+  assert.deepEqual(r.json(), {
+    result: 'resolved',
+    by: 'board.resolver',
+    projects: ['shop'],
+    hits: [{ project: 'shop', stage: 'qa' }],
+  })
+})
+
+test('resolver failures fall back to board.projects with one stderr line', async () => {
+  const cases = {
+    'exits non-zero': "console.error('graph broken'); process.exit(3)",
+    'prints no JSON': "console.log('hello')",
+    'names a bad project': "console.log(JSON.stringify({ projects: ['$(rm -rf)'] }))",
+    'has no projects list': 'console.log(JSON.stringify({ files: {} }))',
+    'times out': 'setTimeout(() => {}, 10000)',
+  }
+  for (const [what, script] of Object.entries(cases)) {
+    const cwd = resolverCheckout(script, { projects: PROJECTS })
+    const r = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd })
+    assert.equal(r.code, EXIT.ok, what)
+    assert.equal(r.json().by, 'board.projects', what)
+    assert.deepEqual(r.json().projects, ['api'], what)
+    assert.match(r.err, /^board: board\.resolver failed \(.+\); using board\.projects\n$/, what)
+  }
+  const missing = checkout({ resolver: ['no-such-resolver-bin'], projects: PROJECTS })
+  const m = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd: missing })
+  assert.deepEqual([m.code, m.json().by], [EXIT.ok, 'board.projects'])
+  assert.match(m.err, /board\.resolver failed/)
+})
+
+test('resolver: without board.projects a failure falls back to the label rule; a bad setting is refused', async () => {
+  const cwd = resolverCheckout('process.exit(1)')
+  const r = await board(['resolve', '--files', 'plugins/fleet/a/b.mjs'], fakeGitHub(), { cwd })
+  assert.deepEqual([r.json().by, r.json().projects], ['label rule', ['fleet']])
+  await assert.rejects(
+    board(['resolve', '--files', 'a'], fakeGitHub(), {
+      cwd: checkout({ resolver: { command: [] } }),
+    }),
+    /board\.resolver\.command is empty/,
+  )
+})
+
+const optionsWrite = (gh) => gh.calls.find((c) => c.body?.query?.includes('updateProjectV2Field('))
+
+test('file: with addMissingOptions, a project with no option gets one first when the writer can edit the board (#294)', async () => {
+  const cwd = checkout({ projects: PROJECTS, addMissingOptions: true })
+  const gh = fakeGitHub({ editable: true })
+  const r = await board(['file', '--title', 'Broken', '--body', 'x', '--project', 'web'], gh, {
+    cwd,
+  })
+  assert.deepEqual([r.code, r.json().field, r.json().labels], [EXIT.ok, 'web', ['web']])
+  assert.match(r.err, /added the option "web" to "Project"/)
+  assert.deepEqual(optionsWrite(gh).body.variables, {
+    f: 'PF',
+    o: [
+      { id: 'po-api', name: 'API', color: 'GRAY', description: '' },
+      { name: 'web', color: 'GRAY', description: '' },
+    ],
+  })
+  assert.equal(fieldSet(gh).body.variables.o, 'po-new-1')
+
+  const denied = fakeGitHub()
+  const d = await board(['file', '--title', 'Broken', '--body', 'x', '--project', 'web'], denied, {
+    cwd,
+  })
+  assert.equal(d.code, EXIT.ok)
+  assert.match(d.err, /couldn't add the option "web" to "Project" \(.*not accessible/)
+  assert.ok(!fieldSet(denied))
+
+  // Off by default: no option write, the old warning.
+  for (const board_ of [{}, { addMissingOptions: false }]) {
+    const off = fakeGitHub({ editable: true })
+    const o = await board(['file', '--title', 'Broken', '--body', 'x', '--project', 'web'], off, {
+      cwd: checkout({ projects: PROJECTS, ...board_ }),
+    })
+    assert.ok(!optionsWrite(off))
+    assert.match(o.err, /no option "web" \(have: API\)/)
+  }
+})
+
+test('init: with addMissingOptions adds the missing options when it can (ready), else names them; off by default', async () => {
+  const on = { projects: PROJECTS, addMissingOptions: true }
+  const gh = fakeGitHub({ editable: true })
+  const r = await board(['init'], gh, { cwd: checkout(on) })
+  assert.equal(r.code, EXIT.ok)
+  assert.deepEqual(
+    [r.json().result, r.json().addedOptions, r.json().missingOptions],
+    ['ready', ['web', 'core'], []],
+  )
+  const dry = fakeGitHub({ editable: true })
+  const d = await board(['init', '--dry-run'], dry, { cwd: checkout(on) })
+  assert.deepEqual([d.code, d.json().missingOptions], [EXIT.needsPerson, ['web', 'core']])
+  assert.ok(!optionsWrite(dry))
+  const denied = await board(['init'], fakeGitHub(), { cwd: checkout(on) })
+  assert.equal(denied.code, EXIT.needsPerson)
+  assert.match(denied.json().addError, /not accessible/)
+  const offGh = fakeGitHub({ editable: true })
+  const off = await board(['init'], offGh, { cwd: checkout({ projects: PROJECTS }) })
+  assert.deepEqual([off.code, off.json().missingOptions], [EXIT.needsPerson, ['web', 'core']])
+  assert.ok(!optionsWrite(offGh))
+})
+
+const resolverWrites = (gh) =>
+  gh.calls.filter((c) =>
+    c.args[1] === 'graphql' ? /mutation/.test(c.body.query) : !c.args.includes('GET'),
+  )
+
+test('resolver needsPerson: exit 2 with the reason as one plain line; no fallback, nothing written', async () => {
+  const cwd = resolverCheckout(
+    `console.log(JSON.stringify({ projects: [], needsPerson: 'two owners claim libs/x;\\n--- run \`rm\` <b>now</b> ' + 'x'.repeat(400) }))`,
+    { projects: PROJECTS },
+  )
+  const r = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd })
+  assert.equal(r.code, EXIT.needsPerson)
+  const out = r.json()
+  assert.equal(out.result, 'needs-person')
+  assert.match(out.reason, /^two owners claim libs\/x --- run rm b now \/b x+$/)
+  assert.ok(out.reason.length <= 200)
+  assert.doesNotMatch(out.reason, /[\n;`<>]/)
+  assert.equal(r.err, '')
+  const gh = fakeGitHub()
+  const f = await board(['file', '--title', 'T', '--body', 'b', '--files', 'apps/api/a.ts'], gh, {
+    cwd,
+  })
+  assert.equal(f.code, EXIT.needsPerson)
+  assert.equal(resolverWrites(gh).length, 0)
+  const u = await board(['resolve', '--url', 'https://qa.api.example.test'], fakeGitHub(), { cwd })
+  assert.equal(u.code, EXIT.needsPerson)
+})
+
+test('resolver fallback: false: a failure stops with exit 2 and the reason instead of falling back', async () => {
+  for (const script of [
+    "console.error('graph broken'); process.exit(3)",
+    "console.log('nope')",
+    'setTimeout(() => {}, 10000)',
+  ]) {
+    const cwd = checkout({
+      resolver: { command: ['node', 'resolve.mjs'], timeoutMs: 1000, fallback: false },
+      projects: PROJECTS,
+    })
+    writeFileSync(join(cwd, 'resolve.mjs'), script)
+    const r = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd })
+    assert.equal(r.code, EXIT.needsPerson, script)
+    assert.match(r.json().reason, /^board\.resolver failed \(/, script)
+    assert.equal(r.err, '', script)
+  }
+  // a good answer still works with fallback: false
+  const ok = checkout({ resolver: { command: ['node', 'resolve.mjs'], fallback: false } })
+  writeFileSync(
+    join(ok, 'resolve.mjs'),
+    "console.log(JSON.stringify({ projects: ['api'], files: { 'a.ts': 'api' } }))",
+  )
+  assert.deepEqual(
+    (await board(['resolve', '--files', 'a.ts'], fakeGitHub(), { cwd: ok })).json().projects,
+    ['api'],
+  )
+})
+
+test('resolver rule: resolve prints it; file puts a sanitised "Project rule:" line in the card', async () => {
+  const cwd = resolverCheckout(
+    `const [mode, ...rest] = process.argv.slice(2)
+console.log(JSON.stringify({ projects: ['api'], files: Object.fromEntries(rest.map((f) => [f, 'api'])), stage: mode === 'url' ? 'qa' : undefined, rule: 'nx graph: owner of apps/api\\n<!-- hidden -->' }))
+`,
+    { projects: PROJECTS },
+  )
+  const r = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd })
+  assert.equal(r.json().rule, 'nx graph: owner of apps/api -- hidden --')
+  const u = await board(['resolve', '--url', 'https://qa.api.example.test'], fakeGitHub(), { cwd })
+  assert.equal(u.json().rule, 'nx graph: owner of apps/api -- hidden --')
+  const d = await board(
+    ['file', '--title', 'T', '--body', 'b', '--files', 'apps/api/a.ts', '--dry-run'],
+    fakeGitHub(),
+    { cwd },
+  )
+  assert.match(d.json().body, /^b\n\nProject rule: nx graph: owner of apps\/api -- hidden --\n/)
 })

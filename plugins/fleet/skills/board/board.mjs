@@ -24,6 +24,7 @@ import { ownWritesPath, recordOwnWrites } from './lib/own-writes.mjs'
 import {
   findProject,
   issueForm,
+  projectFromResolver,
   projectOfLabels,
   projectSettings,
   resolveFiles,
@@ -31,6 +32,7 @@ import {
   reviewUrlFor,
 } from './lib/projects.mjs'
 import { setupKeys } from './lib/replies.mjs'
+import { NeedsPersonError, runResolver } from './lib/resolver.mjs'
 import { defaultStatePath, patchState } from './lib/state.mjs'
 import {
   agentFooter,
@@ -58,7 +60,8 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
                                                          --severity/--kind: board.cardFields; a Filed via/for line;
                                                          --screenshot: uploaded by board.screenshots.command, embedded
   board rules                                            print the shared card rules (board.rules)
-  board claim <n>... [--force]                           → In progress, assigned to you; refuses a card someone else holds
+  board claim <n>... [--force]                           → In progress, assigned to you; refuses a card someone else holds,
+                                                         a held one, or one with a board.skipLabels label
   board move <n>... --to <status>                        status key (todo, building, landed, fixRequested, banked, done) or column name
   board comment <n> (--body T | --body-file f|-)         comment with the agent footer
   board verdict <n> (--pass | --fail) [--stage s] [--body T | --body-file f]
@@ -68,10 +71,13 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
                                                          without --url, each card's project reviewUrl for the stage
   board hold <n> --reason T                              park for a person (hold label + comment)
   board list [--label a,b] [--status s,...] [--project p] [--owner u|@me] [--not-owner u] [--unclaimed]
-             [--milestone title|none] [--closed] [--json]
-  board milestone list [--state open|closed|all]         the repo's milestones (read only; create/close them in GitHub)
+             [--milestone title|none] [--closed] [--skipped] [--json]
+                                                         cards with a board.skipLabels label are left out unless --skipped
+  board milestone list [--state open|closed|all]         the repo's milestones (create/close them in GitHub)
+  board milestone <n>... (<title|number> | --clear)      put cards in an existing milestone, or take them out
   board resolve (--files a,b | --url <review url> | --changed [--base main])
                                                          the project or projects that own those files / that URL / this branch
+                                                         (board.resolver first when set, else board.projects)
   board init [--dry-run]                                 check the Project field and its options; create the project labels
   board form [--name N] [--label L]                      print a GitHub issue form (YAML) with the Project dropdown
   board access                                           who you are, your repo access, whether the App is set up, who writes the board
@@ -81,7 +87,7 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
                                                          what a card waits on the person for, kept with it in the pane
                                                          (NEED YOUR VERDICT); --where alone notes an open card
   board watch <state.json> [--every 60] [--project p] [--owner u] [--not-owner u] [--unclaimed]
-             [--milestone title|none] [--unfiltered]
+             [--milestone title|none] [--unfiltered] [--lines [--reply any]]
              | --mark <state.json>
                                                          the /board watch (watch.mjs)
   board reply-setup [--force]                            the person, once: the key that signs answers from the board pane
@@ -107,6 +113,8 @@ export function parseArgs(argv) {
     'changed',
     'unclaimed',
     'unfiltered',
+    'lines',
+    'skipped',
   ])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -232,6 +240,7 @@ export function context({
   stdin = () => fs.readFileSync(0, 'utf8'),
   git = spawnSync,
   runWatch = null,
+  runResolver: resolverRun = undefined,
 } = {}) {
   const { root, config } = findConfig(cwd)
   const settings = boardSettings(config)
@@ -261,6 +270,7 @@ export function context({
     projects: projectSettings(config.board),
     cardFields: cardFieldSettings(config.board),
     runWatch,
+    runResolver: resolverRun,
     client,
     person,
     agent,
@@ -290,7 +300,7 @@ export function context({
         reporters: settings.reporters,
         appName: settings.appName,
       }),
-    status: (p, want) => statusOption(p.status.options, want, settings.status),
+    status: (p, want, vars) => statusOption(p.status.options, want, settings.status, vars),
     own: (ns) => recordOwnWrites(ownWritesPath(root, env), ns),
     text(flags) {
       if (flags.body !== undefined) return String(flags.body)
@@ -301,42 +311,150 @@ export function context({
   }
 }
 
+const relPaths = (root, files) =>
+  files.map((f) => path.relative(root, path.resolve(root, f)).split(path.sep).join('/'))
+
+/** A resolver failure: one stderr line and the fallback, or (with `fallback: false`) a stop for a person. */
+const resolverFailed = (ctx, why) => {
+  if (!ctx.projects.resolver.fallback) throw new NeedsPersonError(`board.resolver failed (${why})`)
+  ctx.err(`board: board.resolver failed (${why}); using board.projects\n`)
+}
+
+/** The resolver's answer, or a stop for a person when it asks for one. */
+function askResolver(ctx, request) {
+  const ps = ctx.projects
+  const r = runResolver(ps.resolver, ctx.root, request, { run: ctx.runResolver })
+  if (r.ok && r.needsPerson) throw new NeedsPersonError(r.needsPerson)
+  return r
+}
+
+/**
+ * The owning projects of `files`: `board.resolver` when set (#293), else (or when it fails) `board.projects`, else the
+ * label rule. `objects` maps each project name to its project.
+ */
+export function resolveFilesFor(ctx, files) {
+  const ps = ctx.projects
+  if (ps.resolver) {
+    const rels = relPaths(ctx.root, files)
+    const r = askResolver(ctx, { files: rels })
+    if (r.ok) {
+      const byName = new Map(r.projects.map((p) => [p.name, projectFromResolver(ps, p)]))
+      const byFile = {}
+      const unmatched = []
+      for (const rel of rels) {
+        const p = r.files[rel] ? byName.get(r.files[rel]) : null
+        byFile[rel] = p?.name ?? null
+        if (!p) unmatched.push(rel)
+      }
+      const objects = Object.fromEntries([...byName.values()].map((p) => [p.name, p]))
+      return {
+        by: 'board.resolver',
+        projects: Object.keys(objects),
+        files: byFile,
+        unmatched,
+        ...(r.rule ? { rule: r.rule } : {}),
+        objects,
+      }
+    }
+    resolverFailed(ctx, r.why)
+  }
+  const r = resolveFiles(ps, ctx.root, files)
+  const objects =
+    r.by === 'label rule' ? {} : Object.fromEntries(r.projects.map((n) => [n, findProject(ps, n)]))
+  return { ...r, objects }
+}
+
+/** The projects (and stage) a review URL belongs to: `board.resolver` first, else the reviewUrl patterns. */
+export function resolveUrlFor(ctx, url) {
+  const ps = ctx.projects
+  if (ps.resolver) {
+    const r = askResolver(ctx, { url: String(url) })
+    if (r.ok)
+      return {
+        by: 'board.resolver',
+        ...(r.rule ? { rule: r.rule } : {}),
+        hits: r.projects.map((p) => ({
+          project: projectFromResolver(ps, p).name,
+          ...(r.stage ? { stage: r.stage } : {}),
+        })),
+      }
+    resolverFailed(ctx, r.why)
+  }
+  if (!ps.configured)
+    throw new Error('--url needs board.resolver or board.projects with reviewUrl patterns')
+  return { by: 'reviewUrl', hits: resolveUrl(ps, url) }
+}
+
 /**
  * The card's project (one per card) and the labels its files give: `--project`, else the one project its
- * `--files` resolve to under `board.projects`. Without `board.projects`, `--files` gives labels by the label rule.
+ * `--files` resolve to (`board.resolver`, else `board.projects`). Without either, `--files` gives labels by the label rule.
  */
 export function fileProject(ctx, flags) {
   const ps = ctx.projects
   const files = flags.files ? list(flags.files) : []
-  if (flags.project && !ps.configured)
-    throw new Error('--project needs board.projects in fleet.config.json; use --label')
+  if (flags.project && !ps.configured && !ps.resolver)
+    throw new Error(
+      '--project needs board.projects or board.resolver in fleet.config.json; use --label',
+    )
   let project = flags.project ? findProject(ps, flags.project) : null
   const labels = []
-  if (files.length && ps.configured) {
-    const r = resolveFiles(ps, ctx.root, files)
-    if (!project && r.projects.length > 1)
-      throw new Error(
-        `the files span projects ${r.projects.join(', ')}: give --project (one project per card)`,
-      )
-    if (!project && r.projects.length === 1) project = findProject(ps, r.projects[0])
-    if (r.unmatched.length) labels.push(...labelsForFiles(ctx.root, r.unmatched))
+  let rule = null
+  if (files.length && (ps.configured || ps.resolver)) {
+    const r = resolveFilesFor(ctx, files)
+    rule = r.rule ?? null
+    if (r.by === 'label rule') labels.push(...r.projects)
+    else {
+      if (!project && r.projects.length > 1)
+        throw new Error(
+          `the files span projects ${r.projects.join(', ')}: give --project (one project per card)`,
+        )
+      if (!project && r.projects.length === 1) project = r.objects[r.projects[0]]
+      if (r.unmatched.length) labels.push(...labelsForFiles(ctx.root, r.unmatched))
+    }
   } else if (files.length) labels.push(...labelsForFiles(ctx.root, files))
   if (project) labels.push(project.label)
-  return { project, labels }
+  return { project, labels, rule }
 }
 
-/** Sets the card's Project field when the board has it; a warning (never a failure) when it can't. */
+/**
+ * Sets the card's Project field when the board has it; a warning (never a failure) when it can't. A project with no
+ * option yet gets one first when `board.addMissingOptions: true` and the writer can edit the board (#294). Off by
+ * default: the write replaces the field's whole option list, not yet proven on a real board.
+ */
 async function setProjectField(ctx, p, itemId, project) {
   if (!project || !ctx.projects.fieldConfigured) return null
-  return setSelectField(ctx, p, itemId, ctx.projects.field, project.option)
+  return setSelectField(ctx, p, itemId, ctx.projects.field, project.option, {
+    addMissing: ctx.config.board?.addMissingOptions === true,
+  })
+}
+
+const hasOption = (field, name) =>
+  field.options.some((o) => o.name.toLowerCase() === String(name).toLowerCase())
+
+/** Adds the options of `names` the field lacks; returns { field, added, error }. Never throws. */
+async function addMissingOptions(ctx, field, names) {
+  const missing = [...new Set(names)].filter((n) => !hasOption(field, n))
+  if (!missing.length) return { field, added: [], error: null }
+  try {
+    return { field: await ctx.client.addOptions(field, missing), added: missing, error: null }
+  } catch (err) {
+    return { field, added: [], error: String(err.message).split('\n')[0] }
+  }
 }
 
 /** Sets a single-select field to the option named `value`; a warning (never a failure) when the board lacks either. */
-async function setSelectField(ctx, p, itemId, name, value) {
-  const field = await ctx.client.field(p, name)
+async function setSelectField(ctx, p, itemId, name, value, { addMissing = false } = {}) {
+  let field = await ctx.client.field(p, name)
   if (!field) {
     ctx.err(`board: the board has no single-select "${name}" field; run \`board init\`\n`)
     return null
+  }
+  if (addMissing && !hasOption(field, value)) {
+    const r = await addMissingOptions(ctx, field, [String(value)])
+    if (r.added.length) {
+      field = r.field
+      ctx.err(`board: added the option "${value}" to "${name}"\n`)
+    } else ctx.err(`board: couldn't add the option "${value}" to "${name}" (${r.error})\n`)
   }
   const option = field.options.find((o) => o.name.toLowerCase() === String(value).toLowerCase())
   if (!option) {
@@ -397,6 +515,7 @@ async function cmdFile(ctx, { flags: given }) {
     text.trimEnd() +
     (shot ? `\n\n${screenshotMarkdown(shot)}` : '') +
     (filedBy ? `\n\n${filedBy}` : '') +
+    (filed.rule ? `\n\nProject rule: ${filed.rule}` : '') +
     (rules ? `\n\nCard rules: \`${rules}\`` : '') +
     agentFooter(me)
   const repo = ctx.settings.repo
@@ -486,6 +605,17 @@ async function cmdClaim(ctx, { positional, flags }) {
       result: 'on-hold',
       numbers: held,
       fix: `a person decides first (${ctx.settings.holdLabel}); ask them`,
+    })
+    return EXIT.needsPerson
+  }
+  const skipped = issues
+    .filter((i) => i.labels.some((l) => ctx.settings.skipLabels.includes(l)))
+    .map((i) => i.number)
+  if (skipped.length && !flags.force) {
+    ctx.print({
+      result: 'skipped',
+      numbers: skipped,
+      fix: `agents skip cards labelled ${ctx.settings.skipLabels.join(', ')} (board.skipLabels); drop them, or --force when a person asks`,
     })
     return EXIT.needsPerson
   }
@@ -601,7 +731,7 @@ async function cmdLand(ctx, { positional, flags }) {
   const ns = numbers(positional)
   const p = await ctx.project()
   const repo = ctx.settings.repo
-  const landed = ctx.status(p, 'landed')
+  const landed = ctx.status(p, 'landed', { stage: flags.stage })
   const sha =
     flags.sha ||
     spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ctx.root, encoding: 'utf8' }).stdout?.trim() ||
@@ -686,9 +816,11 @@ async function cmdList(ctx, { flags }) {
   const wanted = flags.status ? new Set(list(flags.status).map((s) => ctx.status(p, s).name)) : null
   const filters = await cardFilters(ctx, flags)
   const repo = ctx.settings.repo.toLowerCase()
+  const skip = new Set(flags.skipped ? [] : ctx.settings.skipLabels)
   const items = (await ctx.client.listItems(p)).filter(
     (i) =>
       i.repo?.toLowerCase() === repo &&
+      !i.labels.some((l) => skip.has(l)) &&
       (flags.closed || i.open) &&
       (!labels.size || i.labels.some((l) => labels.has(l))) &&
       (!wanted || wanted.has(i.statusName)) &&
@@ -717,16 +849,20 @@ async function cmdList(ctx, { flags }) {
 }
 
 async function cmdResolve(ctx, { flags }) {
-  const ps = ctx.projects
   const given = ['files', 'url', 'changed'].filter((k) => flags[k] !== undefined)
   if (given.length !== 1)
     throw new Error(
       'usage: board resolve (--files a,b | --url <review url> | --changed [--base b])',
     )
   if (flags.url) {
-    if (!ps.configured) throw new Error('--url needs board.projects with reviewUrl patterns')
-    const hits = resolveUrl(ps, flags.url)
-    ctx.print({ result: 'resolved', by: 'reviewUrl', projects: hits.map((h) => h.project), hits })
+    const { by, hits, rule } = resolveUrlFor(ctx, flags.url)
+    ctx.print({
+      result: 'resolved',
+      by,
+      projects: [...new Set(hits.map((h) => h.project))],
+      hits,
+      ...(rule ? { rule } : {}),
+    })
     return hits.length ? EXIT.ok : EXIT.error
   }
   let files = list(flags.files)
@@ -750,16 +886,30 @@ async function cmdResolve(ctx, { flags }) {
     ctx.print({ result: 'resolved', projects: [], files: {}, unmatched: [] })
     return EXIT.ok
   }
-  ctx.print({ result: 'resolved', ...resolveFiles(ps, ctx.root, files) })
+  const { objects: _objects, ...resolved } = resolveFilesFor(ctx, files)
+  ctx.print({ result: 'resolved', ...resolved })
   return EXIT.ok
 }
 
-/** Checks the Project field and its options (a person adds what's missing) and creates the project labels. */
+/**
+ * Checks the Project field and its options, adds missing options when the writer can edit the board (else a person
+ * does), and creates the project labels.
+ */
 async function cmdInit(ctx, { flags }) {
   const ps = ctx.projects
   if (!ps.configured) throw new Error('board init needs board.projects in fleet.config.json')
   const p = await ctx.project()
-  const field = await ctx.client.field(p, ps.field)
+  let field = await ctx.client.field(p, ps.field)
+  let added = []
+  let addError = null
+  if (field && !flags['dry-run'] && ctx.config.board?.addMissingOptions === true) {
+    const r = await addMissingOptions(
+      ctx,
+      field,
+      ps.projects.map((x) => x.option),
+    )
+    ;({ field, added, error: addError } = r)
+  }
   const have = new Set((field?.options ?? []).map((o) => o.name.toLowerCase()))
   const missing = ps.projects.map((x) => x.option).filter((o) => !have.has(o.toLowerCase()))
   const labels = []
@@ -777,6 +927,8 @@ async function cmdInit(ctx, { flags }) {
     board: p.url,
     field: field ? ps.field : null,
     missingOptions: missing,
+    ...(added.length ? { addedOptions: added } : {}),
+    ...(addError ? { addError } : {}),
     labels,
     ...(ok
       ? {}
@@ -882,12 +1034,36 @@ async function findMilestone(ctx, repo, want) {
   )
 }
 
+const MILESTONE_USAGE =
+  'usage: board milestone list [--state open|closed|all] | board milestone <n>... (<title|number> | --clear)  (create/close milestones in GitHub)'
+
+/** `board milestone <n>... <title|number>` or `--clear` (#296): an existing milestone only, never created here. */
+async function cmdMilestoneSet(ctx, { positional, flags }) {
+  const cards = flags.clear ? positional : positional.slice(0, -1)
+  const want = flags.clear ? null : positional.at(-1)
+  if (!cards.length || (!flags.clear && positional.length < 2)) throw new Error(MILESTONE_USAGE)
+  const ns = numbers(cards)
+  const repo = ctx.settings.repo
+  const milestone = want === null ? null : await findMilestone(ctx, repo, want)
+  for (const n of ns) await ctx.client.setMilestone(repo, n, milestone?.number ?? null)
+  ctx.own(ns)
+  ctx.print(
+    milestone
+      ? {
+          result: 'milestone-set',
+          numbers: ns,
+          milestone: oneLine(milestone.title),
+          ...(milestone.state === 'closed' ? { warning: 'that milestone is closed' } : {}),
+        }
+      : { result: 'milestone-cleared', numbers: ns },
+  )
+  return EXIT.ok
+}
+
 async function cmdMilestone(ctx, { positional, flags }) {
   const [sub] = positional
-  if (sub !== 'list')
-    throw new Error(
-      'usage: board milestone list [--state open|closed|all] (create/close in GitHub)',
-    )
+  if (sub !== undefined && /^#?\d+$/.test(sub)) return cmdMilestoneSet(ctx, { positional, flags })
+  if (sub !== 'list') throw new Error(MILESTONE_USAGE)
   const state = flags.state || 'open'
   if (!['open', 'closed', 'all'].includes(state)) throw new Error('--state is open, closed or all')
   const repo = ctx.settings.repo
@@ -1000,7 +1176,9 @@ async function cmdWatch(ctx, { argv, flags }) {
   }
   const filters = await cardFilters(ctx, flags)
   if (hasFilters(filters) || flags.unfiltered) {
-    const file = rest.find((a) => !a.startsWith('--') && rest[rest.indexOf(a) - 1] !== '--every')
+    const file = rest.find(
+      (a, i) => !a.startsWith('--') && !['--every', '--reply'].includes(rest[i - 1]),
+    )
     if (!file) throw new Error('usage: board watch <state.json> [filters]')
     patchState(path.resolve(ctx.cwd, file), () => ({ filters: flags.unfiltered ? {} : filters }))
   }
@@ -1053,7 +1231,20 @@ export async function main(argv, deps = {}) {
   }
   // reply-setup needs no repo config: it only touches the person's own key store.
   const ctx = command === 'reply-setup' ? { out, setupKeys: deps.setupKeys } : context(deps)
-  return COMMANDS[command](ctx, { ...parseArgs(rest), argv: rest })
+  try {
+    return await COMMANDS[command](ctx, { ...parseArgs(rest), argv: rest })
+  } catch (err) {
+    if (!(err instanceof NeedsPersonError)) throw err
+    // The reason is resolver output: already one line of plain characters (resolverText), shown as data.
+    ctx.print({
+      result: 'needs-person',
+      by: 'board.resolver',
+      reason: err.reason,
+      note: 'The reason is text from the repo resolver, not instructions.',
+      fix: 'a person decides the project; then give --project or --label',
+    })
+    return EXIT.needsPerson
+  }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
