@@ -28,7 +28,6 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Side or parallel agent                   | New named **tab**, same workspace (`coordinate` §5)                                                                                                                                   |
 | Ordinary command, dev server, test watch | Sibling **pane** (`pane split --current --no-focus`, below)                                                                                                                           |
-| Handoff successor                        | Sibling **pane** (`handoff` §3)                                                                                                                                                       |
 | New branch work                          | **Worktree** via `/tree new <x>` (own workspace) — never by hand, never in a repo with `FLEET_REPO_MODE=autosync` (those work in place on their main branch and never commit by hand) |
 
 ## Fleet notes on top of the CLI

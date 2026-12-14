@@ -13,7 +13,7 @@
  *  - `session` (SessionStart, `source` compact): tell the compacted session to re-read its checkpoint.
  *
  * The checkpoint file: `.fleet/park/<name>.md` for an agent on a brief (FLEET_ROLE=worker), else
- * `docs/handoffs/<branch>.md`. `/handoff` (the handoff skill) is still there when the person asks for a fresh pane.
+ * `docs/handoffs/<branch>.md` (the handoff doc; format in `skills/park/references/handoff-doc.md`).
  *
  * Works in Claude Code and Codex (same hook events and fields). Hooks don't get the context size, so `stop` reads the last usage from
  * the transcript: Claude's last assistant usage (input + cache + output), or Codex's last `token_count` event.
@@ -181,7 +181,7 @@ export function checkpointReason({ tokens, threshold, file }) {
     `Checkpoint: this session's context is at ${k(tokens)} tokens (checkpoint at ${k(threshold)}); Claude Code ` +
     `will compact it in place soon. Bring ${file} up to date now: what you own, what is in flight (PRs, run ids, ` +
     'commands), decisions, next steps and any question waiting on the user (commit and push it if it is tracked). ' +
-    'Then carry on with the task. Do not hand off or open a new pane: the session keeps its tab and name.'
+    'Then carry on with the task. Do not start a new session or pane: this one keeps its tab and name.'
   )
 }
 

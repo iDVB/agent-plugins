@@ -67,7 +67,7 @@ pane has focus. Create the tab, read the id it prints, then pass that id as writ
 Herdr can host any supported kind (`herdr agent` lists them: `codex`, `gemini`, `cursor`, `opencode`, …). Pass the
 vendor's own flags after `--`, e.g. `herdr agent start <name> --kind codex --pane "$p" -- -m <model>`. Non-Claude
 workers don't load this plugin, so the brief carries everything they need: absolute paths (expand `<fleet>` /
-`${CLAUDE_PLUGIN_ROOT}`) to `worker-rules.md`, the shared brief and the park/handoff procedures. Those are plain
+`${CLAUDE_PLUGIN_ROOT}`) to `worker-rules.md`, the shared brief and the park procedures. Those are plain
 Markdown and any agent can follow them. Codex also loads these skills from the installed fleet plugin.
 A non-Claude worker can't use `SendMessage`: tell it to finish by writing `.fleet/reports/<name>.md`, then poll for
 that file (`until [ -f … ]; do sleep 30; done` as a tracked background task) instead of waiting for a message.

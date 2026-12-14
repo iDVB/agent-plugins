@@ -79,9 +79,13 @@ Then a park order, a crash or a compaction loses nothing.
 
 - You run with `--autocompact 200000` and `FLEET_ROLE=worker`: near 160k tokens the checkpoint hook asks you
   to bring `.fleet/park/<name>.md` up to date, then at 200k Claude compacts in place and you carry on in the
-  same tab. Never hand off on your own. After a compaction, re-read your brief and your checkpoint before
+  same tab. Never start a fresh session or pane for yourself. After a compaction, re-read your brief and your checkpoint before
   the next step.
 - Leave an archived file in `.fleet/park/done/` alone; the coordinator moves old saves there.
+- **Never write the branch's `docs/handoffs/<branch>.md`**: it is the coordinator's checkpoint, and parallel
+  agents would overwrite each other. Your state goes in `.fleet/park/<name>.md` only.
+- To restart you (a model change, a session started without `--autocompact`), the coordinator parks you and
+  starts a fresh tab on your brief plus your checkpoint, so keep the checkpoint good enough for a stranger.
 
 ## Trials
 
@@ -94,6 +98,5 @@ Report in the format your brief asks for. Default: what changed (paths), checks 
 result, anything deferred, `git status --short -- <your paths>`, and what the human should look
 at. Then stop; the coordinator closes your tab.
 
-Ordered to park or hand off? Follow `<fleet>/skills/park/references/worker-park.md` or
-`<fleet>/skills/handoff/references/worker-handoff.md`. A full context needs neither: you compact in
-place.
+Ordered to park? Follow `<fleet>/skills/park/references/worker-park.md`. A full context needs no park: you compact
+in place.

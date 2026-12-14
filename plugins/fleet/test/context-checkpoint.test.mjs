@@ -120,14 +120,14 @@ describe('hook process', () => {
     )
     return t
   }
-  it('blocks once with a checkpoint reason (never a handoff), then re-arms after a compaction', () => {
+  it('blocks once with a checkpoint reason (never a new session), then re-arms after a compaction', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ctx-'))
     const env = { HERDR_ENV: '1', CLAUDE_PLUGIN_DATA: dir }
     const input = { session_id: 's1', transcript_path: transcriptAt(dir, 230000), cwd: dir }
     const out = JSON.parse(run(env, input).stdout)
     assert.equal(out.decision, 'block')
     assert.match(out.reason, /230k tokens \(checkpoint at 200k\).*docs\/handoffs\/<branch>\.md/)
-    assert.match(out.reason, /Do not hand off/)
+    assert.match(out.reason, /Do not start a new session or pane/)
     assert.equal(run(env, input).stdout, '')
     transcriptAt(dir, 30000)
     assert.equal(run(env, input).stdout, '')

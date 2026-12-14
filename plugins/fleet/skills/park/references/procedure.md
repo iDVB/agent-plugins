@@ -13,7 +13,7 @@ ws=$(herdr agent get "$me" | jq -r '.result.agent.workspace_id')
 herdr agent list | jq -r --arg me "$me" '.result.agents[] | select(.pane_id != $me) | [.name, .pane_id, .workspace_id, .agent_status, .cwd] | @tsv'
 ```
 
-Keep agents in `$ws` plus those named in the handoff Session list (or all, with `all`). For each,
+Keep agents in `$ws` plus those named in the handoff doc's Session list (or all, with `all`). For each,
 note name, pane id, workspace, worktree (`cwd`), brief file (`.fleet/briefs/<name>*.md`), and model
 (from the brief, the Session list, or your own spawn command; `claude-sonnet-5` if it was a Sonnet
 worker). Print the roster to the user before sending anything.
@@ -84,7 +84,7 @@ gets its pane closed too; the worktree and Herdr workspace stay. Do not run `/tr
 
 ## 5. Save the coordinator
 
-Follow `${CLAUDE_PLUGIN_ROOT}/skills/handoff/references/procedure.md` step 1 (tracker handoff section + `docs/handoffs/<branch>.md`),
+Follow [`handoff-doc.md`](handoff-doc.md) step 1 (tracker handoff section + `docs/handoffs/<branch>.md`),
 with these additions to the handoff doc:
 
 - Title line `# Parked — <branch> — <YYYY-MM-DD HH:MM TZ>`.
@@ -114,8 +114,8 @@ with these additions to the handoff doc:
 - `git status --short` of the worktree, grouped by owning worker, so uncommitted work is accounted for.
 - Under **Session**, the coordinator's own name and model for `/unpark`.
 
-Then commit and push docs only, as in handoff step 2 (same file) (`docs(<branch>): park <YYYY-MM-DD HH:MM>`);
-skip the commit in a `FLEET_REPO_MODE=autosync` repo, as handoff step 2 says.
+Then commit and push docs only, as in [`handoff-doc.md`](handoff-doc.md) step 2 (`docs(<branch>): park <YYYY-MM-DD HH:MM>`);
+skip the commit in a `FLEET_REPO_MODE=autosync` repo, as that step says.
 Worker save files under `.fleet/` are not committed.
 
 ## 6. Report and stop

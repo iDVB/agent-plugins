@@ -34,7 +34,7 @@ paths this agent owns: <…> · other agents own: <…>
 
 ## Session
 
-- Old pane: `<workspace:pane>` · old agent name: `<name>` · final name for successor: `<name>`
+- Pane: `<workspace:pane>` · agent name: `<name>`
 - Workspace: `<id>` (`<label>`) · worktree: `<path>` · branch: `<branch>` · model: `<id>`
 - Other live agents here: `<name>` (`<pane>`) — <what it holds>
 
