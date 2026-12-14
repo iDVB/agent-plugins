@@ -1,12 +1,23 @@
 /**
  * Card filters shared by `board list`, the watch (NEW cards) and its pane, from `--project`, `--owner`,
- * `--not-owner` and `--unclaimed`: `{ label, owner, notOwner, unclaimed }` (a project is filtered by its label).
- * A card is anything with `labels` and `assignees`, as names or as GitHub's `{ name }` / `{ login }` objects.
+ * `--not-owner`, `--unclaimed` and `--milestone`: `{ label, owner, notOwner, unclaimed, milestone }` (a project is
+ * filtered by its label; `--milestone none` is cards without one). A card is anything with `labels` and `assignees`,
+ * as names or as GitHub's `{ name }` / `{ login }` objects, and `milestone` as a title or GitHub's `{ title }`.
  */
 const names = (xs, key) => (xs ?? []).map((x) => (typeof x === 'string' ? x : x?.[key]))
 
+/** `--milestone none`: cards with no milestone. */
+export const NO_MILESTONE = { none: true }
+
 export function hasFilters(f = {}) {
-  return Boolean(f.label || f.owner || f.notOwner || f.unclaimed)
+  return Boolean(f.label || f.owner || f.notOwner || f.unclaimed || f.milestone)
+}
+
+function milestoneMatches(card, want) {
+  const m = card.milestone
+  const title = typeof m === 'string' ? m : (m?.title ?? null)
+  if (want === NO_MILESTONE || want?.none) return !title
+  return Boolean(title) && title.toLowerCase() === String(want).toLowerCase()
 }
 
 export function matches(card, f = {}) {
@@ -16,6 +27,7 @@ export function matches(card, f = {}) {
   if (f.owner && !assignees.includes(f.owner.toLowerCase())) return false
   if (f.notOwner && assignees.includes(f.notOwner.toLowerCase())) return false
   if (f.unclaimed && assignees.length) return false
+  if (f.milestone && !milestoneMatches(card, f.milestone)) return false
   return true
 }
 
@@ -39,6 +51,11 @@ export function filtersFromFlags(flags, { projectLabel = (p) => p, me = null } =
   if (flags.owner) f.owner = who(flags.owner)
   if (flags['not-owner']) f.notOwner = who(flags['not-owner'])
   if (flags.unclaimed) f.unclaimed = true
+  if (flags.milestone !== undefined) {
+    const m = String(flags.milestone).trim()
+    if (!m) throw new Error('--milestone needs a title (or none)')
+    f.milestone = m.toLowerCase() === 'none' ? NO_MILESTONE : m
+  }
   if (f.unclaimed && f.owner) throw new Error('--unclaimed and --owner contradict each other')
   return f
 }

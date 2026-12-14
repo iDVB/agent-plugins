@@ -48,7 +48,7 @@ The whole file is in [guard's README](../guard/README.md#configure). fleet uses:
 | `board.unverifiedLabel`                   | Label (or list) marking cards filed for someone unverified: NOT TRUSTED even from an App (#211) |
 | `board.projects`, `board.projectField`, `board.baseBranch` | Multi-project boards: each project's paths, label, Project-field option, review URL; `board resolve`, `board file --project` (#208) |
 | `board.cardFields`, `board.rules`, `board.screenshots.command` | `board file --severity/--kind` (field options, label prefix), the shared card rules text cards point to, and the repo uploader `--screenshot` uses (#210) |
-| `board.projects.<p>.reviewUrl`          | `board land` builds each card's review URL (`{stage}`); `board list\|watch --project/--owner/--not-owner/--unclaimed`; CI auto-land example in the board skill (#212) |
+| `board.projects.<p>.reviewUrl`          | `board land` builds each card's review URL (`{stage}`); `board list\|watch --project/--owner/--not-owner/--unclaimed/--milestone`, `board milestone list` (read only, #209); CI auto-land example in the board skill (#212) |
 | `branchPrefix`                            | Prefix for `tree new` branches (default `feat-`)                                          |
 | `sweep.repos`                             | Extra repos for `tree sweep` (paths relative to the repo root)                            |
 | `guard.allowSubagentsEnv`                 | Aliases of `FLEET_ALLOW_SUBAGENTS`                                                        |

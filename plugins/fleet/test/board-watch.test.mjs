@@ -60,6 +60,14 @@ const run = (items, cards, extra = {}) =>
     ...extra,
   })
 
+test('a --milestone filter in the state file matches the REST issue milestone ({ title }) or none', async () => {
+  const items = [issue(2, { milestone: { title: 'Wave 2' } }), issue(3, { milestone: null })]
+  const cards = { 2: card(2), 3: card(3) }
+  const at = (milestone) => run(items, cards, { state: state({ filters: { milestone } }) })
+  assert.deepEqual((await at('wave 2')).lines, ['NEW #2 (issue) card 2'])
+  assert.deepEqual((await at({ none: true })).lines, ['NEW #3 (issue) card 3'])
+})
+
 test('NEW from a writer shows the title; from a stranger it is UNTRUSTED and the title is withheld', async () => {
   const { lines } = await run([issue(2), issue(3, { user: { login: 'stranger' } })], {
     2: card(2),

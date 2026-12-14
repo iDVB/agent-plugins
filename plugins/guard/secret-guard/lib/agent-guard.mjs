@@ -272,7 +272,7 @@ export function checkCommand(command, ctx = {}) {
   }
   try {
     for (const id of state.ctx.prodAccountIds) {
-      if (new RegExp(`CLOUDFLARE_ACCOUNT_ID\\W{0,3}=\\W{0,3}${id}`, 'i').test(state.raw)) {
+      if (new RegExp(`CLOUDFLARE_ACCOUNT_ID\\W{0,3}=\\W{0,3}${escapeRe(String(id))}`, 'i').test(state.raw)) {
         deny('cloudflare-prod', 'CLOUDFLARE_ACCOUNT_ID is set to the prod Cloudflare account')
       }
     }
@@ -1687,7 +1687,11 @@ export function expandBraces(text, limit = 64) {
   return [s]
 }
 
-/** A bash glob segment (`*`, `?`, `[…]`) as a regex; a wildcard never matches a leading dot. */
+/**
+ * A bash glob segment (`*`, `?`, `[…]`) as a regex; a wildcard never matches a leading dot. The segment is
+ * command text (a jq filter can land here as a path), so every character is escaped: a bracket expression keeps
+ * only its ranges (`-`) and a leading `!`/`^`, and bash's literal `]` right after `[` or `[!` (#272).
+ */
 function globSegment(seg) {
   let re = ''
   for (let i = 0; i < seg.length; i++) {
@@ -1695,16 +1699,24 @@ function globSegment(seg) {
     if (c === '*') re += '.*'
     else if (c === '?') re += '.'
     else if (c === '[') {
-      const j = seg.indexOf(']', i + 2)
+      const negate = seg[i + 1] === '!' || seg[i + 1] === '^'
+      const start = i + 1 + (negate ? 1 : 0)
+      const j = seg.indexOf(']', start + 1)
       if (j === -1) re += '\\['
       else {
-        re += `[${seg.slice(i + 1, j).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`
+        re += `[${negate ? '^' : ''}${seg.slice(start, j).replace(/[\\\]\[^]/g, '\\$&')}]`
         i = j
       }
-    } else if (c === '\\' && i + 1 < seg.length) re += seg[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    else re += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    } else if (c === '\\' && i + 1 < seg.length) re += escapeRe(seg[++i])
+    else re += escapeRe(c)
   }
-  const rx = new RegExp(`^${re}$`)
+  let rx
+  try {
+    rx = new RegExp(`^${re}$`)
+  } catch {
+    // never expected after the escaping above; a literal compare beats failing every command closed
+    return (name) => name === seg
+  }
   return (name) => (name.startsWith('.') && !seg.startsWith('.') ? false : rx.test(name))
 }
 

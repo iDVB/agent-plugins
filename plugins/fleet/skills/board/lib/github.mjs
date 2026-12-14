@@ -120,7 +120,7 @@ const ISSUE_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owne
 }}}`
 
 const ITEM_FIELDS =
-  'number title url state updatedAt author{login} repository{nameWithOwner} labels(first:20){nodes{name}} assignees(first:5){nodes{login}}'
+  'number title url state updatedAt author{login} repository{nameWithOwner} labels(first:20){nodes{name}} assignees(first:5){nodes{login}} milestone{title}'
 const ITEMS_QUERY = `query($p:ID!,$c:String){node(id:$p){... on ProjectV2{items(first:100,after:$c){
   pageInfo{hasNextPage endCursor}
   nodes{id status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
@@ -238,6 +238,7 @@ export function createClient({ read, write = read, projectWrite = write }) {
             labels: (n.content.labels?.nodes ?? []).map((l) => l.name),
             author: n.content.author?.login ?? null,
             assignees: (n.content.assignees?.nodes ?? []).map((a) => a.login),
+            milestone: n.content.milestone?.title ?? null,
             statusName: n.status?.name ?? 'No status',
           })
         }
@@ -255,8 +256,30 @@ export function createClient({ read, write = read, projectWrite = write }) {
       return (out?.items ?? []).map((i) => ({ number: i.number, title: i.title, url: i.html_url }))
     },
 
-    async createIssue(repo, { title, body, labels }) {
-      const out = await write.rest('POST', `/repos/${repo}/issues`, { title, body, labels })
+    /** The repo's milestones, read only: [{ number, title, state, dueOn, open, closed, url }]. */
+    async milestones(repo, { state = 'open' } = {}) {
+      const out = await read.rest(
+        'GET',
+        `/repos/${repo}/milestones?state=${encodeURIComponent(state)}&per_page=100`,
+      )
+      return (out ?? []).map((m) => ({
+        number: m.number,
+        title: m.title,
+        state: m.state,
+        dueOn: m.due_on ?? null,
+        open: m.open_issues ?? 0,
+        closed: m.closed_issues ?? 0,
+        url: m.html_url,
+      }))
+    },
+
+    async createIssue(repo, { title, body, labels, milestone }) {
+      const out = await write.rest('POST', `/repos/${repo}/issues`, {
+        title,
+        body,
+        labels,
+        ...(milestone ? { milestone } : {}),
+      })
       return { number: out.number, url: out.html_url, id: out.node_id }
     },
 

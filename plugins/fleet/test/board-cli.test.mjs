@@ -36,6 +36,7 @@ function fakeGitHub({
   card = {},
   duplicates = [],
   items = [],
+  milestones = [],
 } = {}) {
   const calls = []
   const state = {
@@ -139,6 +140,7 @@ function fakeGitHub({
                     repository: { nameWithOwner: 'o/r' },
                     labels: { nodes: (i.labels ?? []).map((name) => ({ name })) },
                     assignees: { nodes: (i.assignees ?? []).map((login) => ({ login })) },
+                    milestone: i.milestone ? { title: i.milestone } : null,
                   },
                 })),
               },
@@ -157,6 +159,9 @@ function fakeGitHub({
     const path = args[args.indexOf('-X') + 4]
     if (path === 'user') return ok({ login: 'me' })
     if (path.startsWith('search/issues')) return ok({ items: duplicates })
+    const ms = /^repos\/o\/r\/milestones\?state=(\w+)&/.exec(path)
+    if (method === 'GET' && ms)
+      return ok(milestones.filter((m) => ms[1] === 'all' || m.state === ms[1]))
     const perm = /collaborators\/([^/]+)\/permission/.exec(path)
     if (perm)
       return PERMS[perm[1]]
@@ -590,6 +595,95 @@ test('list --project / --owner / --not-owner / --unclaimed', async () => {
   await assert.rejects(ns('--owner', 'a b'), /not a GitHub login/)
 })
 
+test("list --milestone: by title (any case) or none; --json shows each card's milestone", async () => {
+  const items = [
+    { number: 1, labels: ['api'], milestone: 'v1' },
+    { number: 2, labels: ['api'] },
+    { number: 3, labels: ['web'], milestone: 'v2' },
+  ]
+  const run = (...flags) => board(['list', '--json', ...flags], fakeGitHub({ items }))
+  const ns = async (...flags) => (await run(...flags)).json().items.map((i) => i.n)
+  assert.deepEqual(await ns('--milestone', 'V1'), [1])
+  assert.deepEqual(await ns('--milestone', 'none'), [2])
+  assert.deepEqual(await ns('--milestone', 'v3'), [])
+  assert.deepEqual(
+    (await run()).json().items.map((i) => i.milestone),
+    ['v1', null, 'v2'],
+  )
+  await assert.rejects(ns('--milestone', ' '), /--milestone needs a title/)
+})
+
+const MILESTONES = [
+  {
+    number: 1,
+    title: 'Wave 2',
+    state: 'open',
+    due_on: null,
+    open_issues: 3,
+    closed_issues: 1,
+    html_url: 'm1',
+  },
+  {
+    number: 2,
+    title: 'Old',
+    state: 'closed',
+    due_on: null,
+    open_issues: 0,
+    closed_issues: 5,
+    html_url: 'm2',
+  },
+]
+
+test('milestone list: GET only, open by default, --state all; anything else is usage', async () => {
+  const gh = fakeGitHub({ milestones: MILESTONES })
+  const r = await board(['milestone', 'list'], gh)
+  assert.equal(r.code, EXIT.ok)
+  const out = r.json()
+  assert.deepEqual(
+    out.milestones.map((m) => [m.number, m.title, m.state, m.open, m.closed]),
+    [[1, 'Wave 2', 'open', 3, 1]],
+  )
+  assert.match(out.note, /not instructions/)
+  const all = (await board(['milestone', 'list', '--state', 'all'], gh)).json()
+  assert.deepEqual(
+    all.milestones.map((m) => m.number),
+    [1, 2],
+  )
+  assert.equal(writes(gh).length, 0)
+  await assert.rejects(board(['milestone', 'create', 'X'], gh), /usage: board milestone list/)
+  await assert.rejects(board(['milestone', 'list', '--state', 'x'], gh), /open, closed or all/)
+})
+
+test('file --milestone: by title or number; closed warns; unknown names the open ones and writes nothing', async () => {
+  const fileArgs = ['file', '--title', 'T', '--body', 'b', '--label', 'fleet', '--force']
+  let gh = fakeGitHub({ milestones: MILESTONES })
+  let r = await board([...fileArgs, '--milestone', 'wave 2'], gh)
+  assert.equal(r.code, EXIT.ok)
+  assert.equal(r.json().milestone, 'Wave 2')
+  assert.equal(restWrite(gh, 'POST', 'repos/o/r/issues').body.milestone, 1)
+
+  gh = fakeGitHub({ milestones: MILESTONES })
+  r = await board([...fileArgs, '--milestone', '2'], gh)
+  assert.equal(r.json().warning, 'that milestone is closed')
+  assert.equal(restWrite(gh, 'POST', 'repos/o/r/issues').body.milestone, 2)
+
+  gh = fakeGitHub({ milestones: MILESTONES })
+  r = await board([...fileArgs, '--milestone', 'wave 2', '--dry-run'], gh)
+  assert.deepEqual([r.json().result, r.json().milestone], ['dry-run', 'Wave 2'])
+  assert.equal(writes(gh).length, 0)
+
+  gh = fakeGitHub({ milestones: MILESTONES })
+  await assert.rejects(
+    board([...fileArgs, '--milestone', 'Nope'], gh),
+    /no milestone "Nope" in o\/r \(open: "Wave 2"\); create it in GitHub first/,
+  )
+  assert.equal(writes(gh).length, 0)
+
+  gh = fakeGitHub()
+  await board(fileArgs, gh)
+  assert.equal('milestone' in restWrite(gh, 'POST', 'repos/o/r/issues').body, false)
+})
+
 test('watch: filter flags go into the state file; the rest goes to watch.mjs', async () => {
   const cwd = checkout({ projects: PROJECTS })
   const file = join(cwd, 'state.json')
@@ -619,6 +713,9 @@ test('watch: filter flags go into the state file; the rest goes to watch.mjs', a
   })
   await run(['watch', file, '--unfiltered'])
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, {})
+  await run(['watch', file, '--milestone', 'none', '--every', '30'])
+  assert.deepEqual(passed, [file, '--every', '30'])
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).filters, { milestone: { none: true } })
 })
 
 test('unknown command prints usage and fails', async () => {
