@@ -78,6 +78,9 @@ export function askPrompt(asks, { run, cwd, gates }) {
     } else if (a.kind === 'workflow') {
       const inputs = a.inputs?.length ? a.inputs.map((x) => clean(x, 60)).join(', ') : 'none'
       lines.push(`• Dispatch workflow ${clean(a.workflow ?? '(picked interactively)')} on ${clean(a.ref ?? 'the default branch (main)')}; inputs: ${inputs}. A run on main can deploy prod.`)
+    } else if (a.kind === 'config' && Array.isArray(a.lines) && a.lines.length) {
+      // a repo config or tree loadout write (#324): key paths only, never values
+      lines.push(`• ${clean(a.lines[0], 200)}`, ...a.lines.slice(1, 12).map((l) => `  ${clean(String(l).trim(), 300)}`))
     } else if (a.kind === 'dispatch') {
       lines.push(`• Send repository_dispatch ${clean(a.event)}${a.repo ? ` to ${clean(a.repo)}` : ''}; every workflow listening for it starts.`)
     } else {

@@ -338,6 +338,10 @@ export function checkCommand(command, ctx = {}) {
     }
     // A switch set anywhere in a command that starts or drives an agent (`env X=off claude`, `--settings
     // '{"env":{"X":"off"}}'`, `herdr pane run <pane> "X=off claude"`) turns a guard off for that agent (#227).
+    // An askable write of the repo config or tree loadout (#324): the walk asks for exactly that target.
+    const configAsk = configAskShape(state)
+    if (configAsk && 'deny' in configAsk) deny('settings-write', configAsk.deny)
+    state.configAsk = configAsk
     // Not when the whole command is a heredoc rewrite of a docs Markdown file that adds no assignment (#306).
     if (GUARD_SWITCH_SET.test(state.raw) && AGENT_LAUNCH.test(state.raw) && !docsMarkdownRewrite(state)) guardSwitchDeny()
     // The loadout selectors (#240) are checked per command instead (#275): a real assignment (`X=v cmd`, `env X=v`,
@@ -1988,18 +1992,44 @@ function scopeOne(text, cwd) {
     if (!cwd || p === '' || /^[a-z][\w+.-]*:\/\//i.test(p) || p.startsWith('$')) return null
     p = resolve(cwd, p)
   }
-  // Absolute paths, globs included (`/Users/*/.pulumi`): compare segment by segment with each store.
-  const segs = segsOf(resolve(p))
+  // Absolute paths, globs included (`/Users/*/.pulumi`): compare segment by segment with each store, as spelled
+  // and through any symlinked folder on the way (#322).
   let ancestor = false
-  for (const store of ABS_STORES) {
-    const n = Math.min(store.length, segs.length)
-    let match = true
-    for (let i = 0; i < n && match; i++) match = globSegment(segs[i])(store[i])
-    if (!match) continue
-    if (segs.length >= store.length) return 'inside'
-    ancestor = true
+  for (const abs of new Set([resolve(p), realish(resolve(p))])) {
+    const segs = segsOf(abs)
+    for (const store of ABS_STORES) {
+      const n = Math.min(store.length, segs.length)
+      let match = true
+      for (let i = 0; i < n && match; i++) match = globSegment(segs[i])(store[i])
+      if (!match) continue
+      if (segs.length >= store.length) return 'inside'
+      ancestor = true
+    }
   }
   return ancestor ? 'ancestor' : null
+}
+
+/**
+ * The path with symlinks resolved (#322): the whole path when it exists (a link AT the file counts as its target),
+ * else the deepest existing parent's real path plus the rest. Glob characters are left alone. Same path on error.
+ */
+function realish(abs) {
+  if (/[*?[]/.test(abs)) return abs
+  try {
+    return realpathSync(abs)
+  } catch {}
+  let dir = abs
+  const rest = []
+  for (let i = 0; i < 64; i++) {
+    const up = dirname(dir)
+    if (up === dir) return abs
+    rest.unshift(basename(dir))
+    dir = up
+    try {
+      return join(realpathSync(dir), ...rest)
+    } catch {}
+  }
+  return abs
 }
 
 /** Candidate paths in one argument: itself and what follows `=` or `:` (`--file=~/.aws/x`). */
@@ -2007,13 +2037,14 @@ const pathCandidates = (text) => [text, ...String(text).split(/[=:]/).slice(1)].
 
 // ------------------------------------------------------------------------------- git config files
 
-/** Does `pattern` match this path (after `~`/`$HOME` expansion and `.`/`..`/`//` resolution)? */
+/** Does `pattern` match this path (after `~`/`$HOME` expansion, `.`/`..`/`//` resolution, and symlinks resolved)? */
 function pathMatches(pattern, text, cwd) {
   let p = String(text)
   if (/^~(?=\/|$)/.test(p)) p = HOME + p.slice(1)
   else if (/^\$\{?HOME\}?(?=\/|$)/.test(p)) p = p.replace(/^\$\{?HOME\}?/, HOME)
   const norm = p.startsWith('/') ? resolve(p) : cwd ? resolve(cwd, p) : p.replace(/\/{2,}/g, '/').replace(/(?:^|\/)\.(?=\/)/g, '')
-  return pattern.test(norm) || pattern.test(p)
+  // also through a symlinked folder, or a symlink at the file itself (#322)
+  return pattern.test(norm) || pattern.test(p) || (norm.startsWith('/') && pattern.test(realish(norm)))
 }
 
 /** Is this argument a git config file? */
@@ -2041,9 +2072,204 @@ export const dietHint = (path) =>
 function checkProtectedWrite(text, state) {
   for (const c of pathCandidates(text)) {
     if (isGitConfigPath(c, state.cwd)) gitConfigWriteDeny(text)
-    if (isClaudeSettingsPath(c, state.cwd)) settingsWriteDeny(text)
+    if (isClaudeSettingsPath(c, state.cwd)) {
+      // the one write this command's shape was judged askable for (#324): the human says yes or no
+      if (state.configAsk && c === text && realTarget(c, state.cwd) === state.configAsk.real) ask(state, state.configAsk.item)
+      else settingsWriteDeny(text)
+    }
   }
 }
+
+// ------------------------------------------------------------------ asked writes to the repo config (#324)
+
+/**
+ * With `guard.askConfigWrites: true` in the repo's fleet config ON DISK, an agent may write the repo-root fleet config
+ * and the tree loadout file (`.fleet/loadout.json`) after the human's yes, when the guard can tell exactly what the
+ * file will hold: Edit/Write, `cp|mv|install <file> <target>`, or a quoted heredoc `cat > <target>` / `tee <target>`.
+ * Everything else (scripts, `sed -i`, an unquoted heredoc, the same names anywhere but the current repo's root,
+ * symlinks, the harness settings files, user-level config) stays a deny. The prompt names key paths, never values.
+ */
+export const ASK_CONFIG_KEY = 'askConfigWrites'
+const REPO_CONFIG_NAME = 'fleet.config.json'
+const TREE_LOADOUT = '.fleet/loadout.json'
+/**
+ * Changes that get the loud line: anything under the sections that set what the guard blocks (guard, prod, dev,
+ * zones), whose board cards agents trust (repo, github, board), or what fleet tools run or load without asking
+ * (board hooks, screenshots, loadouts); and any key, anywhere, named like a command a tool runs.
+ */
+const LOUD_SECTIONS = ['guard', 'prod', 'dev', 'zones', 'repo', 'github', 'board', 'screenshots', 'loadouts']
+const LOUD_LEAF = /(?:command|resolver|render|hook|script)s?$/i
+const isLoud = (path) => LOUD_SECTIONS.includes(path.split('.')[0]) || LOUD_LEAF.test(path.split('.').at(-1))
+const ASK_CONFIG_HINT = 'write it with Edit/Write (or `cp` a finished file onto it) so the guard can show the change and ask the human'
+
+/** Real path of a write target (folder links resolved; the file itself not followed), or null. */
+function realTarget(path, cwd) {
+  try {
+    const p = String(path)
+    if (!cwd || /^[~$]/.test(p)) return null
+    const abs = resolve(cwd, p)
+    return join(realpathSync(dirname(abs)), basename(abs))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The current repo's own config or tree loadout file that `path` is, or null: real path (a symlinked folder counts
+ * where it really is, a symlink AT the file never counts), in the repo root of the working folder's repo.
+ * @param {(args: string[], cwd: string) => string | null} git
+ * @returns {{ real: string, top: string, kind: 'config' | 'loadout' } | null}
+ */
+export function askableConfigFile(path, cwd, git) {
+  try {
+    const real = realTarget(path, cwd)
+    if (!real) return null
+    if (existsSync(real) && !lstatSync(real).isFile()) return null
+    const top = git(['rev-parse', '--show-toplevel'], dirname(real))
+    const here = git(['rev-parse', '--show-toplevel'], cwd)
+    if (!top || !here || realpathSync(top) !== realpathSync(here)) return null
+    const rel = relative(realpathSync(top), real)
+    if (rel === REPO_CONFIG_NAME) return { real, top: realpathSync(top), kind: 'config' }
+    if (rel === TREE_LOADOUT) return { real, top: realpathSync(top), kind: 'loadout' }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** Is the ask turned on in this repo's fleet config as it is on disk now? */
+export function askConfigOn(top) {
+  try {
+    return JSON.parse(readFileSync(join(top, REPO_CONFIG_NAME), 'utf8'))?.guard?.[ASK_CONFIG_KEY] === true
+  } catch {
+    return false
+  }
+}
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+/** A key name fit for the prompt (an agent wrote it): plain names only. */
+const keyName = (k) => (/^[\w.@/-]{1,40}$/.test(k) ? k : '<a key with an unusual name>')
+/** Key paths that differ between two JSON values (arrays and scalars are leaves), names only. */
+function changedPaths(a, b, prefix = '', out = []) {
+  if (isObj(a) || isObj(b)) {
+    // an added or removed section is walked too, so a command nested in it is named
+    if ((!isObj(a) && a !== undefined) || (!isObj(b) && b !== undefined)) out.push(prefix)
+    const A = isObj(a) ? a : {}
+    const B = isObj(b) ? b : {}
+    for (const k of new Set([...Object.keys(A), ...Object.keys(B)])) changedPaths(A[k], B[k], prefix ? `${prefix}.${k}` : k, out)
+  } else if (JSON.stringify(a) !== JSON.stringify(b)) out.push(prefix)
+  return out
+}
+
+/**
+ * The ask item for writing `file` from `before` to `after` (texts), or a deny reason.
+ * @param {{ real: string, kind: 'config' | 'loadout' }} file
+ * @param {string} how the tool or command, for the prompt
+ * @returns {{ item: Ask } | { deny: string }}
+ */
+export function configWriteAsk(file, before, after, how) {
+  const name = file.kind === 'config' ? REPO_CONFIG_NAME : TREE_LOADOUT
+  let a
+  let b
+  try {
+    a = before === null || before === '' ? {} : JSON.parse(before)
+  } catch {
+    return { deny: `${name} on disk is not valid JSON, so the guard can't show what changes; the human fixes it` }
+  }
+  try {
+    b = JSON.parse(after)
+  } catch {
+    return { deny: `the new ${name} would not be valid JSON; ${ASK_CONFIG_HINT}` }
+  }
+  if (!isObj(a) || !isObj(b)) return { deny: `${name} must stay a JSON object; ${ASK_CONFIG_HINT}` }
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  const added = [...keys].filter((k) => !(k in a)).map(keyName)
+  const removed = [...keys].filter((k) => !(k in b)).map(keyName)
+  const changed = [...keys].filter((k) => k in a && k in b && JSON.stringify(a[k]) !== JSON.stringify(b[k])).map(keyName)
+  const what =
+    file.kind === 'config'
+      ? `${name}, this repo's settings for the agent fleet, the board and the guard`
+      : `${name}, which picks the skills, MCP servers and zones every new session in this worktree loads`
+  const lines = [`The agent wants to change ${what} (${how}).`]
+  if (!added.length && !removed.length && !changed.length) lines.push('No setting changes: only spacing or key order.')
+  if (added.length) lines.push(`Sections added: ${added.join(', ')}.`)
+  if (removed.length) lines.push(`Sections removed: ${removed.join(', ')}.`)
+  if (changed.length) lines.push(`Sections changed: ${changed.join(', ')}.`)
+  const paths = changedPaths(a, b)
+  if (file.kind === 'config' && paths.includes(`guard.${ASK_CONFIG_KEY}`)) {
+    lines.push(
+      `⚠⚠ This changes guard.${ASK_CONFIG_KEY}, the setting that lets agents ask to edit this file at all. Turned off, agents can no longer edit it, even with your yes.`,
+    )
+  }
+  const loud = [...new Set(paths.filter((p) => p && isLoud(p)).map((p) => p.split('.').map(keyName).join('.')))]
+  if (loud.length) {
+    const shown = loud.slice(0, 8)
+    lines.push(
+      `⚠ Security-relevant: it changes what the guard blocks, whose board cards agents trust, or a command or loadout that fleet tools run without asking (${shown.join(', ')}${loud.length > shown.length ? `, +${loud.length - shown.length} more` : ''}). Read the values before saying yes.`,
+    )
+  }
+  lines.push(`Values are not shown here; read them in the ${how === 'Write' || how === 'Edit' || how === 'MultiEdit' ? 'change shown with this prompt' : 'command or its source file'}.`)
+  if (file.kind === 'config') lines.push(`You are asked because guard.${ASK_CONFIG_KEY} is on in this repo; with it off, agents cannot edit this file.`)
+  return { item: { id: 'config-write', kind: 'config', why: `write ${name}`, lines } }
+}
+
+/**
+ * A Bash command whose whole shape is an askable write of the repo config or tree loadout (#324): optional
+ * `cd <dir> &&`, then `cp|mv|install <file> <target>` (no flags) or a quoted heredoc `cat > <target>` / `tee <target>`.
+ * Returns null when the shape doesn't match or the ask is off (the walk then denies as before).
+ */
+function configAskShape(state) {
+  try {
+    if (!/fleet\.config\.json|\.fleet\/loadout\.json/.test(state.raw) || !state.cwd) return null
+    const { commands, errors } = parse(state.raw)
+    if (errors.length) return null
+    const lit = (w) => (w.length === 1 && w[0].t === 'lit' ? w[0].v : null)
+    let dir = state.cwd
+    let rest = commands
+    if (rest.length === 2 && lit(rest[0].words[0]) === 'cd' && rest[0].words.length === 2 && rest[0].sep === '&&' && !rest[0].redirects.length && !rest[0].heredoc) {
+      const to = lit(rest[0].words[1])
+      if (!to || /^[~$-]/.test(to)) return null
+      dir = resolve(dir, to)
+      rest = rest.slice(1)
+    }
+    if (rest.length !== 1) return null
+    const c = rest[0]
+    if (c.pipeFrom !== null || c.herestring !== null) return null
+    const words = c.words.map(lit)
+    if (words.some((w) => w === null)) return null
+    let target
+    let after
+    let how
+    if (/^(?:cp|mv|install)$/.test(words[0]) && words.length === 3 && !c.redirects.length && c.heredoc === null && !words.slice(1).some((w) => w.startsWith('-'))) {
+      target = words[2]
+      const src = resolve(dir, words[1])
+      after = () => (existsSync(src) && statSync(src).isFile() ? readFileSync(src, 'utf8') : null)
+      how = `${words[0]} from ${promptText(words[1])}`
+    } else if (typeof c.heredoc === 'string' && !('heredocSubs' in c) && words[0] === 'cat' && words.length === 1 && c.redirects.length === 1 && c.redirects[0].op === '>') {
+      target = lit(c.redirects[0].word)
+      after = c.heredoc + '\n'
+      how = 'a quoted heredoc via cat >'
+    } else if (typeof c.heredoc === 'string' && !('heredocSubs' in c) && words[0] === 'tee' && words.length === 2 && !c.redirects.length) {
+      target = words[1]
+      after = c.heredoc + '\n'
+      how = 'a quoted heredoc via tee'
+    } else return null
+    if (!target) return null
+    const file = askableConfigFile(target, dir, state.ctx.git)
+    if (!file || !askConfigOn(file.top)) return null
+    const text = typeof after === 'function' ? after() : after
+    if (text === null) return { deny: `${promptText(words[1])} is not an existing file, so the guard can't show what the file would hold; ${ASK_CONFIG_HINT}` }
+    const before = existsSync(file.real) ? readFileSync(file.real, 'utf8') : null
+    const v = configWriteAsk(file, before, text, how)
+    if ('deny' in v) return v
+    return { real: file.real, item: v.item }
+  } catch {
+    return null
+  }
+}
+
+/** Prompt-safe text: one line, short. */
+const promptText = (s, n = 60) => String(s).replace(/[\r\n\t]+/g, ' ').slice(0, n)
 
 /** Commands that only read their file arguments. */
 const READS_FILES = new Set('cat less more head tail grep egrep fgrep rg ag wc diff cmp stat ls file bat od xxd hexdump md5 md5sum shasum sha1sum sha256sum readlink realpath echo printf git jq yq basename dirname'.split(' '))

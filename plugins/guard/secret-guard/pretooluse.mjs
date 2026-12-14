@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 
 import { spawnSync } from 'node:child_process'
 
-import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, checkCommand, checkMcpAccess, credentialScope, zoneOf, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
+import { BOARD_REPLY_PUB, BOARD_REPLY_WHY, HUMAN_ONLY_SET, askConfigOn, askableConfigFile, checkCommand, configWriteAsk, checkMcpAccess, credentialScope, zoneOf, dietHint, isClaudeSettingsPath, isEnvFile, isGitConfigPath, loadPlatformContext } from './lib/agent-guard.mjs'
 import { askPrompt, loadGates } from './lib/ask-prompt.mjs'
 import { CONFIG } from './lib/config.mjs'
 import { checkMcp } from './lib/mcp.mjs'
@@ -90,7 +90,35 @@ function checkZone(toolName, paths, cwd, { ancestor = false } = {}) {
   }
 }
 
-function checkFileWrite(toolName, target, written, structural, cwd) {
+/**
+ * An Edit/Write/MultiEdit of the repo config or tree loadout that the human may approve (#324): the ask item, a deny
+ * reason when the guard can't tell what the file would hold, or null (ask off, or not one of those files).
+ */
+function fileToolConfigAsk(toolName, target, toolInput, cwd) {
+  const file = askableConfigFile(target, cwd, gitRead)
+  if (!file || !askConfigOn(file.top)) return null
+  let before = null
+  try {
+    before = readFileSync(file.real, 'utf8')
+  } catch {}
+  const hint = 'the guard could not work out what the file would hold; read it and write the whole file with Write'
+  let after = null
+  if (typeof toolInput.content === 'string') after = toolInput.content
+  else if (before !== null) {
+    const edits = Array.isArray(toolInput.edits) ? toolInput.edits : [toolInput]
+    after = before
+    for (const e of edits) {
+      if (typeof e?.old_string !== 'string' || typeof e?.new_string !== 'string' || !e.old_string) return { deny: hint }
+      const n = after.split(e.old_string).length - 1
+      if (n === 0 || (n > 1 && !e.replace_all)) return { deny: hint }
+      after = e.replace_all ? after.split(e.old_string).join(e.new_string) : after.replace(e.old_string, () => e.new_string)
+    }
+  }
+  if (after === null) return { deny: hint }
+  return configWriteAsk(file, before, after, toolName)
+}
+
+function checkFileWrite(toolName, target, written, structural, cwd, toolInput = null) {
   if (target) checkZone(toolName, [target], cwd)
   if (target && isGitConfigPath(target, cwd)) {
     deny(
@@ -101,7 +129,10 @@ function checkFileWrite(toolName, target, written, structural, cwd) {
   if (target && isClaudeSettingsPath(target, cwd) && BOARD_REPLY_PUB.test(String(target))) {
     deny(`agent-guard: blocked (board-reply-key) — writing ${target}: ${BOARD_REPLY_WHY}. Ask the human; don't retry another way.`)
   }
-  if (target && isClaudeSettingsPath(target, cwd)) {
+  // the repo config or tree loadout with the ask on (#324): asked at the end, after every other check here
+  const configAsk = target && toolInput && isClaudeSettingsPath(target, cwd) ? fileToolConfigAsk(toolName, target, toolInput, cwd) : null
+  if (configAsk && 'deny' in configAsk) deny(`agent-guard: blocked (settings-write) — ${configAsk.deny}.`)
+  if (target && isClaudeSettingsPath(target, cwd) && !configAsk) {
     deny(
       `agent-guard: blocked (settings-write) — ${target} is a settings or loadout file: it registers these guard hooks, ` +
         `is the guard's own config or chooses what a session loads. The human edits these files; tell them what to change${dietHint(target)}.`,
@@ -130,6 +161,7 @@ function checkFileWrite(toolName, target, written, structural, cwd) {
       )
     }
   }
+  if (configAsk) askFirst(toolInput, null, askPrompt([configAsk.item], { run: ghRead, cwd, gates: null }))
 }
 
 /**
@@ -278,7 +310,7 @@ try {
   if (WRITE_TOOLS.has(toolName)) {
     const target = [toolInput.file_path, toolInput.notebook_path].find((p) => typeof p === 'string' && p)
     const written = [...WRITE_FIELDS.map((f) => toolInput[f]), ...(Array.isArray(toolInput.edits) ? toolInput.edits.map((e) => e?.new_string) : [])]
-    checkFileWrite(toolName, target, written, WRITE_FIELDS.map((f) => toolInput[f]), eventCwd(event))
+    checkFileWrite(toolName, target, written, WRITE_FIELDS.map((f) => toolInput[f]), eventCwd(event), toolInput)
     pass()
   }
 
