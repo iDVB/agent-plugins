@@ -826,6 +826,22 @@ const CODEX_CONFIG_FLAGS = new Set(['-c', '--config', '-p', '--profile', '--enab
 /** Pointing a harness at another config folder starts it without this guard's hooks. */
 const HARNESS_HOME_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']
 
+/**
+ * With a config folder variable set, a direct `claude plugin|plugins …`, `claude mcp list|get …` or
+ * `codex plugin …` starts no session (#345): it goes on to the plugin CLI rule (checkHarnessCli), which keeps its
+ * own denies. Everything else stays a launch-config deny: a variable value the guard can't read, any word it can't
+ * read, a subcommand that is not the very first argument (`claude --debug plugin …`), and any other subcommand
+ * (`config`, `mcp add`, `agents`, a session). Through a launcher (`loadout exec`, `herdr agent start`) it is a launch.
+ * @param {'claude' | 'codex'} kind @param {Arg[]} a @param {Map<string, string | null>} env @param {string} name
+ */
+function homeEnvNoSession(kind, a, env, name, via) {
+  if (via !== 'direct' || env.get(name) == null || !a.length || a.some((x) => !x.known)) return false
+  const sub = a[0].text
+  if (kind === 'codex') return sub === 'plugin'
+  if (sub === 'plugin' || sub === 'plugins') return true
+  return sub === 'mcp' && /^(?:list|get)$/.test(a[1]?.text ?? '')
+}
+
 const launchDeny = (kind, what) =>
   deny(
     'launch-config',
@@ -915,7 +931,7 @@ function checkBareLaunch(kind, a, via, state) {
  * @param {'claude' | 'codex'} kind @param {Arg[]} a the harness's arguments @param {'direct' | 'loadout' | 'herdr'} via
  */
 function checkHarnessLaunch(kind, a, env, state, via = 'direct') {
-  for (const name of HARNESS_HOME_ENV) if (env.has(name)) launchDeny(kind, `with ${name} set`)
+  for (const name of HARNESS_HOME_ENV) if (env.has(name) && !homeEnvNoSession(kind, a, env, name, via)) launchDeny(kind, `with ${name} set`)
   checkHarnessCli(kind, a, state)
   if (kind === 'claude') {
     const sub = a.find((x) => !x.text.startsWith('-'))

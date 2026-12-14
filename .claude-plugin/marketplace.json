@@ -16,7 +16,7 @@
       "name": "guard",
       "description": "Secret, merge, browser and Cloudflare MCP guards with opt-in prod rules per vendor, the Doppler skill, and the secret, agent-gh and cred-audit tools",
       "source": "./plugins/guard",
-      "version": "0.14.0"
+      "version": "0.15.0"
     },
     {
       "name": "extras",

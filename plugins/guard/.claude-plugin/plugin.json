@@ -1,6 +1,6 @@
 {
   "name": "guard",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Guard rails for coding agents: secret guard (blocks value-printing commands, redacts tool output), agent guard (asks before merges, approvals and workflow dispatches; denies settings, credential-store and clipboard access; opt-in prod rules per vendor), browser guard, Cloudflare MCP guard, the Doppler skill, and the secret, agent-gh and cred-audit tools.",
   "license": "MIT"
 }
