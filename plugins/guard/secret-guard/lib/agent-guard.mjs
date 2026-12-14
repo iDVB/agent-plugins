@@ -43,7 +43,7 @@ import { parse, splitWords } from './shell.mjs'
 
 /** @typedef {import('./shell.mjs').Word} Word */
 /** @typedef {import('./shell.mjs').Cmd} Cmd */
-/** @typedef {{ text: string, known: boolean }} Arg */
+/** @typedef {{ text: string, known: boolean, pieces?: (string | null)[] }} Arg */
 /**
  * @typedef {{
  *   cwd?: string | null,
@@ -145,6 +145,32 @@ const AGENT_LAUNCHERS = new Set(['claude', 'claude-code', 'fleet-claude', 'codex
 const guardSwitchDeny = (name) => deny('guard-switch', `${name ?? GUARD_SWITCH_NAMES.join(' / ')} turns a guard off; only the human sets it, when starting their own session`)
 const loadoutEnvDeny = (name) =>
   deny('loadout-env', `${name ?? LOADOUT_ENV_NAMES.join(' / ')} picks a session's loadout or zones; only \`loadout exec\` sets it. Start the agent with \`loadout exec <loadout> -- claude …\``)
+/**
+ * A word that sets or names a variable the guard can't read in full (`export "FLEET_$(x)=1"`, `env "$v" claude`,
+ * `read "$n"`): the loadout selector it could set, else null (#353). The name is the text before the first literal
+ * `=`; with no literal `=`, an unknown gap may hold one, so the name may end anywhere inside the last gap. When in
+ * doubt it can set one. Known words are left to the callers' exact checks.
+ * @param {Arg} x @param {{ bare?: boolean, assignmentOnly?: boolean }} [opts] `bare`: the word is only a name (read,
+ * printf -v); `assignmentOnly`: the word counts only when it has a literal `=` or is one whole gap (env's operands:
+ * `env "$HOME/bin/tool"` is a program)
+ */
+function unreadableLoadoutName(x, opts = {}) {
+  if (x.known || !x.pieces) return null
+  let re = ''
+  let cut = false
+  const last = x.pieces.lastIndexOf(null)
+  for (const [i, p] of x.pieces.entries()) {
+    if (p === null) re += String.raw`[\s\S]*`
+    else if (!opts.bare && p.includes('=')) {
+      re += escapeRe(p.slice(0, p.indexOf('=')))
+      cut = true
+      break
+    } else re += escapeRe(p)
+    if (!opts.bare && i === last && !x.pieces.slice(i + 1).some((q) => q.includes('='))) break
+  }
+  if (opts.assignmentOnly && !cut && !(x.pieces.length === 1 && x.pieces[0] === null)) return null
+  return LOADOUT_ENV_NAMES.find((n) => new RegExp(`^(?:${re})$`).test(n)) ?? null
+}
 const HUMAN_ONLY_NAMES = [...REPO_MODE_NAMES, ...GUARD_SWITCH_NAMES, ...LOADOUT_ENV_NAMES]
 /** Any human-only name being set (repo mode, a guard switch, a loadout selector): for env-file writes. */
 export const HUMAN_ONLY_SET = new RegExp(`\\b(?:${alternation(HUMAN_ONLY_NAMES)})\\b['"\\]]*\\s*(?:=(?!=)|:(?!:))`)
@@ -385,13 +411,20 @@ function walk(src, state, depth) {
 function resolveWord(word, state, depth) {
   let text = ''
   let known = true
+  /** the word as known text and unknown gaps (null): what an unreadable word can spell (#353) */
+  const pieces = []
   for (const p of word) {
-    if (p.t === 'lit') text += p.v
-    else if (p.t === 'var') {
-      if (state.vars.has(p.name)) text += state.vars.get(p.name)
-      else {
+    if (p.t === 'lit') {
+      text += p.v
+      pieces.push(p.v)
+    } else if (p.t === 'var') {
+      if (state.vars.has(p.name)) {
+        text += state.vars.get(p.name)
+        pieces.push(state.vars.get(p.name))
+      } else {
         known = false
         text += `$${p.name}`
+        pieces.push(null)
       }
     } else {
       walk(p.src, state, depth + 1)
@@ -400,10 +433,14 @@ function resolveWord(word, state, depth) {
       if (value === null) {
         known = false
         text += `$(${p.src})`
-      } else text += value
+        pieces.push(null)
+      } else {
+        text += value
+        pieces.push(value)
+      }
     }
   }
-  return { text, known }
+  return { text, known, pieces }
 }
 
 /** `$(git branch --show-current)` and friends: the current branch, which a guard can know. */
@@ -606,6 +643,8 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
     case 'local':
     case 'readonly': {
       for (const x of a) {
+        // a name the guard can't read may be a loadout selector (#353)
+        if (unreadableLoadoutName(x)) loadoutEnvDeny()
         const n = /^([A-Za-z_][A-Za-z0-9_]*)(?:=|$)/.exec(x.text)
         if (n && FORGED_ENV.test(n[1])) forged(n[1])
         if (n && HUMAN_ONLY_NAMES.includes(n[1])) humanOnlyDeny(n[1])
@@ -623,6 +662,13 @@ function execProgram(name, a, env, allEnv, state, depth, stdin) {
     case 'readarray': {
       const target = name === 'printf' ? flagValue(a, ['-v']) : a.filter((x) => /^[A-Za-z_]\w*$/.test(x.text)).pop()
       if (target && FORGED_ENV.test(target.text)) forged(target.text)
+      // A loadout selector is already exported in a loadout session, so `read`/`printf -v` setting it reaches the
+      // processes started after it (#353). Arrays (mapfile) are never exported.
+      const names = name === 'printf' ? [target].filter(Boolean) : name === 'read' ? readNames(a) : []
+      for (const x of names) {
+        const known = x.known ? x.text.replace(/\?[\s\S]*$/, '') : null
+        if (LOADOUT_ENV_NAMES.includes(known) || unreadableLoadoutName(x, { bare: true })) loadoutEnvDeny(known ?? undefined)
+      }
       return
     }
     case 'find':
@@ -1222,6 +1268,25 @@ function execAfterDashDash(a, env, state, depth, stdin) {
   return exec(a.slice(i + 1), env, state, depth, stdin)
 }
 
+/**
+ * The words `read` may set as variables. Every known word that is not an option counts, option values too (fail
+ * closed: zsh's `-k [n]` takes an optional value). An unreadable word counts unless it is the value of an option
+ * that takes one (`read -p "$msg" answer`): -a -d -i -k -n -N -p -t -u, ending a cluster.
+ * @param {Arg[]} a
+ */
+function readNames(a) {
+  const out = []
+  for (let i = 0; i < a.length; i++) {
+    const t = a[i].text
+    if (a[i].known && t.startsWith('-') && t.length > 1) {
+      if (/^-[a-zA-Z]*[adiknNptu]$/.test(t) && !a[i + 1]?.known) i++
+      continue
+    }
+    out.push(a[i])
+  }
+  return out
+}
+
 function execEnv(a, env, state, depth, stdin) {
   const local = new Map(env)
   let i = 0
@@ -1248,6 +1313,8 @@ function execEnv(a, env, state, depth, stdin) {
       i++
       continue
     }
+    // `env "FLEET_$(x)=1" …` / `env $(cat vars) …`: an assignment whose name the guard can't read (#353)
+    if (unreadableLoadoutName(a[i], { assignmentOnly: true })) loadoutEnvDeny()
     const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(t)
     if (m) {
       local.set(m[1], a[i].known ? m[2] : null)
@@ -1593,6 +1660,30 @@ export function readOnlyCode(code, lang = '') {
 /** Does this code change a file? Read-only code never does; otherwise CODE_WRITES or one of the families (#306). */
 const codeWrites = (code, lang) => !readOnlyCode(code, lang) && (CODE_WRITES.test(code) || CODE_WRITE_FAMILIES.test(code))
 
+/**
+ * Does inline code name an env file it could write (#353)? Yes when the command names one outside the code (an
+ * argument: `python3 - ~/.zshenv <<'EOF'`), or the code holds one as a whole string token: a file-only python
+ * script's own tokens (#306), else the string literals of python or JavaScript (#278). A `.env.X` inside a longer
+ * string (a `jq '.env.X'` filter the code writes into a script) is text. Code the guard can't split into literals
+ * (an f-string, a template `${…}`, a regex, another language) keeps the old reading: a mention anywhere.
+ * @param {string[] | null} pyLiterals a file-only python script's string tokens, or null
+ */
+function codeNamesEnvFile(code, state, lang, pyLiterals) {
+  const at = state.raw.indexOf(code)
+  if (!code || at < 0) return ENV_FILE_MENTION.test(state.raw)
+  if (ENV_FILE_MENTION.test(state.raw.slice(0, at) + '\n' + state.raw.slice(at + code.length))) return true
+  let literals = pyLiterals
+  if (!literals) {
+    const spans = codeTextSpans(code, lang)
+    if (!spans) return ENV_FILE_MENTION.test(code)
+    literals = spans
+      .map(([from, to]) => code.slice(from, to))
+      .filter((s) => !/^(?:#|\/\/|\/\*)/.test(s))
+      .map((s) => s.replace(/^[rRbBuU]{0,2}('''|"""|['"`])([\s\S]*)\1$/, '$2'))
+  }
+  return literals.some((v) => isEnvFile(v.trim()))
+}
+
 /** Does python code expand globs (so a glob token in it can name the files it writes)? */
 const PY_EXPANDS = /\b(?:glob|iglob|rglob|fnmatch|fnmatchcase|walk|listdir|scandir|iterdir)\s*\(|\.match\s*\(/
 
@@ -1701,7 +1792,8 @@ function inspectCode(code, state, depth, lang = '') {
   const guardSwitch = alternation(GUARD_SWITCH_NAMES)
   if (new RegExp(`\\b(?:${guardSwitch})\\b`).test(code) && (codeSetsVar(code, guardSwitch) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) guardSwitchDeny()
   const loadoutEnv = alternation(LOADOUT_ENV_NAMES)
-  if (new RegExp(`\\b(?:${loadoutEnv})\\b`).test(code) && (codeSetsVar(code, loadoutEnv) || (CODE_WRITES.test(code) && ENV_FILE_MENTION.test(state.raw)))) loadoutEnvDeny()
+  // an env file counts only as a path the code holds or the command names, not as text inside a longer string (#353)
+  if (new RegExp(`\\b(?:${loadoutEnv})\\b`).test(code) && (codeSetsVar(code, loadoutEnv) || (CODE_WRITES.test(code) && codeNamesEnvFile(code, state, lang, dataOnly ? pyLiterals : null)))) loadoutEnvDeny()
   // The human's gh token in the OS keyring.
   if (/\bkeyring\b/.test(code) && /\b(?:get_password|get_credential|getPassword|findCredentials|gh:github\.com)\b/.test(code)) {
     deny('keychain', 'inline code reads the OS keyring (it holds the human\'s GitHub login)')
