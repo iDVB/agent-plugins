@@ -29,6 +29,7 @@ examples below, then stop.
    | `--install`  | `--install`                                                 |
    | `--no-agent` | `--no-agent`                                                |
    | `--loadout L`| `--loadout L` (binds the tree; its agent starts on L)       |
+   | `--no-plugins`| `--no-plugins` (skip the base plugin install)              |
    | `--model ID` | `-- --model ID` (Claude) or `-- -m ID` (Codex), always last |
 
    ```bash
@@ -38,6 +39,13 @@ examples below, then stop.
    `--loadout L` writes `.fleet/loadout.json` (`{"use": "L"}`) in the new tree, starts its Claude agent through the
    compiled loadout and shows `loadout=L` in the Herdr tab. Pick L as in coordinate `references/spawn.md` § Loadouts (`loadout list
    --brief`, smallest that fits, add-ons like `+browser`). A bound tree keeps its loadout for every later start.
+   Without `--loadout` (and no binding) the tree's first Claude agent starts on `coordinator`; the tree stays unbound,
+   so the agents it starts are on `base`.
+
+   Before the agent starts, a Claude tree gets the account's base plugins (base `floor` + user `always`) installed
+   at local scope from the tree's folder, only from marketplaces in the repo's `guard.pluginMarketplaces` (others are
+   skipped with a line). Plugins already there at the marketplace's version are left alone. A failed install is
+   reported in the output and the tree is still created: pass that line on in your report.
 
    Use full model ids (`claude-opus-5-5`, `claude-sonnet-5`); some accounts reject the bare
    `sonnet` alias. The script prints progress on stderr and the worktree path on stdout. It focuses

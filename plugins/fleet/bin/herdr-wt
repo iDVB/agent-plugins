@@ -1,5 +1,5 @@
 #!/bin/zsh
-# herdr-wt <name> [--kind claude|codex|...] [--base REF] [--loadout L] [--no-agent] [--install] [-- agent-args...]
+# herdr-wt <name> [--kind claude|codex|...] [--base REF] [--loadout L] [--no-agent] [--install] [--no-plugins] [-- agent-args...]
 # herdr-wt rm <name> [--force] [--keep-branch] [--yes]
 # herdr-wt ls
 # herdr-wt menu
@@ -18,7 +18,13 @@
 #          Anything after `--` is passed to the agent, e.g. `-- --model claude-sonnet-5`.
 #          --loadout <l> binds the tree to loadout <l> (`.fleet/loadout.json` in the new tree; `a+b`
 #          stacks add-ons). A claude agent in a tree with a binding starts on it (`loadout compile`), and
-#          the pane reports `loadout=<l>` as a Herdr token for the tab bar ($loadout).
+#          the pane reports `loadout=<l>` as a Herdr token for the tab bar ($loadout). With no binding, a
+#          claude agent starts on the `coordinator` loadout (the tree is not bound to it, so agents that
+#          coordinator starts stay on base); --loadout still wins.
+#          Plugins (claude trees): before the agent starts, the account's base plugins (base floor + user
+#          `always`) are installed at local scope in the tree, from marketplaces in the repo's
+#          guard.pluginMarketplaces only (scripts/tree-plugins.mjs). Already current: nothing runs. A failed
+#          install is reported and the tree is still created. --no-plugins skips the step.
 #          The agent is named after the branch (lowercased, max 32 chars), the same as the
 #          workspace label; a claude agent also gets `--name` with it (unless the args set
 #          one), so tab, Herdr name and session name (SendMessage) are one word.
@@ -36,7 +42,7 @@ usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "$script_path" | sed 's/^
 die() { echo "herdr-wt: $*" >&2; exit 1; }
 note() { echo "herdr-wt: $*" >&2; }
 
-mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0; loadout=""
+mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0; loadout=""; plugins=1
 force=0; keep_branch=0; yes=0
 typeset -a agent_args; agent_args=()
 [[ "${1:-}" == "rm" || "${1:-}" == "ls" || "${1:-}" == "menu" ]] && { mode="$1"; shift; }
@@ -48,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     --no-agent) start_agent=0; shift ;;
     --install) run_install=1; shift ;;
     --no-install) shift ;;
+    --no-plugins) plugins=0; shift ;;
     --force) force=1; shift ;;
     --keep-branch) keep_branch=1; shift ;;
     --yes|-y) yes=1; shift ;;
@@ -282,6 +289,11 @@ if [[ -n "$loadout" ]]; then
   note "tree bound to loadout $loadout ($bind_file)"
 fi
 
+# 1c. Plugins: the account's base plugins at local scope, before any agent starts here (#350). Never fatal.
+if [[ "$kind" == claude ]] && (( plugins )); then
+  node "${script_path:A:h}/../scripts/tree-plugins.mjs" --cwd "$wt_path" || note "plugin step failed; carrying on without it"
+fi
+
 # 2. Herdr workspace: open returns the existing one when it is already open.
 out=$(herdr worktree open --cwd "$main_root" --path "$wt_path" --label "$branch" --focus)
 ws_id=$(jq -r '.result.workspace.workspace_id // empty' <<<"$out")
@@ -345,13 +357,25 @@ if (( start_agent )); then
   if [[ "$kind" == claude ]] && (( ! ${agent_args[(I)(--name|-n|--name=*)]} )); then
     extra=(--name "$agent_name" "${extra[@]}")
   fi
-  # A bound tree starts its claude agent on the loadout: compiled flags go in front of the caller's.
-  lo_name=""
-  if [[ "$kind" == claude && -f "$bind_file" ]]; then
+  # A bound tree starts its claude agent on its binding; an unbound one on `coordinator`, without binding the tree
+  # (agents it starts stay on base). Compiled flags go in front of the caller's.
+  lo_name=""; lo_json=""
+  if [[ "$kind" == claude ]]; then
+    owned=""
     for a in "${agent_args[@]}"; do
-      [[ "$a" == (--settings|--mcp-config|--chrome|--no-chrome)(|=*) ]] && die "$a: the tree's loadout sets this; change the loadout instead"
+      [[ "$a" == (--settings|--mcp-config|--chrome|--no-chrome)(|=*) ]] && { owned="$a"; break; }
     done
-    lo_json=$("$loadout_bin" compile --cwd "$wt_path" --name "$agent_name" --format json) || die "loadout compile failed in $wt_path"
+    if [[ -f "$bind_file" ]]; then
+      [[ -n "$owned" ]] && die "$owned: the tree's loadout sets this; change the loadout instead"
+      lo_json=$("$loadout_bin" compile --cwd "$wt_path" --name "$agent_name" --format json) || die "loadout compile failed in $wt_path"
+    elif [[ -n "$owned" ]]; then
+      note "$owned passed: starting without the default coordinator loadout"
+    else
+      lo_json=$("$loadout_bin" compile coordinator --cwd "$wt_path" --name "$agent_name" --format json) \
+        || { note "loadout compile failed for coordinator in $wt_path; starting without a loadout"; lo_json=""; }
+    fi
+  fi
+  if [[ -n "$lo_json" ]]; then
     lo_name=$(jq -r '.[1] | fromjson | .env.FLEET_LOADOUT' <<<"$lo_json")
     typeset -a lo_args; lo_args=("${(@f)$(jq -r '.[]' <<<"$lo_json")}")
     extra=("${lo_args[@]}" "${extra[@]}")

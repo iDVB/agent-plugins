@@ -70,13 +70,41 @@ describe('herdr-wt --loadout', { skip: !hasZsh && 'needs zsh and jq' }, () => {
     assert.match(r.stderr, /started on loadout base\+browser/)
   })
 
-  it('an unbound tree starts claude as before, with no loadout flags or token', () => {
+  it('an unbound tree starts its first claude agent on coordinator without binding the tree (#350)', () => {
     const t = setup()
     const r = t.run('plain')
     assert.equal(r.status, 0, r.stderr)
+    assert.ok(!existsSync(join(t.root, 'repo-plain', '.fleet', 'loadout.json')), 'the tree stays unbound')
     const start = t.calls().find((c) => c.startsWith('agent start'))
-    assert.equal(start, 'agent start feat-plain --kind claude --pane w1:p1 -- --name feat-plain')
+    assert.match(start, /^agent start feat-plain --kind claude --pane w1:p1 -- --settings \{"env":\{"[A-Z_]+":"coordinator"/)
+    assert.match(start, / --name feat-plain$/)
+    assert.ok(t.calls().includes('pane report-metadata w1:p1 --source fleet-loadout --token loadout=coordinator'))
+    assert.match(r.stderr, /started on loadout coordinator/)
+  })
+
+  it('an explicit --loadout wins over the coordinator default', () => {
+    const t = setup()
+    const r = t.run('lean', '--loadout', 'base')
+    assert.equal(r.status, 0, r.stderr)
+    assert.ok(t.calls().includes('pane report-metadata w1:p1 --source fleet-loadout --token loadout=base'))
+  })
+
+  it('an unbound tree whose caller passes --settings starts plain, without the default loadout', () => {
+    const t = setup()
+    const r = t.run('own', '--', '--settings', '{}')
+    assert.equal(r.status, 0, r.stderr)
+    const start = t.calls().find((c) => c.startsWith('agent start'))
+    assert.equal(start, 'agent start feat-own --kind claude --pane w1:p1 -- --name feat-own --settings {}')
     assert.ok(!t.calls().some((c) => c.startsWith('pane report-metadata')))
+    assert.match(r.stderr, /--settings passed: starting without the default coordinator loadout/)
+  })
+
+  it('a codex tree gets no loadout and no plugin step', () => {
+    const t = setup()
+    const r = t.run('cx', '--kind', 'codex')
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(t.calls().find((c) => c.startsWith('agent start')), 'agent start feat-cx --kind codex --pane w1:p1')
+    assert.doesNotMatch(r.stderr, /plugins:/)
   })
 
   it('refuses a malformed loadout name and flags the loadout owns', () => {
