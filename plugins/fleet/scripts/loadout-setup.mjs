@@ -163,8 +163,7 @@ export async function setup({ positional, opts, ctx }) {
         : 'older than this fleet'
       : 'missing'
     // Imported here, not at the top: the launcher imports loadout.mjs, so a static import would be a cycle.
-    const { findFleet } = await import(pathToFileURL(LAUNCHER_SRC).href)
-    const fleet = findFleet({ cwd: ctx.cwd ?? process.cwd(), env, home })
+    const { launcherLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
     const state = has
       ? addBlock(text, blk).changed
         ? 'set up (block differs; write updates it)'
@@ -177,7 +176,7 @@ export async function setup({ positional, opts, ctx }) {
         `shell: ${shell} · rc: ${rc}`,
         `rc: ${state}`,
         `launcher: ${lp.abs} (${copy})`,
-        `fleet here: ${fleet ? `${fleet.root} (${fleet.from})` : 'not found; claude would start plain'}`,
+        launcherLine({ cwd: ctx.cwd ?? process.cwd(), env, home }),
       ].join('\n'),
     )
     return 0

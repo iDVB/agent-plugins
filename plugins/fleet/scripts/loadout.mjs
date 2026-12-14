@@ -25,11 +25,11 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
-import { catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, toolForm, withoutTree } from './loadout-compile.mjs'
+import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
-import { setup } from './loadout-setup.mjs'
+import { LAUNCHER_SRC, setup } from './loadout-setup.mjs'
 
 export const COMMANDS = {}
 
@@ -72,7 +72,7 @@ export function sessionOf(opts) {
 
 // ---------- show ----------
 
-export function showText(r, { why = false } = {}) {
+export function showText(r, { why = false, inv = null } = {}) {
   const lines = [`loadout ${r.name} (chosen by ${r.chosenBy}${r.role ? `; role ${r.role}` : ''})`]
   if (r.chain.length) lines.push(`chain: ${['base', ...r.chain].join(' → ')}`)
   for (const kind of KINDS) {
@@ -89,6 +89,10 @@ export function showText(r, { why = false } = {}) {
   if (r.spawn.length) lines.push(`may start: ${r.spawn.join(', ')}`)
   if (r.zones?.length) lines.push(`zones: ${r.zones.join(', ')}`)
   if (why && r.account) lines.push(accountLine(r.account))
+  const always = why ? alwaysOnLine(inv) : null
+  if (always) lines.push(always)
+  const missing = why ? userSkillsNotHere(r, inv) : []
+  if (missing.length) lines.push(`not in this tree (user layer, no warning): ${missing.join(', ')}`)
   for (const w of r.warnings) lines.push(`warning: ${w}`)
   for (const e of r.errors) lines.push(`error: ${e}`)
   return lines.join('\n')
@@ -99,7 +103,12 @@ COMMANDS.show = ({ opts, ctx }) => {
   if (opts.flags.has('json')) {
     const { ops, ...rest } = r
     ctx.out(JSON.stringify(rest, null, 2))
-  } else ctx.out(showText(r, { why: opts.flags.has('why') }))
+  } else {
+    const why = opts.flags.has('why')
+    // --why names what no loadout switches, from the cached inventory (never probes)
+    const inv = why ? (ctx.showInventory ?? (() => cachedInventory({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home })))() : null
+    ctx.out(showText(r, { why, inv }))
+  }
   return r.errors.length ? 1 : 0
 }
 
@@ -158,7 +167,17 @@ export function configDirLine(ctx) {
   return `claude config dir: ${claudeConfigDir({ home: ctx.home, configDir: set })} (${set ? 'CLAUDE_CONFIG_DIR' : 'default'})`
 }
 
-COMMANDS.doctor = ({ ctx }) => {
+/** Which fleet the launcher would use here and why (#313); imported late: the launcher imports this file. */
+async function launcherHere(ctx) {
+  try {
+    const { launcherLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
+    return launcherLine({ cwd: ctx.cwd ?? process.cwd(), env: ctx.env ?? process.env, home: ctx.home })
+  } catch (e) {
+    return `launcher here: unknown (${e.message.split('\n')[0]})`
+  }
+}
+
+COMMANDS.doctor = async ({ ctx }) => {
   const loaded = loadLayers(ctx)
   const trust = trustFor(ctx)
   const { errors, warnings } = doctorConfig(loaded, { mcpJson: ctx.readMcpJson?.() ?? null })
@@ -168,6 +187,7 @@ COMMANDS.doctor = ({ ctx }) => {
     `loadouts: ${['base', ...loaded.defs.keys()].join(', ')}`,
     configDirLine(ctx),
     accountLine(loaded.account),
+    await (ctx.launcherHere ?? launcherHere)(ctx),
     ...[...errors, ...extra.errors].map((e) => `error: ${e}`),
     ...[...warnings, ...extra.warnings].map((w) => `warning: ${w}`),
     ...(extra.notes ?? []),
@@ -424,13 +444,21 @@ export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
   const notes = []
   if (!inv) return { errors, warnings, notes: ['inventory: none cached; run `loadout inventory` for the inventory checks'] }
   const patterns = { plugins: [], skills: [], mcp: [] }
-  const collect = (patch) => {
+  // skill names the user layer gives are shared by every tree: one this tree lacks is a note, not a warning (#312)
+  const userSkills = new Set()
+  const collect = (patch, user = false) => {
     for (const key of ['add', 'trim', 'never', 'floor'])
-      for (const [kind, items] of Object.entries(patch?.[key] ?? {})) if (patterns[kind] && Array.isArray(items)) for (const x of items) patterns[kind].push(String(x).split('=')[0])
+      for (const [kind, items] of Object.entries(patch?.[key] ?? {}))
+        if (patterns[kind] && Array.isArray(items))
+          for (const x of items) {
+            const name = String(x).split('=')[0]
+            if (user && kind === 'skills') userSkills.add(name)
+            else patterns[kind].push(name)
+          }
   }
-  for (const l of Object.values(loaded.layers)) {
-    collect(l)
-    collect(l.always)
+  for (const [layer, l] of Object.entries(loaded.layers)) {
+    collect(l, layer === 'user')
+    collect(l.always, layer === 'user')
   }
   for (const { def } of loaded.defs.values()) collect(def)
   const catalog = { plugins: {}, mcp: {} }
@@ -439,18 +467,23 @@ export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
     Object.assign(catalog.mcp, loaded.layers[l].catalog?.mcp ?? {})
   }
   const plugins = new Map()
-  for (const p of [...(inv.installed ?? []), ...inv.plugins]) if (p.id && !p.id.endsWith('@builtin')) plugins.set(p.id, p)
+  for (const p of [...(inv.installed ?? []), ...inv.plugins]) if (p.id && pluginOrigin(p.id) !== 'built-in') plugins.set(p.id, p)
   const pluginNames = new Set([...plugins.values()].map((p) => p.name))
-  const mentioned = (kind, name) => patterns[kind].some((p) => matches(p, name))
+  const mentioned = (kind, name) => patterns[kind].some((p) => matches(p, name)) || (kind === 'skills' && [...userSkills].some((p) => matches(p, name)))
   const own = inv.skills.filter((s) => !(s.includes(':') && pluginNames.has(s.split(':')[0])))
   const unSkills = own.filter((s) => !mentioned('skills', s))
   const viaCatalog = (p) => Object.entries(catalog.plugins).some(([n, id]) => id === p.id && mentioned('plugins', n))
   const unPlugins = [...plugins.values()].filter((p) => !mentioned('plugins', p.name) && !mentioned('plugins', p.id) && !viaCatalog(p))
   const unServers = inv.mcp.filter((m) => m.source !== 'plugin' && m.status !== 'disabled' && !Object.values(catalog.mcp).some((e) => e?.match?.name === m.name || e?.mcpJson === m.name))
   if (unSkills.length) notes.push(`unclassified skills (off in every loadout until one adds them): ${unSkills.join(', ')}`)
-  if (unPlugins.length) notes.push(`unclassified plugins (off unless added): ${unPlugins.map((p) => p.id).join(', ')}`)
+  if (unPlugins.length) notes.push(`unclassified plugins (off unless added): ${unPlugins.map((p) => (pluginOrigin(p.id) === 'account-synced' ? `${p.id} (account-synced)` : p.id)).join(', ')}`)
+  const always = alwaysOnLine(inv)
+  if (always) notes.push(always)
   if (unServers.length) notes.push(`unclassified servers (blocked unless a catalog entry matches them): ${unServers.map((m) => m.name).join(', ')}`)
-  for (const s of new Set(patterns.skills)) if (!s.includes('*') && !(s.includes(':') && pluginNames.has(s.split(':')[0])) && !inv.skills.includes(s)) warnings.push(`skill "${s}" matches no skill on this path`)
+  const missingSkill = (s) => !s.includes('*') && !(s.includes(':') && pluginNames.has(s.split(':')[0])) && !inv.skills.includes(s)
+  for (const s of new Set(patterns.skills)) if (missingSkill(s)) warnings.push(`skill "${s}" matches no skill on this path`)
+  const userOnly = [...userSkills].filter((s) => !patterns.skills.includes(s) && missingSkill(s))
+  if (userOnly.length) notes.push(`not in this tree (user layer, no warning): ${userOnly.join(', ')}`)
   for (const p of new Set(patterns.plugins)) {
     const id = catalog.plugins[p] ?? (p.includes('@') ? p : null)
     if (!p.includes('*') && !(id ? plugins.has(id) : pluginNames.has(p))) warnings.push(`plugin "${p}" is not installed`)

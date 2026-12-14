@@ -61,7 +61,7 @@ export function parseProbe(stdout) {
 }
 
 /**
- * `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json` → [{ id, name, path }] (the entry for this path,
+ * `${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json` → [{ id, name, path, here }] (the entry for this path,
  * else user scope). The config dir follows the account the shell picked (#285).
  */
 export function installedPlugins({ home = homedir(), cwd = process.cwd(), configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
@@ -74,8 +74,10 @@ export function installedPlugins({ home = homedir(), cwd = process.cwd(), config
   const root = treeRoot(cwd)
   return Object.entries(data?.plugins ?? {}).map(([id, entries]) => {
     const list = Array.isArray(entries) ? entries : []
-    const e = list.find((x) => x.projectPath && root && x.projectPath === root) ?? list.find((x) => x.scope === 'user') ?? list[0] ?? {}
-    return { id, name: id.split('@')[0], path: e.installPath ?? null }
+    const mine = list.find((x) => x.projectPath && root && x.projectPath === root) ?? list.find((x) => !x.projectPath && x.scope === 'user')
+    const e = mine ?? list[0] ?? {}
+    // here: installed for this tree or at user scope; false when only other folders have it (#313)
+    return { id, name: id.split('@')[0], path: e.installPath ?? null, here: Boolean(mine) }
   })
 }
 

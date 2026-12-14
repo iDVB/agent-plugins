@@ -126,7 +126,9 @@ export function expandHome(p, home, base = home) {
   return resolve(base, s)
 }
 
-/** Keys an `accounts` entry takes besides the user layer's own. */
+const launchOk = (v) => v === undefined || v === 'installed-here' || v === 'all'
+
+/** Keys an `accounts` entry takes besides the user layer's own (and `launch`, #313, which the launcher reads). */
 export const ACCOUNT_KEYS = ['dir', 'extraSettings']
 
 /**
@@ -139,13 +141,16 @@ export function pickAccount(loadouts, { home, configDir, errors = [], file = 'us
   const fleetDir = join(home, '.config', 'fleet')
   const defaultDir = expandHome('~/.claude', home)
   const dir = configDir ? expandHome(configDir, home, process.cwd()) : defaultDir
-  const { accounts, ...top } = obj(loadouts)
+  // `launch` (#313) is read by the launcher itself, never a layer key
+  const { accounts, launch: topLaunch, ...top } = obj(loadouts)
   if (accounts !== undefined && (!accounts || typeof accounts !== 'object' || Array.isArray(accounts))) errors.push(`${file}: loadouts.accounts must be an object keyed by Claude config dir`)
   const entries = Object.entries(obj(accounts))
   for (const [k, e] of entries) {
     if (!e || typeof e !== 'object' || Array.isArray(e)) errors.push(`${file}: loadouts.accounts["${k}"] must be an object`)
     for (const key of ACCOUNT_KEYS) if (obj(e)[key] !== undefined && (typeof e[key] !== 'string' || !e[key])) errors.push(`${file}: loadouts.accounts["${k}"].${key}: a path`)
+    if (!launchOk(obj(e).launch)) errors.push(`${file}: loadouts.accounts["${k}"].launch: "installed-here" or "all"`)
   }
+  if (!launchOk(topLaunch)) errors.push(`${file}: loadouts.launch: "installed-here" or "all"`)
   const hit = entries.find(([k]) => expandHome(k, home) === dir)
   if (dir === defaultDir) {
     if (hit) errors.push(`${file}: loadouts.accounts["${hit[0]}"] is the default config dir, which uses the top-level loadouts keys; move them there`)
@@ -153,7 +158,7 @@ export function pickAccount(loadouts, { home, configDir, errors = [], file = 'us
   }
   if (!hit) return { layer: {}, configDir: dir, source: 'none', key: null, dir: null, extraSettings: null }
   const [key, entry] = hit
-  const { dir: d, extraSettings: x, ...layer } = obj(entry)
+  const { dir: d, extraSettings: x, launch: _launch, ...layer } = obj(entry)
   const path = (v) => (typeof v === 'string' && v ? expandHome(v, home, fleetDir) : null)
   return { layer, configDir: dir, source: 'account', key, dir: path(d), extraSettings: path(x) }
 }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { checkoutFleet, findFleet, installedFleet, main as launch } from '../bin/fleet-claude.mjs'
+import { checkoutFleet, findFleet, installedFleet, launchSetting, launcherLine, main as launch } from '../bin/fleet-claude.mjs'
 import {
   BEGIN,
   END,
@@ -25,7 +25,13 @@ const fakeFleet = (root) => {
   writeFileSync(join(root, '.claude-plugin', 'plugin.json'), '{"name":"fleet"}')
   return root
 }
-const registry = (home, plugins) => {
+// launch "all" (#313): these tests are about the lookup itself, so a user-scope install counts unless a test says not
+const launchConfig = (home, loadouts) => {
+  mkdirSync(join(home, '.config', 'fleet'), { recursive: true })
+  writeFileSync(join(home, '.config', 'fleet', 'config.json'), JSON.stringify({ loadouts }))
+}
+const registry = (home, plugins, { launch = 'all' } = {}) => {
+  if (launch) launchConfig(home, { launch })
   mkdirSync(join(home, '.claude', 'plugins'), { recursive: true })
   writeFileSync(
     join(home, '.claude', 'plugins', 'installed_plugins.json'),
@@ -60,7 +66,49 @@ describe('launcher lookup', () => {
       join(cfg, 'plugins', 'installed_plugins.json'),
       JSON.stringify({ plugins: { 'fleet@x': [{ installPath: p, version: '1.0.0' }] } }),
     )
+    // another account: its own entry's launch decides; none means installed-here
+    assert.equal(installedFleet({ CLAUDE_CONFIG_DIR: cfg }, home), null)
+    launchConfig(home, { accounts: { [cfg]: { launch: 'all' } } })
     assert.equal(installedFleet({ CLAUDE_CONFIG_DIR: cfg }, home), p)
+  })
+
+  it('doctor says which fleet the launcher uses here (#313)', async () => {
+    const home = tmp()
+    const tree = join(home, 'tree')
+    mkdirSync(tree, { recursive: true })
+    registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0', scope: 'user' }] }, { launch: null })
+    const out = []
+    await main(['doctor'], { cwd: tree, home, env: {}, out: (s) => out.push(s), err: () => {}, doctorInventory: () => ({ errors: [], warnings: [], notes: [] }) })
+    assert.match(out.join('\n'), /^launcher here: plain claude \(.*a user-scope install is ignored\) · launch: installed-here \(default\)$/m)
+  })
+
+  it('a user-scope install alone starts no loadout unless launch is "all" (#313)', () => {
+    const home = tmp()
+    const user = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.27.0'))
+    const local = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.20.0'))
+    const tree = join(home, 'tree')
+    const other = join(home, 'other')
+    mkdirSync(tree, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    const plugins = {
+      'fleet@m': [
+        { installPath: user, version: '0.27.0', scope: 'user' },
+        { installPath: local, version: '0.20.0', scope: 'local', projectPath: tree },
+      ],
+    }
+    registry(home, plugins, { launch: null })
+    assert.deepEqual(launchSetting({}, home), { value: 'installed-here', source: 'default' })
+    assert.equal(installedFleet({}, home, other), null)
+    assert.equal(installedFleet({}, home, tree), local)
+    assert.match(launcherLine({ cwd: other, env: {}, home }), /^launcher here: plain claude \(no checkout, no fleet installed for this folder; a user-scope install is ignored\) · launch: installed-here \(default\)$/)
+    assert.match(launcherLine({ cwd: tree, env: {}, home }), /\(local install for .*tree\) · launch: installed-here/)
+    launchConfig(home, { launch: 'all' })
+    assert.equal(installedFleet({}, home, other), user)
+    assert.equal(installedFleet({}, home, tree), user)
+    assert.match(launcherLine({ cwd: other, env: {}, home }), /\(user-scope install\) · launch: all \(loadouts\.launch\)$/)
+    launchConfig(home, { launch: 'everywhere' })
+    assert.equal(installedFleet({}, home, other), null)
+    assert.match(launchSetting({}, home).source, /"everywhere" is not installed-here or all/)
   })
 
   it("never uses another folder's project or local install", () => {

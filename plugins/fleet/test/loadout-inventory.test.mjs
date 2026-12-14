@@ -14,7 +14,16 @@ function writeInstalled(dir, version) {
 test('installedPlugins reads ~/.claude when no config dir is set (#285)', () => {
   const home = mkdtempSync(join(tmpdir(), 'inv-'))
   writeInstalled(join(home, '.claude'), 'personal')
-  assert.deepEqual(installedPlugins({ home, cwd: home, configDir: '' }), [{ id: 'fleet@idvb', name: 'fleet', path: '/cache/fleet/personal' }])
+  assert.deepEqual(installedPlugins({ home, cwd: home, configDir: '' }), [{ id: 'fleet@idvb', name: 'fleet', path: '/cache/fleet/personal', here: true }])
+})
+
+test('installedPlugins marks an install for another folder only as not here (#313)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'inv-'))
+  const tree = join(home, 'tree')
+  mkdirSync(join(home, '.claude', 'plugins'), { recursive: true })
+  const plugins = { 'x@m': [{ scope: 'local', projectPath: join(home, 'other'), installPath: '/cache/x' }] }
+  writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins }))
+  assert.equal(installedPlugins({ home, cwd: tree, configDir: '' })[0].here, false)
 })
 
 test('installedPlugins follows CLAUDE_CONFIG_DIR for another account (#285)', () => {

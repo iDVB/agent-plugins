@@ -27,6 +27,28 @@ const expandEnv = (s, env) => s.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k
 const hasVar = (s) => /\$\{[A-Za-z_]/.test(s)
 const home = (p) => (p.startsWith('~/') ? join(homedir(), p.slice(2)) : p)
 
+/**
+ * Where a plugin came from, by its id: `@builtin` ships inside Claude Code (no loadout switches it: the docs don't
+ * confirm `enabledPlugins` reaches built-ins), `@synced` is pushed to the account from claude.ai (no install record;
+ * known only from the inventory probe, switched like an installed plugin), anything else is installed.
+ */
+export const pluginOrigin = (id) => (id?.endsWith('@builtin') ? 'built-in' : id?.endsWith('@synced') ? 'account-synced' : 'installed')
+
+/** True for an item the user layer set (its top level, `always`, or an account entry's): shared by every tree. */
+export const fromUserLayer = (by) => by === 'user' || by === 'user always'
+
+/** The skills the user layer adds that this tree lacks (#312): listed, never warned. */
+export function userSkillsNotHere(r, inv) {
+  if (!inv?.skills?.length) return []
+  return r.items.skills.filter((i) => i.on && fromUserLayer(i.by) && !i.name.includes('*') && !i.name.includes(':') && !inv.skills.includes(i.name)).map((i) => i.name)
+}
+
+/** The line naming the plugins every loadout leaves on (built-ins in the inventory), or null. */
+export function alwaysOnLine(inv) {
+  const ids = [...new Set((inv?.plugins ?? []).map((p) => p.id).filter((id) => pluginOrigin(id) === 'built-in'))]
+  return ids.length ? `always on (built-in, no loadout switches them): ${ids.join(', ')}` : null
+}
+
 /** The servers a plugin ships (`.mcp.json` or `mcpServers` in its manifest), as { name: config }. */
 export function pluginServers(path) {
   if (!path) return {}
@@ -117,16 +139,19 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   for (const [k, v] of Object.entries(r.env)) out[k] = v.value
   settings.env = out
 
-  // plugins: every installed plugin on or off; built-ins left alone
+  // plugins: every installed and account-synced (`@synced`, from the probe) plugin on or off; built-ins left alone
   const known = new Map()
-  for (const p of [...(inv.installed ?? []), ...(inv.plugins ?? [])]) if (p.id && !p.id.endsWith('@builtin')) known.set(p.id, p)
+  for (const p of [...(inv.installed ?? []), ...(inv.plugins ?? [])]) if (p.id && pluginOrigin(p.id) !== 'built-in') known.set(p.id, p)
+  // loaded by the probe here, or installed for this tree or at user scope; an install for other folders only is not
+  const probed = new Set((inv.plugins ?? []).map((p) => p.id))
+  const installedHere = (id) => probed.has(id) || (inv.installed ?? []).some((p) => p.id === id && p.here !== false)
   const idOf = (name) => r.catalog.plugins[name] ?? (name.includes('@') ? name : [...known.values()].find((p) => p.name === name)?.id ?? null)
   const enabled = {}
   for (const id of known.keys()) enabled[id] = false
   const onPlugins = []
   for (const item of r.items.plugins) {
     if (item.name.includes('*')) {
-      for (const p of known.values()) if (matches(item.name, p.name) && itemState(r, 'plugins', p.name).on) enabled[p.id] = true
+      for (const p of known.values()) if (matches(item.name, p.name) && itemState(r, 'plugins', p.name).on && installedHere(p.id)) enabled[p.id] = true
       continue
     }
     const id = idOf(item.name)
@@ -134,7 +159,13 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
       if (item.on) warnings.push(`plugin "${item.name}" is not installed and in no catalog`)
       continue
     }
-    if (item.on && !known.has(id) && known.size) warnings.push(`plugin ${id} is not installed here`)
+    // Never switch on a plugin this folder doesn't have (#313): a `true` in --settings makes Claude Code download a
+    // plugin it has not cached, and that copy can land as a user-scope install that widens the launcher.
+    if (item.on && known.size && !installedHere(id)) {
+      warnings.push(`plugin ${id} is not installed for this folder; left off (install it here to use it)`)
+      if (known.has(id)) enabled[id] = false
+      continue
+    }
     enabled[id] = item.on
   }
   for (const [id, on] of Object.entries(enabled)) if (on) onPlugins.push(known.get(id) ?? { id, name: id.split('@')[0] })
@@ -160,7 +191,10 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
       if (!st.on) skillsOff.push(item.name)
       else if (item.on && item.mode && item.mode !== 'on') warnings.push(`skill "${item.name}" belongs to a plugin: only =off switches one plugin skill`)
       else if (item.on) warnings.push(`skill "${item.name}" belongs to a plugin: it follows its plugin; switch the plugin`)
-    } else if (item.on && inv.skills?.length && !inv.skills.includes(item.name)) warnings.push(`skill "${item.name}" matches no skill on this path`)
+    } else if (item.on && inv.skills?.length && !inv.skills.includes(item.name)) {
+      // the user layer names skills for every tree of an account; one this tree lacks is not a typo (#312)
+      if (!fromUserLayer(item.by)) warnings.push(`skill "${item.name}" matches no skill on this path`)
+    }
     else if (!inv.skills?.includes(item.name)) {
       // not in the inventory (e.g. none cached): still honour what the loadout said explicitly
       if (!item.on) overrides[item.name] = 'off'

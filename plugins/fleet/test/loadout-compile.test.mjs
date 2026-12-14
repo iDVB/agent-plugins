@@ -8,7 +8,7 @@ import { FORBIDDEN_FLAGS, FORBIDDEN_SETTINGS, catalogServerNames, compileClaude,
 import { METRICS_FILE, parseProbe } from '../scripts/loadout-inventory.mjs'
 import { doctorInventory, doctorMcp, main } from '../scripts/loadout.mjs'
 import { loadLayers, resolveLoadout } from '../scripts/loadout-resolve.mjs'
-import { REPO, fixture } from './loadout-resolve.test.mjs'
+import { REPO, USER, fixture } from './loadout-resolve.test.mjs'
 
 const write = (file, value) => {
   mkdirSync(join(file, '..'), { recursive: true })
@@ -110,8 +110,9 @@ describe('Claude compiler', () => {
   it('browser and security add-ons; a connector keeps connectors on', () => {
     const c = compileIn(fixture({ repo: { define: { comms: { add: { mcp: ['mail'] } } } } }), { loadout: 'comms+browser+security' })
     assert.ok(c.args.includes('--chrome'))
-    assert.equal(c.settings.enabledPlugins['claude-security@claude-plugins-official'], true)
-    assert.ok(c.warnings.some((w) => /claude-security@claude-plugins-official is not installed here/.test(w)))
+    // not installed for this folder: never switched on, so the launch can't plant an install (#313)
+    assert.equal(c.settings.enabledPlugins['claude-security@claude-plugins-official'], undefined)
+    assert.ok(c.warnings.some((w) => /claude-security@claude-plugins-official is not installed for this folder; left off/.test(w)))
     assert.equal(c.settings.disableClaudeAiConnectors, undefined)
   })
 
@@ -298,6 +299,63 @@ describe('loadout exec, compile and measure', () => {
     assert.ok(d.notes.some((n) => /unclassified plugins.*extras@market/.test(n)))
     assert.ok(!d.notes.some((n) => /unclassified plugins.*memory-plugin/.test(n)))
     assert.ok(d.warnings.some((w) => /plugin "security" is not installed/.test(w)))
+  })
+
+  it('switches account-synced plugins like installed ones and leaves built-ins alone (#311)', () => {
+    const inv = { ...INV, plugins: [...INV.plugins, { name: 'notes', id: 'notes@synced', path: null }] }
+    const fx = fixture({ user: null, repo: null })
+    const base = compileClaude(resolveLoadout(loadLayers(fx), {}), inv, { env: {} }).settings.enabledPlugins
+    assert.equal(base['notes@synced'], false)
+    assert.ok(!('cc-plugin-x@builtin' in base))
+    const add = compileClaude(resolveLoadout(loadLayers(fx), { add: ['plugins:notes'] }), inv, { env: {} }).settings.enabledPlugins
+    assert.equal(add['notes@synced'], true)
+  })
+
+  it('never switches on a plugin installed only for other folders; one installed here or at user scope is fine (#313)', () => {
+    const fx = fixture({ user: null, repo: null })
+    const inv = { ...INV, installed: [...INV.installed, { name: 'elsewhere', id: 'elsewhere@m', path: '/x', here: false }, { name: 'mine', id: 'mine@m', path: '/y', here: true }] }
+    const c = compileClaude(resolveLoadout(loadLayers(fx), { add: ['plugins:elsewhere', 'plugins:mine'] }), inv, { env: {} })
+    assert.equal(c.settings.enabledPlugins['elsewhere@m'], false)
+    assert.equal(c.settings.enabledPlugins['mine@m'], true)
+    assert.ok(c.warnings.some((w) => /elsewhere@m is not installed for this folder/.test(w)))
+    const star = compileClaude(resolveLoadout(loadLayers(fx), { add: ['plugins:*'] }), inv, { env: {} }).settings.enabledPlugins
+    assert.equal(star['elsewhere@m'], false)
+    assert.equal(star['mine@m'], true)
+  })
+
+  it("a user-layer skill this tree lacks is no launch warning; a tree or loadout name still warns (#312)", async () => {
+    const user = { ...USER, always: { add: { skills: ['whatnow', 'gone-skill'] } } }
+    const fx = fixture({ user, tree: { add: { skills: ['typo-skill'] } } })
+    const c = compileIn(fx)
+    assert.ok(!c.warnings.some((w) => /gone-skill/.test(w)), c.warnings.join('\n'))
+    assert.ok(c.warnings.some((w) => /skill "typo-skill" matches no skill on this path/.test(w)))
+    const d = doctorInventory(loadLayers(fx), INV)
+    assert.ok(!d.warnings.some((w) => /gone-skill/.test(w)), d.warnings.join('\n'))
+    assert.ok(d.warnings.some((w) => /skill "typo-skill" matches no skill/.test(w)))
+    assert.ok(d.notes.includes('not in this tree (user layer, no warning): gone-skill'), d.notes.join('\n'))
+    assert.ok(!d.notes.some((n) => /unclassified skills.*whatnow/.test(n)))
+    const out = []
+    await main(['show', '--why'], { ...fx, showInventory: () => INV, out: (s) => out.push(s), err: () => {} })
+    assert.match(out.join('\n'), /^not in this tree \(user layer, no warning\): gone-skill$/m)
+  })
+
+  it('doctor names built-ins as always on and tags synced plugins (#311)', () => {
+    const inv = { ...INV, plugins: [...INV.plugins, { name: 'notes', id: 'notes@synced', path: null }] }
+    const d = doctorInventory(loadLayers(fixture()), inv)
+    assert.ok(d.notes.includes('always on (built-in, no loadout switches them): cc-plugin-x@builtin'), d.notes.join('\n'))
+    assert.ok(d.notes.some((n) => /unclassified plugins.*notes@synced \(account-synced\)/.test(n)), d.notes.join('\n'))
+    assert.ok(!d.notes.some((n) => /unclassified plugins.*cc-plugin-x/.test(n)))
+  })
+
+  it('show --why lists the built-ins from the cached inventory, and plain show does not (#311)', async () => {
+    const fx = fixture()
+    const run = async (argv) => {
+      const out = []
+      await main(argv, { ...fx, showInventory: () => INV, out: (s) => out.push(s), err: () => {} })
+      return out.join('\n')
+    }
+    assert.match(await run(['show', '--why']), /^always on \(built-in, no loadout switches them\): cc-plugin-x@builtin$/m)
+    assert.doesNotMatch(await run(['show']), /always on/)
   })
 
   it("doctor prints each loadout's FLEET_MCP and flags a match entry no inventory server matches (#258)", () => {

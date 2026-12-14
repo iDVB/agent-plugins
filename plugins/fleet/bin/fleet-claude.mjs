@@ -3,8 +3,8 @@
  * fleet-claude — start Claude Code on the resolved fleet loadout, from a path that never changes (#256).
  *
  * `/fleet:loadout setup` copies this file to a stable place and points a `claude()` shell function at it. At call
- * time it finds fleet (the checkout when run inside one, else the newest fleet@<marketplace> in Claude Code's
- * installed_plugins.json) and runs its `loadout exec -- claude "$@"`. It never fails closed: if fleet can't be found
+ * time it finds fleet (the checkout when run inside one, else the newest fleet@<marketplace> installed for this
+ * folder in Claude Code's installed_plugins.json; a user-scope install only with `launch` "all", #313) and runs its `loadout exec -- claude "$@"`. It never fails closed: if fleet can't be found
  * or the loadout errors before launch, it starts plain `claude` with a one-line warning.
  *
  * `--emit=sh|fish` (#285) is for a shell that already had its own `claude` function (an account shim): instead of
@@ -84,12 +84,48 @@ function inside(dir, root) {
   return d === r || d.startsWith(r.endsWith(sep) ? r : r + sep)
 }
 
+const LAUNCH = ['installed-here', 'all']
+const expandHome = (p, home) => (p === '~' ? home : p.startsWith('~/') ? join(home, p.slice(2)) : resolve(p))
+
 /**
- * The newest fleet@<any marketplace> installed for this folder on this Claude account, or null: a user-scope
- * install, or a project/local install whose project is `cwd` or a folder above it. Another folder's install never
- * counts (it would start a loadout in a repo that has not turned fleet on).
+ * Where the launcher applies on this Claude account (#313), from the user config (`~/.config/fleet/config.json`):
+ * `loadouts.launch` for the default config dir, `loadouts.accounts["<config dir>"].launch` for any other.
+ * `installed-here` (the default): only a checkout or a project/local install for this folder starts a loadout.
+ * `all`: a user-scope install counts too, so every folder of the account starts on one. An install record alone
+ * never widens it: Claude Code can plant a user-scope copy on its own.
+ * @returns {{ value: 'installed-here'|'all', source: string }}
  */
-export function installedFleet(env = process.env, home = homedir(), cwd = process.cwd()) {
+export function launchSetting(env = process.env, home = homedir()) {
+  const file = join(home, '.config', 'fleet', 'config.json')
+  let loadouts
+  try {
+    loadouts = JSON.parse(readFileSync(file, 'utf8'))?.loadouts
+  } catch {
+    return { value: 'installed-here', source: 'default' }
+  }
+  const def = join(home, '.claude')
+  const dir = env.CLAUDE_CONFIG_DIR ? expandHome(env.CLAUDE_CONFIG_DIR, home) : def
+  let raw
+  let where
+  if (dir === def) {
+    raw = loadouts?.launch
+    where = 'loadouts.launch'
+  } else {
+    const hit = Object.entries(loadouts?.accounts ?? {}).find(([k]) => expandHome(k, home) === dir)
+    raw = hit?.[1]?.launch
+    where = hit ? `loadouts.accounts["${hit[0]}"].launch` : null
+  }
+  if (raw === undefined) return { value: 'installed-here', source: 'default' }
+  if (!LAUNCH.includes(raw)) return { value: 'installed-here', source: `default; ${where} "${raw}" is not ${LAUNCH.join(' or ')}` }
+  return { value: raw, source: where }
+}
+
+/**
+ * The newest fleet@<any marketplace> install record for this folder on this Claude account, or null: a project/local
+ * install whose project is `cwd` or a folder above it, or (only with `launch` "all") a user-scope install. Another
+ * folder's install never counts (it would start a loadout in a repo that has not turned fleet on).
+ */
+export function installedFleetEntry(env = process.env, home = homedir(), cwd = process.cwd(), launch = launchSetting(env, home).value) {
   const file = join(
     env.CLAUDE_CONFIG_DIR || join(home, '.claude'),
     'plugins',
@@ -105,9 +141,28 @@ export function installedFleet(env = process.env, home = homedir(), cwd = proces
     .filter(([id]) => id.startsWith('fleet@'))
     .flatMap(([, list]) => (Array.isArray(list) ? list : [list]))
     .filter((e) => e?.installPath && existsSync(join(e.installPath, ENTRY)))
-    .filter((e) => (e.projectPath ? inside(cwd, e.projectPath) : e.scope === 'user' || e.scope === undefined))
-    .sort(newer)
-  return entries[0]?.installPath ?? null
+  const pick = (list) => list.sort(newer)[0] ?? null
+  const here = pick(entries.filter((e) => e.projectPath && inside(cwd, e.projectPath)))
+  const user = pick(entries.filter((e) => !e.projectPath && (e.scope === 'user' || e.scope === undefined)))
+  if (launch === 'all') return pick([here, user].filter(Boolean))
+  return here
+}
+
+/** The install path of installedFleetEntry, or null. */
+export function installedFleet(env = process.env, home = homedir(), cwd = process.cwd(), launch) {
+  return installedFleetEntry(env, home, cwd, launch)?.installPath ?? null
+}
+
+/** One line for `doctor` and `setup status`: which fleet the launcher would use here, and why (#313). */
+export function launcherLine({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  const launch = launchSetting(env, home)
+  const tail = `launch: ${launch.value} (${launch.source})`
+  const co = checkoutFleet(cwd)
+  if (co) return `launcher here: ${co} (checkout) · ${tail}`
+  const e = installedFleetEntry(env, home, cwd, launch.value)
+  if (e) return `launcher here: ${e.installPath} (${e.projectPath ? `${e.scope ?? 'project'} install for ${e.projectPath}` : 'user-scope install'}) · ${tail}`
+  const ignored = launch.value !== 'all' && installedFleetEntry(env, home, cwd, 'all')
+  return `launcher here: plain claude (no checkout, no fleet installed for this folder${ignored ? '; a user-scope install is ignored' : ''}) · ${tail}`
 }
 
 /** Where fleet is for this call: { root, from } or null. */

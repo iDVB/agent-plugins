@@ -232,6 +232,14 @@ describe('loadout resolver', () => {
     assert.ok(!on(r, 'skills').includes('whatnow'))
   })
 
+  it('launch (#313) is the launcher\'s key, not a layer key; a bad value is an error', () => {
+    const ok = loadLayers(fixture({ user: { ...USER, launch: 'all', accounts: { '~/.claude-work': { launch: 'installed-here' } } } }))
+    assert.ok(!ok.errors.some((e) => /launch/.test(e)), ok.errors.join('\n'))
+    const bad = loadLayers(fixture({ user: { ...USER, launch: 'everywhere', accounts: { '~/.claude-work': { launch: 1 } } } }))
+    assert.ok(bad.errors.some((e) => /loadouts\.launch: "installed-here" or "all"/.test(e)))
+    assert.ok(bad.errors.some((e) => /loadouts\.accounts\["~\/\.claude-work"\]\.launch/.test(e)))
+  })
+
   it('accounts entries are checked; one for the default dir is an error (#292)', () => {
     const fx = fixture({ user: { ...USER, accounts: { '~/.claude': { always: {} }, '~/.claude-x': { dir: 3, bogus: 1 } } } })
     assert.ok(resolveIn(fx).errors.some((e) => /accounts\["~\/.claude"\] is the default config dir/.test(e)))
