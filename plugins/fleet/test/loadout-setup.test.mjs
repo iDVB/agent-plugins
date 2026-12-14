@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { checkoutFleet, findFleet, installedFleet, launchSetting, launcherLine, main as launch } from '../bin/fleet-claude.mjs'
+import { checkoutFleet, findFleet, installSkewLine, installedFleet, launchSetting, launcherLine, main as launch } from '../bin/fleet-claude.mjs'
 import {
   BEGIN,
   END,
@@ -112,6 +112,35 @@ describe('launcher lookup', () => {
     launchConfig(home, { launch: 'everywhere' })
     assert.equal(installedFleet({}, home, other), null)
     assert.match(launchSetting({}, home).source, /"everywhere" is not installed-here or all/)
+  })
+
+  it('doctor and setup status flag user-scope and local records at different versions (#307)', async () => {
+    const home = tmp()
+    const tree = join(home, 'tree')
+    const other = join(home, 'other')
+    mkdirSync(tree, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    const user = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.25.0'), '0.25.0')
+    const local = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.29.0'), '0.29.0')
+    registry(home, {
+      'fleet@m': [
+        { installPath: user, version: '0.25.0', scope: 'user' },
+        { installPath: local, version: '0.29.0', scope: 'local', projectPath: tree },
+      ],
+    }, { launch: null })
+    const want = `warning: fleet installs differ: user-scope install 0.25.0 is behind the local install for ${tree} 0.29.0; claude plugin update fleet@m --scope user`
+    assert.equal(installSkewLine({ cwd: tree, env: {}, home }), want)
+    // a folder without its own record still hears about the account's records
+    assert.equal(installSkewLine({ cwd: other, env: {}, home }), want)
+    const out = []
+    await main(['doctor'], { cwd: tree, home, env: {}, out: (s) => out.push(s), err: () => {}, doctorInventory: () => ({ errors: [], warnings: [], notes: [] }) })
+    assert.ok(out.join('\n').split('\n').includes(want))
+    const st = []
+    await main(['setup', 'status', '--shell', 'zsh', '--rc', join(home, 'rc')], { cwd: tree, home, env: { XDG_DATA_HOME: join(home, 'data') }, out: (s) => st.push(s), err: () => {} })
+    assert.match(st.join('\n'), /^launcher here: .*\(local install for .*tree 0\.29\.0\)/m)
+    assert.ok(st.join('\n').split('\n').includes(want))
+    registry(home, { 'fleet@m': [{ installPath: user, version: '0.29.0', scope: 'user' }, { installPath: local, version: '0.29.0', scope: 'local', projectPath: tree }] }, { launch: null })
+    assert.equal(installSkewLine({ cwd: tree, env: {}, home }), null)
   })
 
   it("never uses another folder's project or local install", () => {

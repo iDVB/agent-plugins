@@ -163,7 +163,8 @@ export async function setup({ positional, opts, ctx }) {
         : 'older than this fleet'
       : 'missing'
     // Imported here, not at the top: the launcher imports loadout.mjs, so a static import would be a cycle.
-    const { launcherLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
+    const { launcherLine, installSkewLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
+    const where = { cwd: ctx.cwd ?? process.cwd(), env, home }
     const state = has
       ? addBlock(text, blk).changed
         ? 'set up (block differs; write updates it)'
@@ -176,8 +177,11 @@ export async function setup({ positional, opts, ctx }) {
         `shell: ${shell} · rc: ${rc}`,
         `rc: ${state}`,
         `launcher: ${lp.abs} (${copy})`,
-        launcherLine({ cwd: ctx.cwd ?? process.cwd(), env, home }),
-      ].join('\n'),
+        launcherLine(where),
+        installSkewLine(where),
+      ]
+        .filter(Boolean)
+        .join('\n'),
     )
     return 0
   }

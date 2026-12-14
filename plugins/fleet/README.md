@@ -363,7 +363,19 @@ checkout or in a folder with a project or local install of fleet. `all` lets a u
 every folder of that account starts on a loadout. An install record alone never widens it, since Claude Code can
 add a user-scope copy on its own. `loadout doctor` and `loadout setup status` print `launcher here:` with the fleet
 it would use, its version and why; when a checkout and an install both count, the newer one wins and the line names
-the other (#317). Re-run `loadout setup write` so the launcher copy picks this up.
+the other (#317). When the account's install records sit at different versions (a user-scope copy behind a local
+one, say), both also print `warning: fleet installs differ: …` with the `claude plugin update` that fixes it (#307).
+Re-run `loadout setup write` so the launcher copy picks this up.
+
+**Launch notes (#307).** At launch, `loadout exec` (and so the `claude()` launcher) prints one stderr line for each
+thing the loadout drops that the repo itself turns on: a `.mcp.json` server the repo's `.claude/settings.json` or
+`settings.local.json` enables (`enabledMcpjsonServers` or `enableAllProjectMcpServers`) that the loadout leaves out,
+and a repo skill (`.claude/skills/`) it turns off. Nothing is printed when nothing is dropped, and the lines never
+reach the session. `FLEET_LAUNCH_NOTES=off` in the shell hides them once you've read them.
+
+**Rollout rule (#307).** Switch a new account or repo on in one tree first (a local install there, `launch`
+`installed-here`), start one real session there and check it (`loadout doctor`, the launch notes, the repo's servers
+and skills present), and only then let the launcher cover more (more trees, or `launch: "all"`).
 
 **Account shims and `--settings`.** Claude Code doesn't document what a second `--settings` flag does, so a `claude()`
 account shim that adds its own `--settings` next to fleet's may lose one of them. Point the account's `extraSettings`

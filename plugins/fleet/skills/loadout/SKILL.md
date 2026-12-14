@@ -21,16 +21,11 @@ path). All of it is the person's own shell rc, so nothing is written without the
 
 Another shell than `$SHELL`: add `--shell zsh|bash|fish`. Another rc file: `--rc <file>`.
 
-How it works: `write` copies `bin/fleet-claude.mjs` to `~/.local/share/fleet/` (a path no plugin update moves) and
-adds a `claude()` function that runs it. At each call it finds fleet (the checkout when run inside one, else the
-newest installed `fleet@…`) and runs `loadout exec -- claude "$@"`. If fleet is missing or the loadout fails before
-launch, it starts plain `claude` with a one-line warning. Subcommands (`claude mcp …`, `--version`) pass straight
-through.
+How it works, the `launcher here:` and install-version lines, launch notes and `FLEET_LAUNCH_NOTES=off`:
+`references/launcher.md`.
 
-A `claude` function defined before the block (an account shim) is kept as `__fleet_claude_prev`; fleet launches
-through it, adding only the loadout's env and args, so the shim still picks the account (#285). `loadout doctor`
-names the config dir and its user layer (one per account, #292). A shim's own `--settings` file belongs in the
-account's `extraSettings` (README § Loadouts). Codex and Antigravity: not covered yet (README § Harness support).
+**Rollout rule:** a new account or repo is switched on in one tree first and checked in one real session there before
+the launcher covers more trees or `launch: "all"`. Say so before a first setup on a new account or repo.
 
 If a guard refuses the write, don't try another spelling: give the person the `L setup write --yes` command with its
 absolute path to run themselves.

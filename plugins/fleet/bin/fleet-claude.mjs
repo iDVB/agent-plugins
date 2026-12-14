@@ -213,6 +213,33 @@ export function launcherLine({ cwd = process.cwd(), env = process.env, home = ho
   return `launcher here: plain claude (no checkout, no fleet installed for this folder${ignored ? '; a user-scope install is ignored' : ''}) · ${tail}`
 }
 
+/**
+ * A warning line when this account's fleet install records sit at different versions (#307), or null: the
+ * user-scope record against this folder's project/local one (else the newest project/local record anywhere). A
+ * stale user-scope copy still loads in every folder without its own install, whatever the launcher does.
+ */
+export function installSkewLine({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  const file = join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'plugins', 'installed_plugins.json')
+  let reg
+  try {
+    reg = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+  const all = Object.entries(reg?.plugins ?? {})
+    .filter(([id]) => id.startsWith('fleet@'))
+    .flatMap(([id, list]) => (Array.isArray(list) ? list : [list]).map((e) => e && { ...e, id }))
+    .filter((e) => e?.version)
+  const user = all.filter((e) => !e.projectPath && (e.scope === 'user' || e.scope === undefined)).sort(newer)[0]
+  const locals = all.filter((e) => e.projectPath).sort(newer)
+  const local = locals.find((e) => inside(cwd, e.projectPath)) ?? locals[0]
+  if (!user || !local || cmpVersion(user.version, local.version) === 0) return null
+  const name = (e) => (e.projectPath ? `${e.scope ?? 'project'} install for ${e.projectPath}` : 'user-scope install')
+  const [old, cur] = cmpVersion(user.version, local.version) < 0 ? [user, local] : [local, user]
+  const scope = old.projectPath ? (old.scope ?? 'project') : 'user'
+  return `warning: fleet installs differ: ${name(old)} ${old.version} is behind the ${name(cur)} ${cur.version}; claude plugin update ${old.id} --scope ${scope}${old.projectPath ? ` in ${old.projectPath}` : ''}`
+}
+
 const plainSpawn = (cmd, args, env) => {
   // Claude owns the terminal; the launcher only waits, so it ignores the keyboard signals meant for Claude.
   const ignore = () => {}

@@ -26,6 +26,7 @@ import { pathToFileURL } from 'node:url'
 import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
+import { launchDrops } from './loadout-drops.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
@@ -167,11 +168,15 @@ export function configDirLine(ctx) {
   return `claude config dir: ${claudeConfigDir({ home: ctx.home, configDir: set })} (${set ? 'CLAUDE_CONFIG_DIR' : 'default'})`
 }
 
-/** Which fleet the launcher would use here and why (#313); imported late: the launcher imports this file. */
+/**
+ * Which fleet the launcher would use here and why (#313), plus a warning when the install records' versions differ
+ * (#307); imported late: the launcher imports this file.
+ */
 async function launcherHere(ctx) {
   try {
-    const { launcherLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
-    return launcherLine({ cwd: ctx.cwd ?? process.cwd(), env: ctx.env ?? process.env, home: ctx.home })
+    const { launcherLine, installSkewLine } = await import(pathToFileURL(LAUNCHER_SRC).href)
+    const where = { cwd: ctx.cwd ?? process.cwd(), env: ctx.env ?? process.env, home: ctx.home }
+    return [launcherLine(where), installSkewLine(where)].filter(Boolean).join('\n')
   } catch (e) {
     return `launcher here: unknown (${e.message.split('\n')[0]})`
   }
@@ -275,6 +280,11 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
   if (c.errors.length) {
     for (const e of c.errors) ctx.err(`loadout: error: ${e}`)
     return 1
+  }
+  // #307: one stderr line per thing this loadout drops that the repo turns on (never in the session's context)
+  if (harness === 'claude') {
+    const cwd = ctx.cwd ?? process.cwd()
+    for (const l of launchDrops({ root: treeRoot(cwd), loadout: c.r.name, settings: c.settings, mcpJson: ctx.readMcpJson(), env: ctx.env ?? process.env })) ctx.err(l)
   }
   const spawn = ctx.spawn ?? ((cmd, args, env) => spawnSync(cmd, args, { stdio: 'inherit', env }).status ?? 1)
   return spawn(rest[0], [...c.args, ...rest.slice(1)], { ...process.env, ...c.env })

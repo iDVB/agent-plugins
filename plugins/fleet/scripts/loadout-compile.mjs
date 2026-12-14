@@ -64,7 +64,7 @@ export function pluginServers(path) {
   return out
 }
 
-function allowEntry(cfg, env) {
+export function allowEntry(cfg, env) {
   if (!cfg || typeof cfg !== 'object') return null
   if (cfg.url || cfg.serverUrl) {
     const url = expandEnv(cfg.url ?? cfg.serverUrl, env)
