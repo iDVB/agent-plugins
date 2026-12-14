@@ -827,3 +827,201 @@ test('@ names: one leading @ only; nothing else new is let in', async () => {
     assert.equal(r.json().by, 'board.projects', bad)
   }
 })
+
+// #309: the resolver's single answer wins; a project prefix in the title; board.render writes a structured card's body.
+
+test('resolver: one project in its `projects` list wins over a files map that spans projects (#309)', async () => {
+  const cwd = resolverCheckout(
+    `const [, ...files] = process.argv.slice(2)
+console.log(JSON.stringify({ projects: ['API'], files: Object.fromEntries(files.map((f) => [f, f.startsWith('libs/') ? 'graph-lib' : 'API'])), rule: 'the app that imports the lib' }))
+`,
+    { projects: PROJECTS },
+  )
+  const r = await board(['resolve', '--files', 'apps/api/a.ts,libs/x/y.ts'], fakeGitHub(), { cwd })
+  assert.equal(r.json().project, 'api')
+  assert.deepEqual(r.json().projects, ['api', 'graph-lib'])
+  const gh = fakeGitHub()
+  const f = await board(
+    ['file', '--title', 'T', '--body', 'b', '--files', 'apps/api/a.ts,libs/x/y.ts'],
+    gh,
+    { cwd },
+  )
+  assert.equal(f.code, EXIT.ok)
+  assert.deepEqual([f.json().project, f.json().labels], ['api', ['api']])
+  assert.match(created(gh).body, /Project rule: `the app that imports the lib`/)
+})
+
+test('resolver: several projects (or only a files map) still ask for --project (#309 keeps today’s rule)', async () => {
+  for (const projects of ["['API', 'graph-lib']", '[]']) {
+    const cwd = resolverCheckout(
+      `const [, ...files] = process.argv.slice(2)
+console.log(JSON.stringify({ projects: ${projects}, files: Object.fromEntries(files.map((f) => [f, f.startsWith('libs/') ? 'graph-lib' : 'API'])) }))
+`,
+      { projects: PROJECTS },
+    )
+    const r = await board(['resolve', '--files', 'apps/api/a.ts,libs/x/y.ts'], fakeGitHub(), {
+      cwd,
+    })
+    assert.equal(r.json().project, undefined)
+    await assert.rejects(
+      board(
+        ['file', '--title', 'T', '--body', 'b', '--files', 'apps/api/a.ts,libs/x/y.ts'],
+        fakeGitHub(),
+        {
+          cwd,
+        },
+      ),
+      /span projects api, graph-lib: give --project/,
+    )
+  }
+  // without a resolver, board.projects behaves as before
+  await assert.rejects(
+    board(
+      ['file', '--title', 'T', '--body', 'b', '--files', 'apps/api/a.ts,apps/web/b.ts'],
+      fakeGitHub(),
+      { cwd: checkout({ projects: PROJECTS }) },
+    ),
+    /span projects api, web/,
+  )
+})
+
+test('titlePrefix: the project goes first, before card-field prefixes; duplicates search the bare title (#309)', async () => {
+  const cwd = checkout({
+    projects: PROJECTS,
+    titlePrefix: '[{project}] ',
+    cardFields: { severity: { options: ['broken', 'annoying'], titlePrefix: '({value}) ' } },
+  })
+  const gh = fakeGitHub()
+  const r = await board(
+    [
+      'file',
+      '--title',
+      '[web] Login fails',
+      '--body',
+      'b',
+      '--project',
+      'api',
+      '--severity',
+      'broken',
+    ],
+    gh,
+    { cwd },
+  )
+  assert.equal(r.code, EXIT.ok)
+  assert.equal(created(gh).title, '[api] (broken) Login fails')
+  const search = gh.calls.find((c) => c.args.some((a) => a.startsWith('search/issues')))
+  const q = decodeURIComponent(search.args.find((a) => a.startsWith('search/issues')))
+  assert.match(q, /login fails/)
+  assert.doesNotMatch(q, /api|web|broken/)
+  // no project, no prefix
+  const plain = fakeGitHub()
+  await board(['file', '--title', 'Plain', '--body', 'b', '--label', 'x'], plain, { cwd })
+  assert.equal(created(plain).title, 'Plain')
+})
+
+test('titlePrefix: a bad setting is refused with the key named', async () => {
+  for (const [t, why] of [
+    ['no project', /holding \{project\} once/],
+    ['`{project}` ', /holding \{project\} once/],
+    ['{project} ', /needs text after \{project\}/],
+    [`${'x'.repeat(40)}[{project}]`, /over 40 characters/],
+  ])
+    await assert.rejects(
+      board(['file', '--title', 'T', '--body', 'b', '--label', 'x', '--dry-run'], fakeGitHub(), {
+        cwd: checkout({ titlePrefix: t }),
+      }),
+      why,
+    )
+})
+
+/** A checkout whose board.render is `node render.mjs` running `script`. */
+function renderCheckout(script, board = {}) {
+  const cwd = checkout({ render: { command: ['node', 'render.mjs'], timeoutMs: 2000 }, ...board })
+  writeFileSync(join(cwd, 'render.mjs'), script)
+  return cwd
+}
+
+const RENDER = `import { existsSync } from 'node:fs'
+let input = ''
+process.stdin.on('data', (d) => (input += d)).on('end', () => {
+  const c = JSON.parse(input)
+  if (!existsSync('card.json')) process.exit(9) // runs from the repo root
+  console.log('## What happened\\n\\n' + c.what + '\\n\\n## Steps\\n\\n' + c.steps.map((s, i) => (i + 1) + '. ' + s).join('\\n'))
+})
+`
+
+test('render: the card JSON on stdin, its stdout is the body; extra keys only with board.render (#309)', async () => {
+  const cwd = renderCheckout(RENDER)
+  const card = join(cwd, 'card.json')
+  writeFileSync(
+    card,
+    JSON.stringify({
+      title: 'Blank page',
+      labels: ['web'],
+      what: 'The page is blank.',
+      steps: ['Open it', 'Wait'],
+      filedVia: 'Feedback form',
+      body: 'ignored: the renderer writes the body',
+    }),
+  )
+  const gh = fakeGitHub()
+  const r = await board(['file', '--card', card], gh, { cwd })
+  assert.equal(r.code, EXIT.ok)
+  assert.match(
+    created(gh).body,
+    /^## What happened\n\nThe page is blank\.\n\n## Steps\n\n1\. Open it\n2\. Wait\n\nFiled via Feedback form\n\n<sub>Posted by an agent/,
+  )
+  // a body flag wins over the renderer
+  const flagged = fakeGitHub()
+  await board(['file', '--card', card, '--body', 'Typed body'], flagged, { cwd })
+  assert.match(created(flagged).body, /^Typed body\n/)
+  // without board.render the extra keys are refused
+  const plain = checkout()
+  writeFileSync(join(plain, 'card.json'), JSON.stringify({ title: 't', what: 'x', steps: [] }))
+  await assert.rejects(
+    board(['file', '--card', join(plain, 'card.json')], fakeGitHub(), { cwd: plain }),
+    /keys board doesn't read: what, steps.*set board\.render/,
+  )
+  // known keys must still be strings
+  writeFileSync(card, JSON.stringify({ title: ['t'], what: 'x', labels: ['a'] }))
+  await assert.rejects(
+    board(['file', '--card', card], fakeGitHub(), { cwd }),
+    /title must be a string/,
+  )
+})
+
+test('render: a failure, a timeout, nothing printed or too much is an error and nothing is written', async () => {
+  for (const [script, why] of [
+    [
+      'process.stderr.write("bad card\\n"); process.exit(3)',
+      /board\.render failed \(exit 3: bad card\)/,
+    ],
+    ['setTimeout(() => {}, 10000)', /timed out after 300 ms/],
+    ['console.log("   ")', /printed nothing/],
+    ['process.stdout.write("x".repeat(60001))', /over 60000 characters/],
+  ]) {
+    const cwd = checkout({ render: { command: ['node', 'render.mjs'], timeoutMs: 300 } })
+    writeFileSync(join(cwd, 'render.mjs'), script)
+    writeFileSync(join(cwd, 'card.json'), JSON.stringify({ title: 't', labels: ['a'], what: 'x' }))
+    const gh = fakeGitHub()
+    await assert.rejects(board(['file', '--card', join(cwd, 'card.json')], gh, { cwd }), why)
+    assert.ok(!gh.calls.some((c) => c.args.includes('POST')), 'nothing written')
+  }
+  await assert.rejects(
+    board(['file', '--title', 't', '--body', 'b', '--label', 'a'], fakeGitHub(), {
+      cwd: checkout({ render: { command: [] } }),
+    }),
+    /board\.render\.command is empty/,
+  )
+})
+
+test('render: the rendered body is data like any other; a dry run shows it', async () => {
+  const cwd = renderCheckout(
+    `let i = ''; process.stdin.on('data', (d) => (i += d)).on('end', () => console.log(JSON.parse(i).what + '\\n<!-- note -->'))`,
+  )
+  writeFileSync(join(cwd, 'card.json'), JSON.stringify({ title: 't', labels: ['a'], what: 'Hi' }))
+  const d = await board(['file', '--card', join(cwd, 'card.json'), '--dry-run'], fakeGitHub(), {
+    cwd,
+  })
+  assert.match(d.json().body, /^Hi\n<!-- note -->\n/)
+})

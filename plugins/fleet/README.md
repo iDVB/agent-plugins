@@ -52,6 +52,8 @@ The whole file is in [guard's README](../guard/README.md#configure). fleet uses:
 | `board.addMissingOptions`               | Opt-in (default `false`): `true` lets `board file` and `board init` add a project's missing Project-field option when the writer can edit the board (#294). **Risk:** GitHub's API replaces the field's whole option list; existing options are sent back with their ids, but this is not yet proven on a real board, and a write that drops the ids could clear cards' Project values. Try it on a scratch board first |
 | `board.status`, `board.skipLabels`      | Status key → column name or list (`*`, `On {stage}` for `board land`); labels agents skip in `claim` and `list` (#298) |
 | `board.resolver`                        | A repo command that decides a card's project from changed paths or a page URL (Nx graph, hostnames); contract below (#293) |
+| `board.titlePrefix`                     | The card's project in front of its title, before the card-field prefixes: `"[{project}] "` files `[api] <title>`; the duplicate check and `board list --json` (`titleProject`) strip it (#309) |
+| `board.render`                          | A repo command that writes a structured card's Markdown body: `board file --card` JSON on stdin, the body on stdout; extra card keys are allowed only with it. Contract below (#309) |
 | `branchPrefix`                            | Prefix for `tree new` branches (default `feat-`)                                          |
 | `sweep.repos`                             | Extra repos for `tree sweep` (paths relative to the repo root)                            |
 | `guard.allowSubagentsEnv`                 | Aliases of `FLEET_ALLOW_SUBAGENTS`                                                        |
@@ -70,7 +72,9 @@ and `board file --files` ask it first; `board.projects` stays the fallback.
   object: `{"files": ["apps/api/a.ts"]}` or `{"url": "https://qa.api.example.test/x"}`. Read whichever is easier.
 - **Out:** exit 0 and one JSON object on stdout (the whole output, or its last non-empty line):
   `{"projects": ["api"], "files": {"apps/api/a.ts": "api"}, "stage": "qa"}`. `projects` is required (empty: no
-  project); `files` maps each path to a project or `null` (a path left out counts as `null`, unmatched: it gets the
+  project). **One entry in `projects` is the answer** (#309): `board file --files` uses it even when `files` maps
+  paths to other projects (the map is informative; `rule` says why), and `board resolve` prints it as `project`.
+  With several entries, or names only in `files`, files that span projects still need `--project`. `files` maps each path to a project or `null` (a path left out counts as `null`, unmatched: it gets the
   label rule); `stage` is optional, for a URL. A project is a name or `{"name", "label", "option", "reviewUrl"}`:
   a name in `board.projects` (by name, label or option) uses that entry; any other name is a project whose label and
   Project-field option are the name, so `board file --project <name>` also accepts it.
@@ -87,6 +91,26 @@ and `board file --files` ask it first; `board.projects` stays the fallback.
   line `board: board.resolver failed (<why>); using board.projects` and board answers from `board.projects` (else
   the label rule), as without a resolver. With `"fallback": false` a failure stops the call with exit 2 and
   `board.resolver failed (<why>)` as the reason instead.
+
+#### Board render contract (`board.render`, #309)
+
+A repo whose cards come from a form with fields of its own (steps, a page, a device) supplies a command that writes
+the body. `board file --card f|-` hands it the card; without `board.render` such keys are refused.
+
+```json
+"board": { "render": { "command": ["node", "tools/render-card.mjs"], "timeoutMs": 10000 } }
+```
+
+- **In:** fleet runs `command` (an argv list, or one program as a string) from the repo root, without a shell, with
+  the `--card` JSON on stdin, as given (the keys board reads are still checked: strings, `labels` a list of strings).
+- **Out:** exit 0 and the Markdown body on stdout (trailing space trimmed; not blank; at most 60,000 characters).
+  board adds its own lines after it (Filed via/for, Project rule, card rules, the agent footer).
+- **When:** with `board.render` set, `--card` and no `--body`/`--body-file` (those win); a `body` key in the card
+  goes to the renderer with the rest. Plain `board file --body` never runs it.
+- **Failure is an error:** it can't start, exits non-zero, times out (`timeoutMs`, default 10000, at most 60000),
+  prints nothing or too much → `board.render failed (<why>)`, exit 1, nothing written. No fallback body.
+- **Data:** the rendered body is card text like any other: `board read` fences it and the hidden-content checks
+  read it the same way. In the library the same hook is a `render(card)` function passed to `createBoard`.
 
 #### Board core as a library (#297)
 

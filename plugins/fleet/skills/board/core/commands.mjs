@@ -5,9 +5,14 @@ import {
   cardFieldSettings,
   cardFieldValue,
   filedLine,
+  hasExtraKeys,
+  parseCard,
   prefixedTitle,
+  renderSettings,
+  renderedBody,
   screenshotMarkdown,
   splitTitle,
+  titlePrefixSettings,
 } from './card-rules.mjs'
 import { boardSettings, statusOption } from './config.mjs'
 import { createClient } from './github.mjs'
@@ -36,6 +41,8 @@ export function readBoardConfig(config) {
     settings,
     projects: projectSettings(c.board),
     cardFields: cardFieldSettings(c.board),
+    titlePrefix: titlePrefixSettings(c.board),
+    renderCommand: renderSettings(c.board),
   }
 }
 
@@ -44,11 +51,20 @@ export function readBoardConfig(config) {
  * token); `write` writes issues and comments (an App token, say); `projectWrite` writes the project board, and
  * defaults to `write` on an org-owned board and `read` on a user-owned one (a GitHub App can't write a user's
  * board). `login` is whom the agent footer names (default: the `read` token's user). `warn(line)` gets the
- * non-fatal notes (a missing field or option).
+ * non-fatal notes (a missing field or option). `render(card)` (#309) turns a structured card into its Markdown body
+ * (sync or async; the CLI passes one that runs `board.render`); without it a card with keys of its own is refused.
  */
-export function createBoard({ config, read, write = read, projectWrite, login, warn = () => {} }) {
+export function createBoard({
+  config,
+  read,
+  write = read,
+  projectWrite,
+  login,
+  warn = () => {},
+  render = null,
+}) {
   if (!read) throw new Error('createBoard: a read transport is required')
-  const { config: c, settings, projects, cardFields } = readBoardConfig(config)
+  const { config: c, settings, projects, cardFields, titlePrefix } = readBoardConfig(config)
   let project = null
   const boardWriter = projectWrite ?? {
     rest: (...a) => (project?.ownerType === 'Organization' ? write : read).rest(...a),
@@ -61,6 +77,8 @@ export function createBoard({ config, read, write = read, projectWrite, login, w
     settings,
     projects,
     cardFields,
+    titlePrefix,
+    render,
     client,
     warn,
     async project() {
@@ -215,16 +233,33 @@ export async function setProjectField(board, p, itemId, project) {
 const uniq = (xs) => [...new Set(xs.filter(Boolean))]
 
 /**
+ * The body for a card: `body` when given, else the board's `render` of `card` (#309). A card with keys of its own
+ * needs `render`. The rendered body is data like any other body (the trust checks read it the same way).
+ */
+async function cardBody(board, text, card) {
+  if (card !== undefined && card !== null) {
+    const c = parseCard(card, { extraKeys: Boolean(board.render) })
+    if (text === null || text === undefined) {
+      if (board.render) return renderedBody(await board.render(c))
+      if (hasExtraKeys(c)) throw new Error('a card with keys of its own needs a render function')
+      return c.body ?? null
+    }
+  }
+  return text ?? null
+}
+
+/**
  * Files a card: a new issue on the board in status `status` (default todo). Input:
  *   { title, body, labels?, type?, project? (a board.projects name, or a project object), fields? { severity, kind },
- *     milestone? (title or number), status?, filedVia?, filedFor?, rule?, screenshotUrl?, force?, dryRun? }
+ *     milestone? (title or number), status?, filedVia?, filedFor?, rule?, screenshotUrl?, force?, dryRun?,
+ *     card? (a structured card: without `body`, the board's `render(card)` writes the body, #309) }
+ * With `board.titlePrefix` the card's project name goes in front of the title (#309).
  * A card needs a project or at least one label. Unless `force`, open issues with a like title stop it:
  * { result: 'possible-duplicates', candidates }. Otherwise { result: 'filed', number, url, … } (or 'dry-run').
  */
 export async function fileCard(board, input) {
-  const { title: rawTitle, body: text } = input
+  const { title: rawTitle } = input
   if (!rawTitle) throw new Error('--title is required')
-  if (text === null || text === undefined) throw new Error('--body or --body-file is required')
   const project =
     input.project && typeof input.project === 'object'
       ? input.project
@@ -239,9 +274,13 @@ export async function fileCard(board, input) {
     .filter((f) => f.labelPrefix && !f.titlePrefix)
     .map((f) => `${f.labelPrefix}${f.value}`)
   const fieldOut = Object.fromEntries(fields.map((f) => [f.key, f.value]))
-  // A title-prefix field (#300) writes its value in front of the title; the duplicate check compares bare titles.
-  const title = prefixedTitle(board.cardFields, fieldOut, rawTitle)
-  const bareTitle = splitTitle(board.cardFields, title).title
+  // The project prefix (#309) and title-prefix fields (#300) go in front of the title; the duplicate check compares
+  // bare titles.
+  const title = prefixedTitle(board.cardFields, fieldOut, rawTitle, {
+    titlePrefix: board.titlePrefix,
+    project: project?.name,
+  })
+  const bareTitle = splitTitle(board.cardFields, title, board.titlePrefix).title
   const filedBy = filedLine({ via: input.filedVia, for: input.filedFor })
   const labels = uniq([
     ...(input.labels ?? []),
@@ -250,6 +289,8 @@ export async function fileCard(board, input) {
     ...fieldLabels,
   ])
   if (!labels.length && !project) throw new Error('a card needs a project or a label')
+  const text = await cardBody(board, input.body, input.card)
+  if (text === null) throw new Error('--body or --body-file is required')
   const p = await board.project()
   const status = board.status(p, input.status || 'todo')
   const me = await board.me()

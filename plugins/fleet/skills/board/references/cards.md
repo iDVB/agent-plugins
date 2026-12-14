@@ -44,12 +44,18 @@ Read on demand from the `board` skill. `board --help` lists every command and fl
   the project from changed paths or a page URL, for repos whose projects aren't fixed path patterns (an Nx graph,
   hostnames). `board resolve` and `board file --files` ask it first; it may name projects `board.projects` doesn't
   list (label and option = the name), stop the call for a person (`needsPerson`, exit 2) or give a `rule` that goes
-  in the card as ``Project rule: `…` ``. Names may start with one `@` (`@scope/name`, #300). If it fails, one stderr line and `board.projects` answers (`fallback: false`:
+  in the card as ``Project rule: `…` ``. When its `projects` list names exactly one project, that project wins even if
+  its `files` map spans several (#309). Names may start with one `@` (`@scope/name`, #300). If it fails, one stderr line and `board.projects` answers (`fallback: false`:
   exit 2 instead). The contract (argv
   and stdin in, JSON out, timeout, fallback) is in the fleet README, "Board resolver contract".
 - **Richer `board file` (#210):** `--card f|-` reads the whole card as JSON from a form or tool (`title`, `body`,
   `labels`, `type`, `project`, `severity`, `kind`, `filedVia`, `filedFor`, `status`; flags on the command line
-  win; other keys are refused). `--severity` and `--kind` need `board.cardFields`: `{ "severity": { "field":
+  win; other keys are refused unless `board.render` is set). With `board.render` (#309) the card may carry keys of
+  its own and the repo's command writes the body from it (card JSON on stdin, Markdown on stdout; a failure is an
+  error, never a fallback; `--body` wins); contract in the fleet README, "Board render contract".
+  `board.titlePrefix` (#309, e.g. `"[{project}] "`) puts the card's project in front of its title, before the
+  card-field prefixes; the duplicate check and `board list --json` (bare `title`, the project as `titleProject`)
+  strip it. It holds `{project}` once and needs text after it. `--severity` and `--kind` need `board.cardFields`: `{ "severity": { "field":
 "Severity", "options": ["low", "high"], "labelPrefix": "severity:" } }` sets that single-select field (when the
   board has it) and adds the prefixed label. A board with no such field or labels keeps the value in the title
   instead (#300): `{ "severity": { "options": ["broken", "annoying"], "titlePrefix": "({value}) " } }` makes
@@ -118,6 +124,7 @@ import { createBoard, fetchTransport, fileCard, land } from 'board-core'
 const read = fetchTransport({ token: env.BOARD_TOKEN }) // reads and the trust checks
 const board = createBoard({ config, read, write: read, warn: console.warn }) // config = fleet.config.json as an object
 await fileCard(board, { title, body, project: 'web', fields: { severity: 'high' } }) // or labels: ['web']
+// a structured card (#309): createBoard({ …, render: (card) => markdown }), then fileCard(board, { title, project, card })
 await land(board, { numbers: [42], stage: 'staging', sha })
 ```
 

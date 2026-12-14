@@ -897,3 +897,22 @@ test('cardFields titlePrefix: a bad setting stops every command with the key nam
       new RegExp(`board\\.cardFields\\.severity\\.titlePrefix[\\s\\S]*${why.source}`),
     )
 })
+
+test('titlePrefix: list --json gives the bare title and the project under titleProject (#309)', async () => {
+  const items = [
+    { number: 1, title: '[api] (Broken) Login fails' },
+    { number: 2, title: '(broken) [@acme/web] Order swapped' },
+    { number: 3, title: 'Plain card' },
+  ]
+  const r = await board(['list', '--json'], fakeGitHub({ items }), {
+    cwd: checkout({ ...PREFIX_FIELDS, titlePrefix: '[{project}] ' }),
+  })
+  assert.deepEqual(
+    r.json().items.map((i) => [i.title, i.titleProject ?? null, i.fields ?? null]),
+    [
+      ['Login fails', 'api', { severity: 'broken' }],
+      ['Order swapped', '@acme/web', { severity: 'broken' }],
+      ['Plain card', null, null],
+    ],
+  )
+})

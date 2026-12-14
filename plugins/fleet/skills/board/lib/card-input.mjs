@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { RENDER_MAX, renderedBody } from '../core/card-rules.mjs'
+
 export * from '../core/card-rules.mjs'
 
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp']
@@ -50,4 +52,38 @@ export function uploadScreenshot(board = {}, root, file, { run = spawnSync } = {
   if (!/^https:\/\/[^\s()<>]+$/.test(url ?? ''))
     throw new Error('the screenshot uploader did not print an https URL as its last line')
   return url
+}
+
+/**
+ * Runs `board.render` (#309, settings from renderSettings) on `card`: from the repo root without a shell, the card
+ * JSON on stdin; its stdout is the Markdown body. Any failure (a timeout, a non-zero exit, nothing printed, too
+ * much) is an error, never a fallback to another body.
+ */
+export function runRender(settings, root, card, { run = spawnSync } = {}) {
+  let r
+  try {
+    r = run(settings.argv[0], settings.argv.slice(1), {
+      cwd: root,
+      encoding: 'utf8',
+      input: JSON.stringify(card),
+      timeout: settings.timeoutMs,
+      killSignal: 'SIGKILL',
+      maxBuffer: RENDER_MAX * 4,
+    })
+  } catch (err) {
+    throw new Error(`board.render failed (${err.message})`)
+  }
+  if (r.error?.code === 'ETIMEDOUT' || (r.signal && r.status === null))
+    throw new Error(`board.render failed (timed out after ${settings.timeoutMs} ms)`)
+  if (r.error) throw new Error(`board.render failed (${r.error.message})`)
+  if (r.status !== 0) {
+    const last = String(r.stderr ?? '')
+      .trim()
+      .split('\n')
+      .pop()
+    throw new Error(
+      `board.render failed (exit ${r.status}${last ? `: ${last.slice(0, 200)}` : ''})`,
+    )
+  }
+  return renderedBody(r.stdout)
 }

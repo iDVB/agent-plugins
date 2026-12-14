@@ -232,3 +232,49 @@ test('fetchTransport: errors carry the HTTP status; readBoardConfig checks the c
   assert.throws(() => readBoardConfig({ board: { owner: 'o', number: 1 } }), /no "repo"/)
   assert.equal(readBoardConfig(JSON.stringify(CONFIG)).settings.repo, 'o/r')
 })
+
+test('#309 in the library: render is a function passed in; titlePrefix; one resolver answer is picked', async () => {
+  const { createBoard, fetchTransport, fileCard, resolverAnswer } = await import(
+    join(CORE, 'index.mjs')
+  )
+  const gh = fakeGitHub()
+  const t = fetchTransport({ token: 'test-token', fetch: gh.fetch })
+  const config = { ...CONFIG, board: { ...CONFIG.board, titlePrefix: '[{project}] ' } }
+  const seen = []
+  const board = createBoard({
+    config,
+    read: t,
+    render: async (card) => {
+      seen.push(card)
+      return `What: ${card.what}\n`
+    },
+  })
+  const filed = await fileCard(board, {
+    title: 'Page is blank',
+    project: 'web',
+    card: { title: 'Page is blank', what: 'blank', steps: ['open'] },
+  })
+  assert.equal(filed.result, 'filed')
+  const create = gh.calls.find((c) => c.path === '/repos/o/r/issues')
+  assert.equal(create.body.title, '[web] Page is blank')
+  assert.match(create.body.body, /^What: blank\n\n<sub>Posted by an agent/)
+  assert.deepEqual(seen[0].steps, ['open'])
+
+  const bare = createBoard({ config, read: t })
+  await assert.rejects(
+    fileCard(bare, { title: 'x', project: 'web', card: { title: 'x', what: 'y' } }),
+    /keys board doesn't read: what/,
+  )
+  await assert.rejects(
+    fileCard(createBoard({ config, read: t, render: () => '  ' }), {
+      title: 'x',
+      project: 'web',
+      card: { title: 'x' },
+    }),
+    /printed nothing/,
+  )
+
+  assert.equal(resolverAnswer({ projects: ['a'], files: { 'x.ts': 'a', 'y.ts': 'b' } }).picked, 'a')
+  assert.equal(resolverAnswer({ projects: ['a', 'b'] }).picked, null)
+  assert.equal(resolverAnswer({ projects: [], files: { 'x.ts': 'a' } }).picked, null)
+})
