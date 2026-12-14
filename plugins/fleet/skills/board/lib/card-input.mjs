@@ -9,6 +9,8 @@ import path from 'node:path'
  *     "cardFields": {                                  optional: --severity and --kind
  *       "severity": { "field": "Severity", "options": ["low", "high"], "labelPrefix": "severity:" },
  *       "kind": { "field": "Kind", "options": ["bug", "idea"] }
+ *       // or, on a board with no such field or labels, the value as a title prefix (#300):
+ *       // "severity": { "options": ["broken", "annoying"], "titlePrefix": "({value}) " }
  *     },
  *     "screenshots": { "command": ["node", "tools/upload.mjs"] },   optional: the repo's uploader; gets the
  *                                                  image path as its last argument, prints the image's https URL
@@ -16,20 +18,84 @@ import path from 'node:path'
  *   }
  *
  * A card field sets the board's single-select `field` (when the board has it) and adds `labelPrefix` + value as
- * a label (when set). With `options`, other values are refused.
+ * a label (when set). With `options`, other values are refused. With `titlePrefix` (a template holding `{value}`
+ * once; needs `options`; not with `field` or `labelPrefix`) the value goes in front of the title instead, and the
+ * duplicate check and `board list --json` compare titles without it.
  */
 export const CARD_FIELD_FLAGS = ['severity', 'kind']
+export const TITLE_PREFIX_MAX = 40
+
+function titlePrefixSetting(key, f) {
+  const t = f?.titlePrefix
+  if (t === undefined || t === null) return null
+  const where = `board.cardFields.${key}.titlePrefix`
+  if (typeof t !== 'string' || t.split('{value}').length !== 2 || /[\n\r`]/.test(t))
+    throw new Error(`${where} must be one line holding {value} once, like "({value}) "`)
+  if (t.length > TITLE_PREFIX_MAX)
+    throw new Error(`${where} is over ${TITLE_PREFIX_MAX} characters`)
+  if (f.field || f.labelPrefix)
+    throw new Error(`${where} replaces the field and label: drop field and labelPrefix`)
+  if (![f.options ?? []].flat().length) throw new Error(`${where} needs options`)
+  return t
+}
 
 export function cardFieldSettings(board = {}) {
   const out = {}
-  for (const [key, f] of Object.entries(board.cardFields ?? {}))
+  for (const [key, f] of Object.entries(board.cardFields ?? {})) {
+    const titlePrefix = titlePrefixSetting(key, f)
     out[key] = {
       key,
       field: f?.field ?? null,
       options: [f?.options ?? []].flat().map(String),
       labelPrefix: f?.labelPrefix ?? null,
+      ...(titlePrefix ? { titlePrefix } : {}),
     }
+  }
   return out
+}
+
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** The prefix a title-prefix field puts in front of a title, as a RegExp (any case, any spacing after it). */
+function titlePrefixRegExp(f) {
+  const [before, after] = f.titlePrefix.split('{value}')
+  const values = [...f.options].sort((a, b) => b.length - a.length).map(escapeRe)
+  return new RegExp(
+    `^\\s*${escapeRe(before)}(${values.join('|')})${escapeRe(after.trimEnd())}\\s*`,
+    'i',
+  )
+}
+
+/**
+ * A title without its title-prefix fields' prefixes: { title, values: { key: value } } (the configured spelling).
+ * Without title-prefix fields the title comes back as it is.
+ */
+export function splitTitle(fields, title) {
+  const prefixed = Object.values(fields ?? {}).filter((f) => f.titlePrefix)
+  let rest = String(title ?? '')
+  const values = {}
+  for (let again = true; again;) {
+    again = false
+    for (const f of prefixed) {
+      if (values[f.key] !== undefined) continue
+      const m = titlePrefixRegExp(f).exec(rest)
+      if (!m) continue
+      values[f.key] = f.options.find((o) => o.toLowerCase() === m[1].toLowerCase())
+      rest = rest.slice(m[0].length)
+      again = true
+    }
+  }
+  return { title: prefixed.length ? rest : String(title ?? ''), values }
+}
+
+/** The title `board file` writes: the bare title with each title-prefix field's value (`values`) in front. */
+export function prefixedTitle(fields, values, title) {
+  const prefixed = Object.values(fields ?? {}).filter(
+    (f) => f.titlePrefix && values[f.key] !== undefined,
+  )
+  if (!prefixed.length) return String(title)
+  const bare = splitTitle(fields, title).title
+  return prefixed.map((f) => f.titlePrefix.replace('{value}', () => values[f.key])).join('') + bare
 }
 
 /** The value for a card field, checked against its options (any case; the configured spelling comes back). */

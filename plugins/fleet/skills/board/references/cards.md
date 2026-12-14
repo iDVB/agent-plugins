@@ -44,14 +44,18 @@ Read on demand from the `board` skill. `board --help` lists every command and fl
   the project from changed paths or a page URL, for repos whose projects aren't fixed path patterns (an Nx graph,
   hostnames). `board resolve` and `board file --files` ask it first; it may name projects `board.projects` doesn't
   list (label and option = the name), stop the call for a person (`needsPerson`, exit 2) or give a `rule` that goes
-  in the card as `Project rule: …`. If it fails, one stderr line and `board.projects` answers (`fallback: false`:
+  in the card as ``Project rule: `…` ``. Names may start with one `@` (`@scope/name`, #300). If it fails, one stderr line and `board.projects` answers (`fallback: false`:
   exit 2 instead). The contract (argv
   and stdin in, JSON out, timeout, fallback) is in the fleet README, "Board resolver contract".
 - **Richer `board file` (#210):** `--card f|-` reads the whole card as JSON from a form or tool (`title`, `body`,
   `labels`, `type`, `project`, `severity`, `kind`, `filedVia`, `filedFor`, `status`; flags on the command line
   win; other keys are refused). `--severity` and `--kind` need `board.cardFields`: `{ "severity": { "field":
 "Severity", "options": ["low", "high"], "labelPrefix": "severity:" } }` sets that single-select field (when the
-  board has it) and adds the prefixed label. `--filed-via <name> --filed-for <login>` adds a `Filed via … for @…`
+  board has it) and adds the prefixed label. A board with no such field or labels keeps the value in the title
+  instead (#300): `{ "severity": { "options": ["broken", "annoying"], "titlePrefix": "({value}) " } }` makes
+  `--severity broken` file `(broken) <title>` (a prefix already on the title is replaced), sets no field or label,
+  and the duplicate check and `board list --json` (bare `title`, the value under `fields`) compare titles without
+  it. `titlePrefix` holds `{value}` once, needs `options` and can't go with `field` or `labelPrefix`. `--filed-via <name> --filed-for <login>` adds a `Filed via … for @…`
   line (`land` hands a trusted card back to that login). `board.rules` (a repo path) is the shared card rules text:
   every filed card and `board form` point to it, `board rules` prints it. `--screenshot <img>` runs the repo's uploader, `board.screenshots.command` (an argv list; the image path is added last; it prints the image's https URL last), and embeds that URL; nothing goes to GitHub but the card, and without the key it stops before writing anything. Status `banked` (feedback kept for later)
   matches a Banked, Icebox, Later or Parked column, else Todo.

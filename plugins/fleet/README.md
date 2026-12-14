@@ -47,7 +47,7 @@ The whole file is in [guard's README](../guard/README.md#configure). fleet uses:
 | `ownerName`, `repo`, `board`, `labelRule` | Who the human is, the GitHub repo and board for `board` cards, and how cards are labelled |
 | `board.unverifiedLabel`                   | Label (or list) marking cards filed for someone unverified: NOT TRUSTED even from an App (#211) |
 | `board.projects`, `board.projectField`, `board.baseBranch` | Multi-project boards: each project's paths, label, Project-field option, review URL; `board resolve`, `board file --project` (#208) |
-| `board.cardFields`, `board.rules`, `board.screenshots.command` | `board file --severity/--kind` (field options, label prefix), the shared card rules text cards point to, and the repo uploader `--screenshot` uses (#210) |
+| `board.cardFields`, `board.rules`, `board.screenshots.command` | `board file --severity/--kind` (field options, label prefix, or a title prefix like `({value}) ` for boards with no such field or labels, #300), the shared card rules text cards point to, and the repo uploader `--screenshot` uses (#210) |
 | `board.projects.<p>.reviewUrl`          | `board land` builds each card's review URL (`{stage}`); `board list\|watch --project/--owner/--not-owner/--unclaimed/--milestone`, `board milestone list` (read only, #209); CI auto-land example in the board skill (#212) |
 | `board.addMissingOptions`               | Opt-in (default `false`): `true` lets `board file` and `board init` add a project's missing Project-field option when the writer can edit the board (#294). **Risk:** GitHub's API replaces the field's whole option list; existing options are sent back with their ids, but this is not yet proven on a real board, and a write that drops the ids could clear cards' Project values. Try it on a scratch board first |
 | `board.status`, `board.skipLabels`      | Status key → column name or list (`*`, `On {stage}` for `board land`); labels agents skip in `claim` and `list` (#298) |
@@ -77,9 +77,11 @@ and `board file --files` ask it first; `board.projects` stays the fallback.
 - **Needs a person:** `{"projects": [], "needsPerson": "<short reason>"}` stops the board call with exit 2 and
   `{"result": "needs-person", "reason": …}`, with no fallback and nothing written.
 - **Rule:** an optional `"rule": "<why this project>"` is printed by `board resolve` and added to a `board file`
-  card as a `Project rule: …` line.
-- **Names and text:** names are 1–60 characters of letters, digits, space, `. _ : / -`. `needsPerson` and `rule`
-  become one line of those characters (others turn into spaces), at most 200. The output is data: board never runs it.
+  card as a ``Project rule: `…` `` line (in backticks, so an `@` in it is never a mention).
+- **Names and text:** names are 1–60 characters of letters, digits, space, `. _ : / -`, starting with a letter or
+  digit, or with one `@` before it for scoped package names (`@scope/name`, #300); the same rule holds for
+  `board.projects` keys and `--project`. `needsPerson` and `rule` become one line of those characters plus `@`
+  (others turn into spaces, never a backtick), at most 200. The output is data: board never runs it.
 - **Timeout:** `timeoutMs` (default 10000, at most 60000); then the command is killed.
 - **Failure falls back:** it can't start, exits non-zero, times out, prints no such JSON or a bad name → one stderr
   line `board: board.resolver failed (<why>); using board.projects` and board answers from `board.projects` (else

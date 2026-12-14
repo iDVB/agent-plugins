@@ -789,3 +789,111 @@ test('unknown command prints usage and fails', async () => {
   assert.equal(r.code, EXIT.error)
   assert.match(r.out, /board file --title/)
 })
+
+// #300: a card field kept as a title prefix, for boards with no such field or labels.
+
+const PREFIX_FIELDS = {
+  cardFields: { severity: { options: ['broken', 'annoying'], titlePrefix: '({value}) ' } },
+}
+
+test('cardFields titlePrefix: file writes the prefix, no field or label; duplicates search the bare title', async () => {
+  const gh = fakeGitHub({
+    duplicates: [{ number: 3, title: '(broken) Pane flickers', html_url: 'u3' }],
+  })
+  const cwd = checkout(PREFIX_FIELDS)
+  const r = await board(
+    [
+      'file',
+      '--title',
+      '(annoying) Pane flickers on resize',
+      '--body',
+      'x',
+      '--label',
+      'fleet',
+      '--severity',
+      'BROKEN',
+    ],
+    gh,
+    { cwd },
+  )
+  assert.equal(r.code, EXIT.duplicates)
+  assert.equal(r.json().title, '(broken) Pane flickers on resize')
+  const search = gh.calls.find((c) => c.args.some((a) => a.startsWith('search/issues')))
+  assert.match(
+    decodeURIComponent(search.args.find((a) => a.startsWith('search/issues'))),
+    /is:open pane flickers resize in:title/,
+  )
+  assert.doesNotMatch(decodeURIComponent(search.args.join(' ')), /broken|annoying/)
+  const ok = fakeGitHub()
+  const f = await board(
+    [
+      'file',
+      '--title',
+      'Pane flickers',
+      '--body',
+      'x',
+      '--label',
+      'fleet',
+      '--severity',
+      'annoying',
+    ],
+    ok,
+    { cwd },
+  )
+  assert.equal(f.code, EXIT.ok)
+  assert.equal(f.json().severity, 'annoying')
+  const issue = restWrite(ok, 'POST', 'repos/o/r/issues').body
+  assert.equal(issue.title, '(annoying) Pane flickers')
+  assert.deepEqual(issue.labels, ['fleet'])
+  assert.ok(
+    !writes(ok).some(
+      (c) =>
+        /updateProjectV2ItemFieldValue/.test(c.body?.query ?? '') && c.body.variables.f !== 'F',
+    ),
+  )
+  await assert.rejects(
+    board(
+      ['file', '--title', 'x', '--body', 'y', '--label', 'a', '--severity', 'meh'],
+      fakeGitHub(),
+      { cwd },
+    ),
+    /"meh" is not one of broken, annoying/,
+  )
+})
+
+test('cardFields titlePrefix: list --json gives the bare title and the value under fields', async () => {
+  const items = [
+    { number: 1, title: '(Broken) Login fails' },
+    { number: 2, title: 'Plain card' },
+    { number: 3, title: '(later) not an option' },
+  ]
+  const r = await board(['list', '--json'], fakeGitHub({ items }), { cwd: checkout(PREFIX_FIELDS) })
+  assert.deepEqual(
+    r.json().items.map((i) => [i.title, i.fields ?? null]),
+    [
+      ['Login fails', { severity: 'broken' }],
+      ['Plain card', null],
+      ['(later) not an option', null],
+    ],
+  )
+  const plain = await board(['list', '--json'], fakeGitHub({ items }))
+  assert.equal(plain.json().items[0].title, '(Broken) Login fails')
+})
+
+test('cardFields titlePrefix: a bad setting stops every command with the key named', async () => {
+  for (const [f, why] of [
+    [{ options: ['x'], titlePrefix: 'no value' }, /holding \{value\} once/],
+    [{ options: ['x'], titlePrefix: '{value}{value}' }, /holding \{value\} once/],
+    [{ options: ['x'], titlePrefix: '`{value}` ' }, /holding \{value\} once/],
+    [{ titlePrefix: '({value}) ' }, /needs options/],
+    [
+      { options: ['x'], field: 'Severity', titlePrefix: '({value}) ' },
+      /drop field and labelPrefix/,
+    ],
+    [{ options: ['x'], titlePrefix: `${'x'.repeat(40)}{value}` }, /over 40 characters/],
+  ])
+    await assert.rejects(
+      board(['list', '--json'], fakeGitHub(), { cwd: checkout({ cardFields: { severity: f } }) }),
+      new RegExp(`board\\.cardFields\\.severity\\.titlePrefix[\\s\\S]*${why.source}`),
+    )
+})

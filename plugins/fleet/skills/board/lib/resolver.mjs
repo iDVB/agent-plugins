@@ -13,7 +13,12 @@ import { spawnSync } from 'node:child_process'
  */
 export const RESOLVER_TIMEOUT_MS = 10_000
 export const RESOLVER_TIMEOUT_MAX_MS = 60_000
-export const PROJECT_NAME = /^[A-Za-z0-9][\w .:/-]{0,59}$/
+/**
+ * A project name (#293, #300): 1–60 characters of letters, digits, space, `. _ : / -`, starting with a letter or
+ * digit, or with one `@` before that (scoped package names like `@scope/name`). Names are data: never run, and kept in backticks wherever one is
+ * written into a card or comment, so an `@` is never a mention.
+ */
+export const PROJECT_NAME = /^(?=.{1,60}$)@?[A-Za-z0-9][\w .:/-]*$/
 export const TEXT_MAX = 200
 
 /** A board call that stops for a person (exit 2): a resolver's `needsPerson`, or a failure with `fallback: false`. */
@@ -26,12 +31,12 @@ export class NeedsPersonError extends Error {
 
 /**
  * Resolver text (`needsPerson`, `rule`) as data: one line of the project-name characters (anything else becomes a
- * space), at most TEXT_MAX long; null when nothing is left.
+ * space, so never a backtick), at most TEXT_MAX long; null when nothing is left. A card gets it in backticks.
  */
 export function resolverText(v) {
   if (typeof v !== 'string') return null
   const t = v
-    .replace(/[^\w .:/-]+/g, ' ')
+    .replace(/[^\w .:/@-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, TEXT_MAX)

@@ -759,5 +759,71 @@ console.log(JSON.stringify({ projects: ['api'], files: Object.fromEntries(rest.m
     fakeGitHub(),
     { cwd },
   )
-  assert.match(d.json().body, /^b\n\nProject rule: nx graph: owner of apps\/api -- hidden --\n/)
+  assert.match(d.json().body, /^b\n\nProject rule: `nx graph: owner of apps\/api -- hidden --`\n/)
+})
+
+// #300: scoped package names (`@scope/name`) as project names.
+
+test('@ names: the resolver, board.projects and --project take @scope/name; the rule stays in backticks', async () => {
+  const cwd = resolverCheckout(
+    `const [, ...files] = process.argv.slice(2)
+console.log(JSON.stringify({ projects: ['@acme/api'], files: Object.fromEntries(files.map((f) => [f, '@acme/api'])), rule: 'owner @acme/api' }))
+`,
+  )
+  const r = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd })
+  assert.equal(r.err, '')
+  assert.deepEqual(r.json().projects, ['@acme/api'])
+  assert.equal(r.json().rule, 'owner @acme/api')
+  const field = { id: 'PF', name: 'Project', options: [{ id: 'po-acme', name: '@acme/api' }] }
+  const gh = fakeGitHub({ field })
+  const f = await board(
+    ['file', '--title', 'T', '--body', 'b', '--files', 'apps/api/a.ts', '--force'],
+    gh,
+    {
+      cwd,
+    },
+  )
+  assert.equal(f.json().project, '@acme/api')
+  assert.equal(fieldSet(gh).body.variables.o, 'po-acme')
+  const issue = gh.calls.find(
+    (c) => c.args.includes('POST') && c.args.includes('repos/o/r/issues'),
+  ).body
+  assert.deepEqual(issue.labels, ['@acme/api'])
+  assert.match(issue.body, /\n\nProject rule: `owner @acme\/api`\n/)
+  // --project with a resolver: any valid name, @ included; still no shell text
+  const p = await board(
+    ['file', '--title', 'T', '--body', 'b', '--project', '@acme/web', '--dry-run'],
+    fakeGitHub(),
+    { cwd },
+  )
+  assert.equal(p.json().project, '@acme/web')
+  await assert.rejects(
+    board(['file', '--title', 'T', '--body', 'b', '--project', '$(x)', '--dry-run'], fakeGitHub(), {
+      cwd,
+    }),
+    /no project "\$\(x\)"/,
+  )
+  // board.projects keys with @, found by name
+  const cfg = checkout({ projects: { '@acme/shop': { paths: ['apps/shop/**'] } } })
+  const s = await board(['resolve', '--files', 'apps/shop/x.ts'], fakeGitHub(), { cwd: cfg })
+  assert.deepEqual(s.json().projects, ['@acme/shop'])
+  const sp = await board(
+    ['file', '--title', 'T', '--body', 'b', '--project', '@ACME/shop', '--dry-run'],
+    fakeGitHub(),
+    { cwd: cfg },
+  )
+  assert.equal(sp.json().project, '@acme/shop')
+})
+
+test('@ names: one leading @ only; nothing else new is let in', async () => {
+  for (const bad of ['a@b', 'x`y', '@', '@@x', '@'.padEnd(62, 'x')]) {
+    const cwd = resolverCheckout(
+      `console.log(JSON.stringify({ projects: [${JSON.stringify(bad)}] }))`,
+      {
+        projects: PROJECTS,
+      },
+    )
+    const r = await board(['resolve', '--files', 'apps/api/a.ts'], fakeGitHub(), { cwd })
+    assert.equal(r.json().by, 'board.projects', bad)
+  }
 })
