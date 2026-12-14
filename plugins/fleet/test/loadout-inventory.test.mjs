@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { INVENTORY_FILE, cachedInventory, claudeConfigDir, installedPlugins, inventory } from '../scripts/loadout-inventory.mjs'
+import { INVENTORY_FILE, cachedInventory, claudeConfigDir, installedPlugins, inventory, settingsEnabledPlugins } from '../scripts/loadout-inventory.mjs'
 
 function writeInstalled(dir, version) {
   mkdirSync(join(dir, 'plugins'), { recursive: true })
@@ -53,4 +53,35 @@ test('doctor names the config dir in use (#285)', async () => {
   const { configDirLine } = await import('../scripts/loadout.mjs')
   assert.equal(configDirLine({ home: '/h', env: {} }), 'claude config dir: /h/.claude (default)')
   assert.equal(configDirLine({ home: '/h', env: { CLAUDE_CONFIG_DIR: '/h/.claude-work' } }), 'claude config dir: /h/.claude-work (CLAUDE_CONFIG_DIR)')
+})
+
+test('settingsEnabledPlugins: user, then project, then local settings win; read only (#313)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'inv-'))
+  const cfg = join(home, '.claude-two')
+  const tree = join(home, 'tree')
+  mkdirSync(join(tree, '.git'), { recursive: true })
+  mkdirSync(join(tree, '.claude'), { recursive: true })
+  mkdirSync(cfg, { recursive: true })
+  writeFileSync(join(cfg, 'settings.json'), JSON.stringify({ enabledPlugins: { 'a@m': true, 'b@m': true, 'c@m': false } }))
+  writeFileSync(join(tree, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'b@m': false, 'd@m': true, 'e@m': 'yes' } }))
+  writeFileSync(join(tree, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'c@m': true } }))
+  const sub = join(tree, 'pkg')
+  mkdirSync(sub)
+  assert.deepEqual(settingsEnabledPlugins({ home, cwd: sub, configDir: cfg }), { 'a@m': true, 'b@m': false, 'c@m': true, 'd@m': true })
+  // the default config dir has no settings: only the tree's files count
+  assert.deepEqual(settingsEnabledPlugins({ home, cwd: tree, configDir: '' }), { 'b@m': false, 'd@m': true, 'c@m': true })
+  // a broken file counts as empty
+  writeFileSync(join(tree, '.claude', 'settings.local.json'), '{not json')
+  assert.equal(settingsEnabledPlugins({ home, cwd: tree, configDir: cfg })['c@m'], false)
+})
+
+test('the cached inventory carries enabledHere, read fresh from the settings (#313)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'inv-'))
+  const tree = join(home, 'tree')
+  mkdirSync(join(tree, '.git'), { recursive: true })
+  mkdirSync(join(tree, '.fleet', 'cache'), { recursive: true })
+  mkdirSync(join(tree, '.claude'), { recursive: true })
+  writeFileSync(join(tree, INVENTORY_FILE), JSON.stringify({ version: '1', configDir: join(home, '.claude'), tools: [], skills: [], plugins: [], mcp: [] }))
+  writeFileSync(join(tree, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'fleet@m': true } }))
+  assert.deepEqual(cachedInventory({ home, cwd: tree, configDir: '' }).enabledHere, { 'fleet@m': true })
 })

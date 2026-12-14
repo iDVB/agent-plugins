@@ -115,6 +115,17 @@ export function catalogServerNames(key, entry, inv) {
 }
 
 /**
+ * The `enabledPlugins` a launch passes: only what it must change (#313). A `true` in `--settings` makes Claude Code
+ * write a user-scope install record for that plugin, even where the folder has its own install, so a plugin this
+ * folder's settings already enable gets no entry; `false` entries always stay. Without `enabledHere` (no settings
+ * read, e.g. a test inventory) every entry stays. The full on/off list is the compiler's own `enabled`, not this.
+ */
+export function changesOnly(enabled, enabledHere) {
+  if (!enabledHere || typeof enabledHere !== 'object') return { ...enabled }
+  return Object.fromEntries(Object.entries(enabled).filter(([id, on]) => !(on && enabledHere[id] === true)))
+}
+
+/**
  * @param {object} r resolved loadout (resolveLoadout)
  * @param {object} inv inventory ({ tools, skills, plugins, mcp, installed }) or null
  * @param {{ mcpJson?: object, env?: object, agentName?: string, coordinator?: string, extraSettings?: { file: string, value: object } }} opts
@@ -169,7 +180,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
     enabled[id] = item.on
   }
   for (const [id, on] of Object.entries(enabled)) if (on) onPlugins.push(known.get(id) ?? { id, name: id.split('@')[0] })
-  settings.enabledPlugins = enabled
+  settings.enabledPlugins = changesOnly(enabled, inv.enabledHere)
 
   // skills: skillOverrides can't switch plugin skills; they follow their plugin unless named off (below)
   const pluginNames = new Set([...known.values()].map((p) => p.name))

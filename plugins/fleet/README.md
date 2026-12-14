@@ -407,7 +407,7 @@ loadout sync codex [loadout…] [--write]                       # print (with --
 `--mcp-config` for portal bundles) in front of your args, then starts the harness. Claude Code's switches are on by
 default, so the compiler turns the loadout into an off-list against the inventory (one free `claude -p "/context"`
 init event, cached per worktree and refreshed when Claude Code's version changes): `enabledPlugins` for every
-installed plugin, `skillOverrides` for every skill not added, `permissions.deny` for trimmed built-in tools,
+installed plugin it changes (below), `skillOverrides` for every skill not added, `permissions.deny` for trimmed built-in tools,
 `allowedMcpServers` by URL or command (a plugin's own server comes with the plugin; `[]` = none),
 `disableClaudeAiConnectors` unless a catalog entry is a `connector`, and `env`: `FLEET_LOADOUT`,
 `FLEET_LOADOUT_HOOKS`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR`, `FLEET_SPAWN`, `FLEET_ZONES` (the
@@ -430,6 +430,11 @@ inventory; `/plugin` turns one off for every session.
 A loadout never switches on a plugin this folder doesn't have (#313): a plugin installed only for other folders, or
 not at all, stays off with a warning (`not installed for this folder; left off`). Per the docs, a `true` from
 `--settings` makes Claude Code download a plugin it hasn't cached, and that copy can show up as a user-scope install.
+A `true` there also makes Claude Code write a user-scope install record even where the folder has its own install, so
+the launch passes `true` only for a plugin it must switch on: one the folder's settings (the account's
+`settings.json`, then the tree's `.claude/settings.json` and `.claude/settings.local.json`) don't already enable.
+`false` entries always go. `loadout compile --format settings` shows exactly what is passed; `show --why`, `doctor`
+and `measure` still report the full resolved list.
 
 **Codex.** Codex 0.177 layers `$CODEX_HOME/<name>.config.toml` on its user config with `--profile <name>`, so each
 loadout compiles to one profile, `fleet-<loadout>.config.toml`: `[plugins."<id>"] enabled` for every plugin in

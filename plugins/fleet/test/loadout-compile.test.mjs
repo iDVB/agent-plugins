@@ -323,6 +323,27 @@ describe('loadout exec, compile and measure', () => {
     assert.equal(star['mine@m'], true)
   })
 
+  it('passes true only for a plugin the folder settings do not already enable; false entries stay (#313)', () => {
+    const fx = fixture({ user: null, repo: null })
+    const r = resolveLoadout(loadLayers(fx), { add: ['plugins:memory-plugin'] })
+    const full = compileClaude(r, INV, { env: {} }).settings.enabledPlugins
+    assert.equal(full['fleet@market'], true)
+    // fleet already on here, extras already on here but off in the loadout, memory-plugin set off by a folder file
+    const enabledHere = { 'fleet@market': true, 'extras@market': true, 'memory-plugin@example': false }
+    const c = compileClaude(resolveLoadout(loadLayers(fx), { add: ['plugins:memory-plugin'] }), { ...INV, enabledHere }, { env: {} })
+    assert.deepEqual(c.settings.enabledPlugins, { 'memory-plugin@example': true, 'guard@market': true, 'extras@market': false })
+    assert.ok(!('fleet@market' in c.settings.enabledPlugins))
+    // the args carry the same narrowed value; the env and the plugin-skill deny still see fleet as on
+    assert.deepEqual(JSON.parse(c.args[1]).enabledPlugins, c.settings.enabledPlugins)
+  })
+
+  it('a plugin skill named off still compiles to a deny when its plugin is on only through folder settings (#313)', () => {
+    const fx = fixture({ user: null, repo: null, tree: { trim: { skills: ['fleet:board'] } } })
+    const c = compileClaude(resolveLoadout(loadLayers(fx), {}), { ...INV, skills: [...INV.skills, 'fleet:board'], enabledHere: { 'fleet@market': true } }, { env: {} })
+    assert.ok(!('fleet@market' in c.settings.enabledPlugins))
+    assert.ok(c.settings.permissions.deny.includes('Skill(fleet:board)'), JSON.stringify(c.settings.permissions))
+  })
+
   it("a user-layer skill this tree lacks is no launch warning; a tree or loadout name still warns (#312)", async () => {
     const user = { ...USER, always: { add: { skills: ['whatnow', 'gone-skill'] } } }
     const fx = fixture({ user, tree: { add: { skills: ['typo-skill'] } } })
