@@ -33,8 +33,8 @@
  * Exit: 0 done, 1 a step failed or the self-check found a mismatch, 2 bad arguments, 3 needs the person.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMain } from './lib/is-main.mjs'
@@ -228,6 +228,13 @@ export function staleSessions(since, run = runCmd, now = new Date()) {
 
 // ---------- runner ----------
 
+/**
+ * Account-wide commands run from the system temp folder, never the caller's folder: run inside a repo, `claude plugin
+ * marketplace remove` also rewrites that repo's committed .claude/settings.json (drops enabledPlugins and the marketplace).
+ * Only a per-folder uninstall (--cleanup) runs in its own folder, and that writes the gitignored local settings.
+ */
+export const NEUTRAL = realpathSync(tmpdir())
+
 export function runCmd(bin, args, { env, cwd, timeout = 300000 } = {}) {
   const r = spawnSync(bin, args, { env, cwd, encoding: 'utf8', timeout })
   return { ok: r.status === 0, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error?.message ?? null }
@@ -309,7 +316,7 @@ export function update(o, ctx) {
         refresh: [['plugin', 'marketplace', 'update', market]],
         plugins: (s) => claudePluginSteps(s, market),
         check: (s, label, w) => claudeCheck(s, { want: w, label }),
-        exec: (args, cwd) => run('claude', args, { env: runEnv, cwd }),
+        exec: (args, cwd = NEUTRAL) => run('claude', args, { env: runEnv, cwd }),
       })
     }
   }
@@ -326,7 +333,7 @@ export function update(o, ctx) {
         refresh: [['plugin', 'marketplace', 'upgrade', market]],
         plugins: () => codexPluginSteps(market),
         check: (s, label, w) => claudeCheck(s, { want: w, label }),
-        exec: (args, cwd) => run('codex', args, { env, cwd }),
+        exec: (args, cwd = NEUTRAL) => run('codex', args, { env, cwd }),
       })
   }
 

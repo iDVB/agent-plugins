@@ -35,7 +35,7 @@ For Claude Code (each config dir) and Codex (`$CODEX_HOME`, when set up) it sets
 the marketplace and add it again as `<source>#<tag>`, Codex `--ref <tag>`), refreshes the marketplace
 (`marketplace update` / `upgrade`), then updates or installs each plugin at user scope. It prints the versions before
 and after, then checks itself: the pointer and each plugin's user-scope version must match the marketplace, else it
-names the mismatch and exits 1. Running it again changes nothing. It never touches repo files. When a version
+names the mismatch and exits 1. Running it again changes nothing. It never touches repo files: account-wide commands run from the temp folder (run inside a repo, `claude plugin marketplace remove` would rewrite its committed `.claude/settings.json`). When a version
 changed, it lists the running `claude`/`codex` sessions that started before it (pid, start, folder): a running session
 keeps its version until a fresh start (a resumed one may not reload, #378).
 

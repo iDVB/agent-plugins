@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { etimeSeconds, parseArgs, readClaude, readCodex, staleSessions, tomlSection, update } from '../scripts/update.mjs'
+import { NEUTRAL, etimeSeconds, parseArgs, readClaude, readCodex, staleSessions, tomlSection, update } from '../scripts/update.mjs'
 
 const M = 'mk'
 const json = (f) => JSON.parse(readFileSync(f, 'utf8'))
@@ -131,6 +131,14 @@ describe('fleet-update (Claude Code)', () => {
     assert.match(a.text(), /needs the person's yes[\s\S]*fleet-update v1\.5\.0 --claude-only --yes/)
     // following needs no pointer change, so an agent may run it
     assert.equal(a.go(), 0, a.text())
+  })
+
+  it('account-wide commands run from the temp folder, never the caller\'s repo (marketplace remove rewrites a repo\'s settings)', () => {
+    const a = account()
+    assert.equal(a.go('v1.5.0'), 0, a.text())
+    const acct = a.calls.filter((c) => !c.line.includes('uninstall'))
+    assert.ok(acct.length > 0)
+    for (const c of acct) assert.equal(c.cwd, NEUTRAL, c.line)
   })
 
   it('inside an agent session --yes (the guard asked the person) moves the pointer', () => {

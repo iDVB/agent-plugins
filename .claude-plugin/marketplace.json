@@ -10,7 +10,7 @@
       "name": "fleet",
       "description": "Herdr fleet workflow: coordinate, park, unpark, tree, board, fleet-msg messaging, Herdr guards",
       "source": "./plugins/fleet",
-      "version": "0.40.0"
+      "version": "0.40.1"
     },
     {
       "name": "guard",
