@@ -6,6 +6,10 @@
  *   loadout setup write [--shell s] [--rc file] [--yes]   copy the launcher, add or replace the rc block
  *   loadout setup off [--shell s] [--rc file] [--yes]     remove the rc block and the launcher copy
  *
+ * write also adds what this account is missing for the plugins, once per machine: the marketplace and user-scope
+ * installs of fleet, guard and extras (Claude Code, and Codex where it is set up), through `fleet-update --keep`, so an
+ * account already on a release stays on it. status shows them.
+ *
  * Without --yes, write and off only show what they would change. The rc block sits between marker lines; an older
  * fleet `claude()` line (a hard-coded `…/plugins/fleet/bin/loadout exec` one) is replaced in place.
  */
@@ -13,6 +17,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { PLUGINS, claudeDir, codexDir, ownMarketplace, parseArgs as updateArgs, readClaude, readCodex, update } from './update.mjs'
 
 export const BEGIN = '# >>> fleet loadout >>>'
 export const END = '# <<< fleet loadout <<<'
@@ -137,15 +142,53 @@ export function removeBlock(rc) {
 const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '')
 
 /**
+ * What this account lacks for the plugins: { market, claude: { state, missing[] }, codex: { state, missing[] } | null }.
+ * Codex counts only where it is set up (its config.toml exists).
+ */
+export function pluginNeeds({ env = process.env, home = homedir(), market = ownMarketplace() } = {}) {
+  if (!market) return null
+  const lack = (st) => (st.present ? PLUGINS.filter((p) => st.user[p] === undefined) : ['marketplace', ...PLUGINS.filter((p) => st.user[p] === undefined)])
+  const cs = readClaude(claudeDir(env, home), market)
+  const ch = codexDir(env, home)
+  const xs = existsSync(join(ch, 'config.toml')) ? readCodex(ch, market) : null
+  return { market, claude: { state: cs, missing: lack(cs) }, codex: xs && { state: xs, missing: lack(xs) } }
+}
+
+const needsLine = (n) => {
+  if (!n) return 'plugins: cannot tell which marketplace this fleet came from'
+  const one = (name, h) => {
+    if (!h) return null
+    const at = h.state.present ? (h.state.ref ? `at ${h.state.ref}` : 'follows the default branch') : 'not added'
+    const vs = PLUGINS.map((p) => `${p} ${h.state.user[p] ?? '-'}`).join(', ')
+    return `${name}: ${vs} (marketplace ${n.market} ${at})${h.missing.length ? `; missing ${h.missing.join(', ')}` : ''}`
+  }
+  const parts = [one('claude', n.claude), one('codex', n.codex)].filter(Boolean)
+  const any = n.claude.missing.length || n.codex?.missing.length
+  return `plugins: ${parts.join(' · ')}${any ? ' — setup write --yes adds them' : ''}`
+}
+
+const missingArgs = (n) => (n && (n.claude.missing.length || n.codex?.missing.length) ? ['--keep', ...(n.codex?.missing.length ? [] : ['--claude-only']), ...(n.claude.missing.length ? [] : ['--codex-only'])] : null)
+
+/**
+ * A launcher copy that switches on by the repo's fleet.config.json (not by an install record). A copy without it
+ * applies the old on-switch before it hands off, so it needs one refresh. The second form matches launchers shipped
+ * before the marker.
+ */
+export const CONFIG_SWITCH = /@fleet-launcher-config-switch|const CONFIG = 'fleet\.config\.json'/
+
+/**
  * The launcher copy's state (#384): `current`, `missing`, `hands off` (another version, but it runs the launcher of
- * the fleet that applies to each folder, so it needs no refresh) or `stale` (too old to hand off; `setup write` once).
+ * the fleet that applies to each folder, so it needs no refresh), `old switch` (hands off, but decides whether to
+ * start a loadout by the old install-record rule first: `setup write` once) or `stale` (too old to hand off).
  */
 export function copyState(abs, src = LAUNCHER_SRC) {
   if (!existsSync(abs)) return { state: 'missing', text: 'missing' }
   const copy = read(abs)
   if (copy === read(src)) return { state: 'current', text: 'current' }
-  if (copy.includes('@fleet-launcher-hands-off'))
+  if (copy.includes('@fleet-launcher-hands-off') && CONFIG_SWITCH.test(copy))
     return { state: 'hands off', text: "another version, but it runs the launcher of the fleet that applies to each folder; nothing to do" }
+  if (copy.includes('@fleet-launcher-hands-off'))
+    return { state: 'old switch', text: 'older than this release: it decides by install records, not the repo\'s fleet.config.json, before handing off; refresh: run /fleet:loadout setup (setup write --yes) once' }
   return { state: 'stale', text: 'older than this fleet and runs its own old code: run /fleet:loadout setup (setup write --yes) once to refresh it' }
 }
 
@@ -153,7 +196,7 @@ export function copyState(abs, src = LAUNCHER_SRC) {
 export function copyLine({ env = process.env, home = homedir() } = {}) {
   const lp = launcherPath(env, home)
   const s = copyState(lp.abs)
-  return s.state === 'stale' ? `warning: launcher copy ${lp.abs} is ${s.text}` : null
+  return s.state === 'stale' || s.state === 'old switch' ? `warning: launcher copy ${lp.abs} is ${s.text}` : null
 }
 
 export async function setup({ positional, opts, ctx }) {
@@ -195,6 +238,7 @@ export async function setup({ positional, opts, ctx }) {
         `launcher: ${lp.abs} (${copy})`,
         launcherLine(where),
         installSkewLine(where),
+        needsLine((ctx.pluginNeeds ?? pluginNeeds)({ env, home })),
       ]
         .filter(Boolean)
         .join('\n'),
@@ -205,7 +249,8 @@ export async function setup({ positional, opts, ctx }) {
     const before = read(rc)
     const r = addBlock(before, blk)
     const copyStale = read(lp.abs) !== read(LAUNCHER_SRC)
-    if (!r.changed && !copyStale) {
+    const plug = missingArgs((ctx.pluginNeeds ?? pluginNeeds)({ env, home }))
+    if (!r.changed && !copyStale && !plug) {
       ctx.out(`already set up: ${rc}`)
       return 0
     }
@@ -214,11 +259,18 @@ export async function setup({ positional, opts, ctx }) {
         [
           `would ${copyStale ? `copy the launcher to ${lp.abs} and ` : ''}${r.changed ? `${r.found === 'block' ? 'update the block in' : r.found === 'old' ? 'replace the old fleet line in' : 'add to'} ${rc}:` : 'leave the rc as is'}`,
           ...(r.changed ? [blk] : []),
+          ...(plug ? [`and add the missing plugins at user scope: fleet-update ${plug.join(' ')}`] : []),
           'run again with --yes to write',
         ].join('\n'),
       )
       return 0
     }
+    let plugRc = 0
+    if (plug) {
+      plugRc = (ctx.pluginSetup ?? ((args) => update(updateArgs(args), { env, home, out: ctx.out })))(plug)
+      if (plugRc) ctx.out(`plugins: fleet-update ${plug.join(' ')} exited ${plugRc}; the rc step goes on`)
+    }
+    if (!r.changed && !copyStale) return plugRc
     if (copyStale) {
       mkdirSync(dirname(lp.abs), { recursive: true })
       writeFileSync(lp.abs, read(LAUNCHER_SRC))
@@ -231,7 +283,7 @@ export async function setup({ positional, opts, ctx }) {
     ctx.out(
       `${r.changed ? `wrote ${rc}` : `${rc} unchanged`}${copyStale ? `; launcher at ${lp.abs}` : ''}. Open a new shell (or \`source ${rc}\`).`,
     )
-    return 0
+    return plugRc
   }
   if (sub === 'off') {
     const before = read(rc)

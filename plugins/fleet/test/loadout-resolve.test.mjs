@@ -76,6 +76,36 @@ describe('loadout resolver', () => {
     assert.deepEqual(r.spawn, ['dev', 'big', 'security'])
   })
 
+  it('a launch name that is a roles key resolves through roles (repo, then user, then base), above a tree use', () => {
+    const repo = { ...REPO, roles: { coordinator: 'coordinator+finance' } }
+    const fx = fixture({ repo, tree: { use: 'big' } })
+    let r = resolveIn(fx, { loadout: 'coordinator' })
+    assert.deepEqual(r.errors.filter((e) => !/mail/.test(e)), [])
+    assert.equal(r.name, 'coordinator+finance')
+    assert.equal(r.role, 'coordinator')
+    assert.equal(r.chosenBy, 'repo roles')
+    // the first part of a stack: the role's loadout plus the named add-ons
+    r = resolveIn(fx, { loadout: 'coordinator+big' })
+    assert.equal(r.name, 'coordinator+finance+big')
+    // no repo roles: the user's, then the base's
+    r = resolveIn(fixture({ repo: { ...REPO, roles: undefined }, user: { ...USER, roles: { coordinator: 'finance' } } }), { loadout: 'coordinator' })
+    assert.equal(r.name, 'finance')
+    assert.equal(r.chosenBy, 'user roles')
+    r = resolveIn(fixture({ repo: { ...REPO, roles: undefined } }), { loadout: 'coordinator' })
+    assert.equal(r.name, 'coordinator')
+    assert.equal(r.chosenBy, 'base roles')
+    // any roles key: worker → dev
+    r = resolveIn(fixture(), { loadout: 'worker' })
+    assert.equal(r.name, 'dev')
+    assert.equal(r.role, 'worker')
+    // literal (a definition checked by itself: doctor, codex sync) skips the roles
+    r = resolveIn(fx, { loadout: 'coordinator', literal: true })
+    assert.equal(r.name, 'coordinator')
+    assert.equal(r.chosenBy, 'session')
+    // a name that is not a role is unchanged
+    assert.equal(resolveIn(fx, { loadout: 'finance' }).name, 'finance')
+  })
+
   it('zones (#258): each loadout in the chain and each add-on adds its own; validated', () => {
     const repo = { ...REPO, define: { ...REPO.define, dev: { ...REPO.define.dev, zones: ['code'] }, big: { ...REPO.define.big, zones: ['logs', 'code'] }, mail: { zones: ['mail'] }, bad: { zones: 'mail' }, bad2: { zones: ['a b'] } } }
     const fx = fixture({ repo })

@@ -65,6 +65,7 @@ describe('resume and plugin updates (#378)', () => {
     const home = tmp()
     const cwd = join(home, 'tree')
     mkdirSync(cwd)
+    writeFileSync(join(cwd, 'fleet.config.json'), '{}')
     registry(home, { 'guard@m': [{ scope: 'user', version: '0.17.0', lastUpdated: '2026-12-14T20:00:00Z' }] })
     transcript(home, cwd, '1150670c-dc52-4eec-8fbf-a8ae4e3cd1a3', '2026-12-14T12:00:00Z')
     for (const [env, n] of [[{}, 1], [{ FLEET_LAUNCH_NOTES: 'off' }, 0]]) {

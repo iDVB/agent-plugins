@@ -7,7 +7,7 @@ import { describe, it } from 'node:test'
 import { main as launch } from '../bin/fleet-claude.mjs'
 import { runHarness } from '../scripts/loadout-inventory.mjs'
 import { skippedLine } from '../scripts/loadout-skipped.mjs'
-import { BEGIN, copyLine, copyState, LAUNCHER_SRC } from '../scripts/loadout-setup.mjs'
+import { BEGIN, CONFIG_SWITCH, copyLine, copyState, LAUNCHER_SRC } from '../scripts/loadout-setup.mjs'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'fleet-handoff-'))
 /** A repo holding a fleet checkout with its own launcher file (never run: tests load it through a fake). */
@@ -19,6 +19,7 @@ function scene() {
   writeFileSync(join(fleet, 'scripts', 'loadout.mjs'), '')
   writeFileSync(join(fleet, 'bin', 'fleet-claude.mjs'), '')
   writeFileSync(join(fleet, '.claude-plugin', 'plugin.json'), '{"name":"fleet","version":"9.0.0"}')
+  writeFileSync(join(repo, 'fleet.config.json'), '{}')
   return { home, repo, fleet, theirs: join(fleet, 'bin', 'fleet-claude.mjs') }
 }
 async function run(argv, s, extra = {}) {
@@ -76,8 +77,9 @@ describe('launcher copy hands off to the fleet here (#384)', () => {
     assert.deepEqual(r.calls, [['claude', 'mcp', 'list']])
   })
 
-  it('the shipped launcher carries the hand-off marker', () => {
+  it('the shipped launcher carries the hand-off marker and the config on-switch', () => {
     assert.match(readFileSync(LAUNCHER_SRC, 'utf8'), /@fleet-launcher-hands-off/)
+    assert.match(readFileSync(LAUNCHER_SRC, 'utf8'), CONFIG_SWITCH)
   })
 
   it('copy state: current, hands off, stale (setup write once), missing; doctor warns only when stale', () => {
@@ -89,9 +91,13 @@ describe('launcher copy hands off to the fleet here (#384)', () => {
     mkdirSync(join(home, 'data', 'fleet'), { recursive: true })
     writeFileSync(abs, readFileSync(LAUNCHER_SRC, 'utf8'))
     assert.equal(copyState(abs).state, 'current')
-    writeFileSync(abs, '// older, but: @fleet-launcher-hands-off\n')
+    writeFileSync(abs, '// older, but: @fleet-launcher-hands-off @fleet-launcher-config-switch\n')
     assert.equal(copyState(abs).state, 'hands off')
     assert.equal(copyLine({ env, home }), null)
+    // hands off, but applies the old install-record on-switch first: one refresh
+    writeFileSync(abs, '// 0.39 launcher: @fleet-launcher-hands-off\n')
+    assert.equal(copyState(abs).state, 'old switch')
+    assert.match(copyLine({ env, home }), /^warning: launcher copy .* older than this release: .*refresh: run \/fleet:loadout setup/)
     writeFileSync(abs, '// 0.30 launcher\n')
     assert.equal(copyState(abs).state, 'stale')
     assert.match(copyLine({ env, home }), /^warning: launcher copy .*fleet-claude\.mjs is older than this fleet .*setup write --yes\) once to refresh it$/)

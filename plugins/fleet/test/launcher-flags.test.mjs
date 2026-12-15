@@ -15,6 +15,7 @@ function scene() {
   writeFileSync(join(fleet, 'scripts', 'loadout.mjs'), '')
   writeFileSync(join(fleet, 'bin', 'fleet-claude.mjs'), '')
   writeFileSync(join(fleet, '.claude-plugin', 'plugin.json'), '{"name":"fleet","version":"9.0.0"}')
+  writeFileSync(join(repo, 'fleet.config.json'), '{}')
   return { home, repo, self: join(fleet, 'bin', 'fleet-claude.mjs') }
 }
 

@@ -113,7 +113,8 @@ with these additions to the handoff doc:
 - Under **In flight**, each remote job with its watch command.
 - `git status --short` of the worktree, grouped by owning worker, so uncommitted work is accounted for.
 - Under **Session**, the coordinator's own name and model for `/unpark`, and its restart command:
-  `claude -l coordinator -c` (#396) in its pane (`claude -l coordinator` for a fresh session). Never a tree `use` to
+  `claude -c` in any pane of its workspace (the seat brings back its loadout and name), or `claude -l coordinator -c`
+  (`claude -l coordinator` for a fresh session). Never a tree `use` to
   bring it back as coordinator: that applies to every tab in the tree.
 
 Then commit and push docs only, as in [`handoff-doc.md`](handoff-doc.md) step 2 (`docs(<branch>): park <YYYY-MM-DD HH:MM>`);

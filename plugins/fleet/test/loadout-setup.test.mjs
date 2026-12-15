@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { checkoutFleet, findFleet, installSkewLine, installedFleet, launchSetting, launcherLine, main as launch } from '../bin/fleet-claude.mjs'
+import { checkoutFleet, findFleet, installSkewLine, installedFleet, launcherLine, main as launch, repoConfig } from '../bin/fleet-claude.mjs'
 import {
   BEGIN,
   END,
@@ -17,7 +17,14 @@ import {
 } from '../scripts/loadout-setup.mjs'
 import { main } from '../scripts/loadout.mjs'
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'fleet-setup-'))
+/** A temp folder with no repo config (the launcher is off there). */
+const bare = () => mkdtempSync(join(tmpdir(), 'fleet-setup-'))
+/** A temp folder whose fleet.config.json turns the launcher on for everything under it. */
+const tmp = () => {
+  const d = bare()
+  writeFileSync(join(d, 'fleet.config.json'), '{}')
+  return d
+}
 const fakeFleet = (root, version) => {
   mkdirSync(join(root, 'scripts'), { recursive: true })
   mkdirSync(join(root, '.claude-plugin'), { recursive: true })
@@ -25,13 +32,7 @@ const fakeFleet = (root, version) => {
   writeFileSync(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'fleet', ...(version && { version }) }))
   return root
 }
-// launch "all" (#313): these tests are about the lookup itself, so a user-scope install counts unless a test says not
-const launchConfig = (home, loadouts) => {
-  mkdirSync(join(home, '.config', 'fleet'), { recursive: true })
-  writeFileSync(join(home, '.config', 'fleet', 'config.json'), JSON.stringify({ loadouts }))
-}
-const registry = (home, plugins, { launch = 'all' } = {}) => {
-  if (launch) launchConfig(home, { launch })
+const registry = (home, plugins) => {
   mkdirSync(join(home, '.claude', 'plugins'), { recursive: true })
   writeFileSync(
     join(home, '.claude', 'plugins', 'installed_plugins.json'),
@@ -55,7 +56,7 @@ describe('launcher lookup', () => {
     assert.equal(installedFleet({}, home), b)
     assert.deepEqual(
       { ...findFleet({ cwd: home, env: {}, home }), entry: undefined },
-      { root: b, from: 'installed', version: '0.15.1', entry: undefined },
+      { root: b, from: 'installed', version: '0.15.1', entry: undefined, config: join(home, 'fleet.config.json') },
     )
   })
 
@@ -69,49 +70,60 @@ describe('launcher lookup', () => {
       join(cfg, 'plugins', 'installed_plugins.json'),
       JSON.stringify({ plugins: { 'fleet@x': [{ installPath: p, version: '1.0.0' }] } }),
     )
-    // another account: its own entry's launch decides; none means installed-here
-    assert.equal(installedFleet({ CLAUDE_CONFIG_DIR: cfg }, home), null)
-    launchConfig(home, { accounts: { [cfg]: { launch: 'all' } } })
     assert.equal(installedFleet({ CLAUDE_CONFIG_DIR: cfg }, home), p)
   })
 
-  it('doctor says which fleet the launcher uses here (#313)', async () => {
-    const home = tmp()
+  it('doctor says which fleet the launcher uses here, and that a repo without fleet.config.json is off', async () => {
+    const home = bare()
     const tree = join(home, 'tree')
-    mkdirSync(tree, { recursive: true })
-    registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0', scope: 'user' }] }, { launch: null })
-    const out = []
-    await main(['doctor'], { cwd: tree, home, env: {}, out: (s) => out.push(s), err: () => {}, doctorInventory: () => ({ errors: [], warnings: [], notes: [] }) })
-    assert.match(out.join('\n'), /^launcher here: plain claude \(.*a user-scope install is ignored\) · launch: installed-here \(default\)$/m)
+    mkdirSync(join(tree, '.git'), { recursive: true })
+    const inst = fakeFleet(join(home, 'inst'))
+    registry(home, { 'fleet@m': [{ installPath: inst, version: '1.0.0', scope: 'user' }] })
+    const doctor = async () => {
+      const out = []
+      await main(['doctor'], { cwd: tree, home, env: {}, out: (s) => out.push(s), err: () => {}, doctorInventory: () => ({ errors: [], warnings: [], notes: [] }) })
+      return out.join('\n')
+    }
+    assert.match(await doctor(), /^launcher here: plain claude \(no fleet\.config\.json in this repo/m)
+    writeFileSync(join(tree, 'fleet.config.json'), '{}')
+    assert.match(await doctor(), /^launcher here: .*inst \(user-scope install 1\.0\.0\) · on: .*tree\/fleet\.config\.json$/m)
   })
 
-  it('a user-scope install alone starts no loadout unless launch is "all" (#313)', () => {
-    const home = tmp()
-    const user = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.27.0'))
-    const local = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.20.0'))
+  it('the on-switch is the repo config, up to the git root; then a user-scope install serves every such repo', () => {
+    const home = bare()
+    const user = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.27.0'), '0.27.0')
+    const local = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.20.0'), '0.20.0')
     const tree = join(home, 'tree')
     const other = join(home, 'other')
-    mkdirSync(tree, { recursive: true })
-    mkdirSync(other, { recursive: true })
-    const plugins = {
+    mkdirSync(join(tree, '.git'), { recursive: true })
+    mkdirSync(join(tree, 'a', 'b'), { recursive: true })
+    mkdirSync(join(other, '.git'), { recursive: true })
+    registry(home, {
       'fleet@m': [
         { installPath: user, version: '0.27.0', scope: 'user' },
         { installPath: local, version: '0.20.0', scope: 'local', projectPath: tree },
       ],
-    }
-    registry(home, plugins, { launch: null })
-    assert.deepEqual(launchSetting({}, home), { value: 'installed-here', source: 'default' })
-    assert.equal(installedFleet({}, home, other), null)
-    assert.equal(installedFleet({}, home, tree), local)
-    assert.match(launcherLine({ cwd: other, env: {}, home }), /^launcher here: plain claude \(no checkout, no fleet installed for this folder; a user-scope install is ignored\) · launch: installed-here \(default\)$/)
-    assert.match(launcherLine({ cwd: tree, env: {}, home }), /\(local install for .*tree 0\.20\.0\) · launch: installed-here/)
-    launchConfig(home, { launch: 'all' })
+    })
+    // no fleet.config.json in either repo: off, even with installs
+    assert.equal(findFleet({ cwd: other, env: {}, home }), null)
+    assert.equal(findFleet({ cwd: tree, env: {}, home }), null)
+    // a config above the git root does not count
+    writeFileSync(join(home, 'fleet.config.json'), '{}')
+    assert.equal(repoConfig(other), null)
+    writeFileSync(join(other, 'fleet.config.json'), '{}')
+    writeFileSync(join(tree, 'fleet.config.json'), '{}')
+    assert.equal(repoConfig(join(tree, 'a', 'b')), join(tree, 'fleet.config.json'))
+    // user scope serves a repo with no install of its own; the newer copy wins over this folder's record
+    assert.equal(findFleet({ cwd: other, env: {}, home }).root, user)
+    assert.equal(findFleet({ cwd: join(tree, 'a', 'b'), env: {}, home }).root, user)
+    registry(home, {
+      'fleet@m': [
+        { installPath: user, version: '0.27.0', scope: 'user' },
+        { installPath: fakeFleet(join(home, 'cache', 'm', 'fleet', '0.29.0'), '0.29.0'), version: '0.29.0', scope: 'local', projectPath: tree },
+      ],
+    })
+    assert.match(launcherLine({ cwd: tree, env: {}, home }), /\(local install for .*tree 0\.29\.0\) · on: /)
     assert.equal(installedFleet({}, home, other), user)
-    assert.equal(installedFleet({}, home, tree), user)
-    assert.match(launcherLine({ cwd: other, env: {}, home }), /\(user-scope install 0\.27\.0\) · launch: all \(loadouts\.launch\)$/)
-    launchConfig(home, { launch: 'everywhere' })
-    assert.equal(installedFleet({}, home, other), null)
-    assert.match(launchSetting({}, home).source, /"everywhere" is not installed-here or all/)
   })
 
   it('doctor and setup status flag user-scope and local records at different versions (#307)', async () => {
@@ -127,7 +139,7 @@ describe('launcher lookup', () => {
         { installPath: user, version: '0.25.0', scope: 'user' },
         { installPath: local, version: '0.29.0', scope: 'local', projectPath: tree },
       ],
-    }, { launch: null })
+    })
     const want = `warning: fleet installs differ: user-scope install 0.25.0 is behind the local install for ${tree} 0.29.0; claude plugin update fleet@m --scope user`
     assert.equal(installSkewLine({ cwd: tree, env: {}, home }), want)
     // a folder without its own record still hears about the account's records
@@ -139,7 +151,7 @@ describe('launcher lookup', () => {
     await main(['setup', 'status', '--shell', 'zsh', '--rc', join(home, 'rc')], { cwd: tree, home, env: { XDG_DATA_HOME: join(home, 'data') }, out: (s) => st.push(s), err: () => {} })
     assert.match(st.join('\n'), /^launcher here: .*\(local install for .*tree 0\.29\.0\)/m)
     assert.ok(st.join('\n').split('\n').includes(want))
-    registry(home, { 'fleet@m': [{ installPath: user, version: '0.29.0', scope: 'user' }, { installPath: local, version: '0.29.0', scope: 'local', projectPath: tree }] }, { launch: null })
+    registry(home, { 'fleet@m': [{ installPath: user, version: '0.29.0', scope: 'user' }, { installPath: local, version: '0.29.0', scope: 'local', projectPath: tree }] })
     assert.equal(installSkewLine({ cwd: tree, env: {}, home }), null)
   })
 
@@ -188,16 +200,16 @@ describe('launcher lookup', () => {
     const co = fakeFleet(join(repo, 'plugins', 'fleet'), '0.27.0')
     const inst = fakeFleet(join(home, 'cache', 'm', 'fleet', '0.29.0'), '0.29.0')
     const plugins = (version) => ({ 'fleet@m': [{ installPath: inst, version, scope: 'local', projectPath: repo }] })
-    registry(home, plugins('0.29.0'), { launch: null })
+    registry(home, plugins('0.29.0'))
     let f = findFleet({ cwd: repo, env: {}, home })
     assert.equal(f.root, inst)
     assert.equal(f.other.root, co)
     assert.match(
       launcherLine({ cwd: repo, env: {}, home }),
-      /^launcher here: .*0\.29\.0 \(local install for .*repo 0\.29\.0; newer than the checkout 0\.27\.0 at .*plugins\/fleet\) · launch: installed-here/,
+      /^launcher here: .*0\.29\.0 \(local install for .*repo 0\.29\.0; newer than the checkout 0\.27\.0 at .*plugins\/fleet\) · on: /,
     )
     // the copy's own plugin.json wins over a stale registry version
-    registry(home, plugins('0.1.0'), { launch: null })
+    registry(home, plugins('0.1.0'))
     assert.equal(findFleet({ cwd: repo, env: {}, home }).root, inst)
     // a newer checkout wins; so does a tie
     writeFileSync(join(co, '.claude-plugin', 'plugin.json'), '{"name":"fleet","version":"0.30.0"}')
@@ -209,23 +221,20 @@ describe('launcher lookup', () => {
     assert.match(launcherLine({ cwd: repo, env: {}, home }), /same version as the local install/)
   })
 
-  it("a user-scope install is compared with the checkout only under launch \"all\"; another folder's never (#317)", () => {
+  it("a user-scope install is compared with the checkout; another folder's install never (#317)", () => {
     const home = tmp()
     const repo = join(home, 'repo')
     const co = fakeFleet(join(repo, 'plugins', 'fleet'), '0.27.0')
     const user = fakeFleet(join(home, 'cache', 'm', 'fleet', 'u'), '0.29.0')
     const elsewhere = fakeFleet(join(home, 'cache', 'm', 'fleet', 'e'), '0.31.0')
-    const plugins = {
+    registry(home, {
       'fleet@m': [
         { installPath: user, version: '0.29.0', scope: 'user' },
         { installPath: elsewhere, version: '0.31.0', scope: 'local', projectPath: join(home, 'other') },
       ],
-    }
-    registry(home, plugins, { launch: null })
-    assert.equal(findFleet({ cwd: repo, env: {}, home }).root, co)
-    assert.equal(findFleet({ cwd: repo, env: {}, home }).other, undefined)
-    registry(home, plugins, { launch: 'all' })
+    })
     assert.equal(findFleet({ cwd: repo, env: {}, home }).root, user)
+    assert.equal(findFleet({ cwd: repo, env: {}, home }).other.root, co)
   })
 
   const run = async (args, ctx) => {
@@ -239,6 +248,18 @@ describe('launcher lookup', () => {
     })
     return { status, calls, errs }
   }
+
+  it('a repo without fleet.config.json → plain claude, no line, launch flags stripped with one line', async () => {
+    const home = bare()
+    registry(home, { 'fleet@m': [{ installPath: fakeFleet(join(home, 'inst')), version: '1.0.0' }] })
+    const load = async () => assert.fail('should not load')
+    let r = await run(['-c'], { cwd: home, home, load })
+    assert.deepEqual(r.calls, [['claude', '-c']])
+    assert.deepEqual(r.errs, [])
+    r = await run(['-l', 'base', '-c'], { cwd: home, home, load })
+    assert.deepEqual(r.calls, [['claude', '-c']])
+    assert.match(r.errs.join('\n'), /--loadout base ignored: the launcher is off/)
+  })
 
   it('missing fleet → plain claude with one warning line', async () => {
     const home = tmp()
@@ -366,13 +387,21 @@ describe('rc edit', () => {
 })
 
 describe('loadout setup (temp rc only)', () => {
-  const cli = async (args, home) => {
+  const st = (present, user) => ({ present, ref: null, user })
+  const ALL = { fleet: '1.0.0', guard: '1.0.0', extras: '1.0.0' }
+  /** The plugin step is faked: `needs` is what the account lacks; `setupCalls` records fleet-update runs. */
+  const cli = async (args, home, { needs = { market: 'mk', claude: { state: st(true, ALL), missing: [] }, codex: null }, setupCalls = [] } = {}) => {
     const out = []
     const status = await main(['setup', ...args], {
       home,
       env: { SHELL: '/bin/zsh' },
       out: (s) => out.push(s),
       err: (s) => out.push(s),
+      pluginNeeds: () => needs,
+      pluginSetup: (a) => {
+        setupCalls.push(a)
+        return 0
+      },
     })
     return { status, out: out.join('\n') }
   }
@@ -383,6 +412,23 @@ describe('loadout setup (temp rc only)', () => {
     assert.equal(r.status, 0)
     assert.match(r.out, /node "\$HOME\/\.local\/share\/fleet\/fleet-claude\.mjs" "\$@"/)
     assert.doesNotMatch(r.out, /plugins\/fleet\/bin\/loadout/)
+  })
+
+  it('write adds a missing marketplace and user-scope installs once, through fleet-update --keep', async () => {
+    const home = tmp()
+    const rc = join(home, 'rc')
+    const needs = { market: 'mk', claude: { state: st(false, {}), missing: ['marketplace', 'fleet', 'guard', 'extras'] }, codex: { state: st(true, ALL), missing: [] } }
+    const setupCalls = []
+    let r = await cli(['write', '--rc', rc], home, { needs, setupCalls })
+    assert.match(r.out, /add the missing plugins at user scope: fleet-update --keep --claude-only/)
+    assert.equal(setupCalls.length, 0)
+    r = await cli(['write', '--rc', rc, '--yes'], home, { needs, setupCalls })
+    assert.equal(r.status, 0)
+    assert.deepEqual(setupCalls, [['--keep', '--claude-only']])
+    assert.match((await cli(['status', '--rc', rc], home, { needs })).out, /plugins: claude: fleet -, guard -, extras - \(marketplace mk not added\); missing marketplace, fleet, guard, extras · codex: fleet 1\.0\.0.*setup write --yes adds them/)
+    // with nothing missing and the rc set up, write is a no-op
+    assert.match((await cli(['write', '--rc', rc, '--yes'], home, { setupCalls })).out, /already set up/)
+    assert.equal(setupCalls.length, 1)
   })
 
   it('write needs --yes, copies the launcher, is idempotent; off removes both', async () => {

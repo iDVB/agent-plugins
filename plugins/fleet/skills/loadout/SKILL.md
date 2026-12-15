@@ -31,8 +31,8 @@ How it works, launch flags (`claude -l <loadout>`, #396), `launcher here:`, laun
 
 **After a plugin update:** start a fresh session, not `claude -c`/`--resume` (it may keep the old copy, #378).
 
-**Rollout rule:** a new account or repo is switched on in one tree first and checked in one real session there before
-the launcher covers more trees or `launch: "all"`. Say so before a first setup on a new account or repo.
+**Rollout rule:** a new repo is switched on (its `fleet.config.json`) in one tree first and checked in one real
+session there before the config is merged for every tree. Say so before a first setup on a new account or repo.
 
 If a guard refuses the write, don't try another spelling: give the person the `L setup write --yes` command with its
 absolute path to run themselves.

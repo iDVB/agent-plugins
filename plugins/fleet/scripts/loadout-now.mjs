@@ -46,6 +46,10 @@ export function chosenText(by, { role, files = {} } = {}) {
       return `your user config${forRole} (${files.user ?? '~/.config/fleet/config.json'})`
     case 'base':
       return role ? `the plugin's base roles${forRole}` : 'the default: no layer names one'
+    case 'repo roles':
+    case 'user roles':
+    case 'base roles':
+      return `named at launch as the role ${role ?? ''}, resolved through the ${by.split(' ')[0]} layer's roles`.replace('role  ', 'role ')
     default:
       return by
         ? `${by} (recorded by the launcher)`

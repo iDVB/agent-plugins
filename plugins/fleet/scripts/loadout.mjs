@@ -7,6 +7,8 @@
  *                                          on it, and edits since launch (#383; loadout-now.mjs). No model work
  *   loadout list [--brief]                 one line per loadout a coordinator can start (≤0.3k tokens)
  *   loadout doctor                         config errors, names that match nothing, unclassified inventory
+ *   loadout check [--ci]                   the same as a gate: exit 1 on errors, names matching nothing, a missing
+ *                                          connector flag; --ci (or CI set) runs the static checks only (loadout-check.mjs)
  *   loadout compile [name] [--format json|shell|settings] [--name agent] [--coordinator c]
  *   loadout exec [name] [--role R] [--name agent] [--coordinator c] [--allow-untrusted-hooks] -- <claude|codex|agy> [args…]
  *                                          on Codex, refuses (exit 3) while Codex doesn't trust the fleet plugins' hooks
@@ -25,6 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { checkLines, connectorErrors, usedPlugins } from './loadout-check.mjs'
 import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
@@ -159,7 +162,7 @@ export function doctorConfig(loaded, { mcpJson = null } = {}) {
       if (loaded.zoneNames && !loaded.zoneNames.has(z)) warnings.add(`loadout ${name}: zone "${z}" is not defined (top-level \`zones\` in the repo or user config), so it guards nothing`)
   // Resolve every loadout once: errors and warnings in any of them show up here.
   for (const n of names) {
-    const r = resolveLoadout(loaded, { loadout: n })
+    const r = resolveLoadout(loaded, { loadout: n, literal: true })
     for (const e of r.errors) errors.add(e)
     for (const w of r.warnings) warnings.add(`${n}: ${w}`)
     for (const i of r.items.mcp) {
@@ -218,6 +221,17 @@ COMMANDS.doctor = async ({ ctx }) => {
   if (!errors.length && !extra.errors.length) lines.push('ok: every loadout resolves')
   ctx.out(lines.join('\n'))
   return errors.length + extra.errors.length ? 1 : 0
+}
+
+COMMANDS.check = ({ opts, ctx }) => {
+  const loaded = loadLayers(ctx)
+  const mcpJson = ctx.readMcpJson?.() ?? null
+  const ci = opts.flags.has('ci') || Boolean((ctx.env ?? process.env).CI)
+  const inv = ci ? null : (ctx.checkInventory ?? (() => cachedInventory({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home })))()
+  const skipWhy = ci ? 'CI: no inventory' : 'no cached inventory; run `loadout inventory` first'
+  const { lines, failed } = checkLines({ config: doctorConfig(loaded, { mcpJson }), inventory: inv ? doctorInventory(loaded, inv, { mcpJson }) : null, inv, skipWhy, used: inv ? usedPlugins(loaded) : new Set() })
+  ctx.out(lines.join('\n'))
+  return failed ? 1 : 0
 }
 
 // ---------- compile / exec ----------
@@ -400,7 +414,7 @@ COMMANDS.sync = ({ opts, positional, ctx }) => {
   const changed = []
   let bad = 0
   for (const n of names) {
-    const r = resolveLoadout(withoutTree(loaded), { loadout: n })
+    const r = resolveLoadout(withoutTree(loaded), { loadout: n, literal: true })
     const st = codexState(r, inv)
     const file = profilePath(home, n)
     if (st.errors.length) {
@@ -447,7 +461,7 @@ export function doctorMcp(loaded, inv, { mcpJson = null, env = process.env } = {
   const listed = new Set()
   const blocked = new Map() // plugin:<plugin>:<server> → { why, loadouts }
   for (const n of ['base', ...loaded.defs.keys()]) {
-    const r = resolveLoadout(loaded, { loadout: n })
+    const r = resolveLoadout(loaded, { loadout: n, literal: true })
     if (r.errors.length) continue
     const c = compileClaude(r, inv, { mcpJson, env })
     const list = (c.env.FLEET_MCP ?? '').split(',').filter(Boolean)
@@ -536,6 +550,7 @@ export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
     const server = name && inv.mcp.find((m) => m.name === name)
     if (server?.status === 'disabled') warnings.push(`mcp "${n}" (${name}) is switched off for this path; a loadout can't turn it back on`)
   }
+  errors.push(...connectorErrors(loaded, inv))
   const mcp = doctorMcp(loaded, inv, { mcpJson })
   warnings.push(...mcp.warnings)
   notes.push(...mcp.notes)

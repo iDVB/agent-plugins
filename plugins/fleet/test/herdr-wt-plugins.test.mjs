@@ -86,93 +86,20 @@ echo '${init}'
   return { root, repo, run, calls, plugin, changes, wt: (n) => join(root, `repo-${n}`) }
 }
 
-const real = (p) => spawnSync('pwd', ['-P'], { cwd: p, encoding: 'utf8' }).stdout.trim()
-
-describe('herdr-wt plugin install (#350)', { skip: !hasZsh && 'needs zsh and jq' }, () => {
-  it('installs base floor + always at local scope from the tree, before the agent starts; skips unlisted marketplaces', () => {
+describe('herdr-wt installs no plugins per tree', { skip: !hasZsh && 'needs zsh and jq' }, () => {
+  it('runs no `claude plugin` command: the account\'s user-scope install serves every tree', () => {
     const t = setup()
     const r = t.run('demo')
     assert.equal(r.status, 0, r.stderr)
-    const wt = real(t.wt('demo'))
-    assert.deepEqual(
-      t.changes().map((c) => c.split(' | ')[0]),
-      ['claude plugin install guard@good --scope local', 'claude plugin install fleet@good --scope local', 'claude plugin install extras@good --scope local'],
-    )
-    for (const c of t.plugin()) {
-      assert.ok(c.includes(` | cwd=${wt} | `), `runs from the new tree: ${c}`)
-      assert.ok(c.endsWith('| cfg=unset'), `sets no config-dir variable: ${c}`)
-      assert.doesNotMatch(c, / update | -y\b| --yes\b/)
-    }
-    const all = t.calls()
-    const lastInstall = all.findLastIndex((c) => c.startsWith('claude plugin install'))
-    assert.ok(lastInstall < all.findIndex((c) => c.startsWith('herdr agent start')), 'installs come before the agent')
-    assert.ok(lastInstall < all.findIndex((c) => c.startsWith('herdr worktree open')), 'and before the workspace opens')
-    assert.match(r.stderr, /plugins: odd@other: marketplace other is not in guard\.pluginMarketplaces; skipped/)
-    assert.match(r.stderr, /plugins: installed guard@good, fleet@good, extras@good \(local scope/)
+    assert.equal(t.plugin().length, 0)
+    assert.doesNotMatch(r.stderr, /plugins:/)
+    assert.ok(t.calls().some((c) => c.startsWith('herdr agent start feat-demo')))
   })
 
-  it('is idempotent: current local records install nothing; an old version is uninstalled (keeping data) then installed', () => {
-    const rec = (id, version, path) => ({ id, version, scope: 'local', projectPath: path })
-    const t2 = setup()
-    const wt2 = t2.wt('again')
-    // other folders' records and a user-scope record never count for this tree
-    writeFileSync(
-      join(t2.root, 'records.json'),
-      JSON.stringify([
-        rec('guard@good', '1.0.0', wt2),
-        rec('fleet@good', '1.9.0', wt2),
-        rec('extras@good', '0.3.0', wt2),
-        rec('fleet@good', '2.0.0', join(t2.root, 'repo-other')),
-        { id: 'fleet@good', version: '2.0.0', scope: 'user' },
-      ]),
-    )
-    const r2 = t2.run('again')
-    assert.equal(r2.status, 0, r2.stderr)
-    assert.deepEqual(
-      t2.changes().map((c) => c.split(' | ')[0]),
-      ['claude plugin uninstall fleet@good --scope local --keep-data', 'claude plugin install fleet@good --scope local'],
-    )
-    assert.match(r2.stderr, /already current guard@good, extras@good/)
-
-    // a second run with everything current changes nothing
-    writeFileSync(join(t2.root, 'records.json'), JSON.stringify([rec('guard@good', '1.0.0', wt2), rec('fleet@good', '2.0.0', wt2), rec('extras@good', '0.3.0', wt2)]))
-    const before = t2.changes().length
-    assert.equal(t2.run('again').status, 0)
-    assert.equal(t2.changes().length, before)
-  })
-
-  it('a failed install is reported and the tree and agent still come up', () => {
-    const t = setup({ fail: ['fleet@good'] })
-    const r = t.run('flaky')
-    assert.equal(r.status, 0, r.stderr)
-    assert.ok(existsSync(t.wt('flaky')))
-    assert.match(r.stderr, /plugins: install fleet@good failed \(Error: network down\); the tree is created without it/)
-    assert.equal(t.changes().length, 3, 'the others still install')
-    assert.ok(t.calls().some((c) => c.startsWith('herdr agent start feat-flaky')))
-  })
-
-  it('no guard.pluginMarketplaces in the repo installs nothing', () => {
-    const t = setup({ allowed: null })
-    const r = t.run('bare')
+  it('still accepts --no-plugins (a no-op)', () => {
+    const t = setup()
+    const r = t.run('skip', '--no-plugins')
     assert.equal(r.status, 0, r.stderr)
     assert.equal(t.plugin().length, 0)
-    assert.match(r.stderr, /plugins: no guard\.pluginMarketplaces/)
-  })
-
-  it('--no-plugins skips the step', () => {
-    const t = setup()
-    assert.equal(t.run('skip', '--no-plugins').status, 0)
-    assert.equal(t.plugin().length, 0)
-  })
-
-  it('an unreadable marketplace list skips every plugin with a message and still starts the agent', () => {
-    const t = setup()
-    writeFileSync(join(t.root, 'markets.json'), 'not json')
-    const r = t.run('nomk')
-    assert.equal(r.status, 0, r.stderr)
-    assert.equal(t.changes().length, 0)
-    assert.match(r.stderr, /plugins: could not list marketplaces/)
-    assert.match(r.stderr, /plugins: fleet: in no listed marketplace; skipped/)
-    assert.ok(t.calls().some((c) => c.startsWith('herdr agent start')))
   })
 })

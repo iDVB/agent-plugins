@@ -1,8 +1,9 @@
 # How the loadout launcher works
 
 `L` is `node <fleet>/scripts/loadout.mjs`, as in `SKILL.md`. `write` copies `bin/fleet-claude.mjs` to `~/.local/share/fleet/` (a path no plugin update moves) and
-adds a `claude()` function that runs it. At each call it finds fleet (the checkout when run inside one, else the
-newest `fleet@…` installed for this folder; a user-scope one only with `launch: "all"`) and runs
+adds a `claude()` function that runs it. At each call it applies only where a `fleet.config.json` sits in the folder or a parent up to
+the git root (else plain `claude`, silently); it finds fleet (the checkout, a user-scope install or this folder's own,
+newest wins) and runs
 `loadout exec -- claude "$@"`, handing off to that fleet's own `bin/fleet-claude.mjs` first (#384), so the copy never
 needs refreshing after a plugin update; `L setup status` calls a copy too old to hand off stale. If fleet is missing or the loadout fails before launch, it starts plain `claude` with
 a one-line warning. A failed inventory probe counts as a loadout failure (#357): after one retry, `loadout exec`
@@ -10,12 +11,21 @@ refuses to start on a partial loadout (no plugins known, so their MCP servers wo
 without a loadout instead, saying why. Subcommands (`claude mcp …`, `--version`) pass straight through.
 
 Launch flags (#396): `-l`/`--loadout <l>`, `--role <r>`, `--add kind:x`, `--trim kind:x` before `--` go to
-`loadout exec`, never to claude, and survive the hand-off (the copy passes its args through unchanged). With none,
-inside Herdr (`HERDR_ENV=1`), the launcher asks Herdr (`pane get`, `agent list`, two seconds each) whether another
-agent runs in this workspace; if none does it adds `--role coordinator` and prints one stderr line. A set
-`FLEET_ROLE`, a slow or missing Herdr, or another agent there: the default. `claude -l <loadout>` is the one way to name a loadout by
+`loadout exec`, never to claude, and survive the hand-off (the copy passes its args through unchanged). Inside Herdr (`HERDR_ENV=1`) the
+launcher keeps one coordinator seat per workspace (`scripts/seat.mjs`, `~/.local/state/fleet/seats.json`): a plain
+start takes a free seat (no live agent in the holder's pane) with the seat's loadout and name and prints one stderr
+line; `-l coordinator` or `--role coordinator` takes a free seat too; a non-coordinator start in the holder's pane frees
+it. A set `FLEET_ROLE`, a slow or missing Herdr (two seconds), or a held seat: the default. A start without `--name`
+gets the seat's name, else the pane's saved one, as `--name`. A launch name that is a `roles` key (`coordinator`,
+`coordinator+x`) resolves through `roles`. `claude -l <loadout>` is the one way to name a loadout by
 hand: `claude -l coordinator -c` brings a coordinator back on its conversation. Never a tree `use` for a coordinator:
 it applies to every tab in that tree.
+
+`L setup write --yes` also adds what the account lacks for the plugins, once per machine: the marketplace and
+user-scope installs of fleet, guard and extras (Claude Code, and Codex where it is set up), by running
+`fleet-update --keep` (an account already pointed at a release stays there). `L setup status` prints a `plugins:`
+line with each harness's versions and pointer. Plugins are installed once per account, never per tree; to move an
+account to a release, `fleet-update [<tag>|latest]` (README § Update).
 
 A `claude` function defined before the block (an account shim) is kept as `__fleet_claude_prev`; fleet launches
 through it, adding only the loadout's env and args, so the shim still picks the account (#285). `loadout doctor`

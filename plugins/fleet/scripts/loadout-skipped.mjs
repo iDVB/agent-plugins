@@ -5,8 +5,8 @@
  * it such a session runs every installed plugin, skill and server, silently.
  *
  * Prints nothing when: the session has a loadout (FLEET_LOADOUT), the person turned the launcher off for this shell
- * (FLEET_LAUNCHER=off), the source is not `startup`, or the launcher wouldn't apply here (no fleet checkout or install
- * for this folder: findFleet in bin/fleet-claude.mjs). Claude Code only: Codex has no launcher function to skip.
+ * (FLEET_LAUNCHER=off), the source is not `startup`, or the launcher wouldn't apply here (no fleet.config.json in the
+ * repo, or no fleet copy: findFleet in bin/fleet-claude.mjs). Claude Code only: Codex has no launcher function to skip.
  *
  *   node loadout-skipped.mjs     reads the hook input (JSON) on stdin
  */

@@ -5,8 +5,8 @@ Read on demand from the `unpark` skill.
 > `${CLAUDE_PLUGIN_ROOT}` is the **fleet** plugin root (three folders above this file); Claude Code expands it, other agents expand it by hand.
 
 You are the coordinator (fresh session or the same pane). Requires Herdr (`HERDR_ENV=1`). The coordinator comes back
-through the launcher with `claude -l coordinator -c` (its conversation) or `claude -l coordinator` (fresh), #396; the
-first agent in an empty workspace starts as coordinator on its own. Never a tree `use` for it.
+through the launcher: a plain `claude -c` (its conversation) or `claude` (fresh) in the workspace takes the free
+coordinator seat with its loadout and name; `claude -l coordinator -c` works too. Never a tree `use` for it.
 
 ## 1. Read state
 

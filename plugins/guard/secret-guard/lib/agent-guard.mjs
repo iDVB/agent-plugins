@@ -615,6 +615,7 @@ function exec(args, env, state, depth, stdin) {
   const a = args.slice(1)
   if (NO_EXEC.has(name)) return
   checkProtectedFileArgs(name, a, state)
+  checkFleetUpdate(name, a, state)
   checkLinkArgs(name, a, state)
   // Assignments for this command are inherited by whatever it runs (`X=1 bash -c '…'`, `env`, sudo).
   const nest = env.size > 0 && !EXPORTERS.has(name)
@@ -2232,7 +2233,10 @@ const gitConfigWriteDeny = (path) =>
 const settingsWriteDeny = (path) =>
   BOARD_REPLY_PUB.test(String(path))
     ? boardReplyDeny(`writing ${path}`)
-    : deny('settings-write', `writing ${path} (a settings or loadout file): it registers these guard hooks, sets the repo-mode switch or chooses what a session loads; the human edits these files${dietHint(path)}`)
+    : deny('settings-write', `writing ${path} (a settings or loadout file): it registers these guard hooks, sets the repo-mode switch or chooses what a session loads; the human edits these files${dietHint(path)}. ${ASK_PATH_HINT}`)
+/** Where a config change can still go without the human running code (#324): the ask path, else one plain request. */
+const ASK_PATH_HINT =
+  "For the repo-root fleet.config.json or .fleet/loadout.json in a repo whose fleet config sets guard.askConfigWrites, use the Edit or Write tool: the human gets one yes/no. Otherwise ask the human for the change in plain words; don't hand them a script."
 /**
  * A `/fleet:diet` draft under `.fleet/diet/` that kept the real file's name (#255): name the draft so no tool reads
  * it as config (fleet finds `fleet.config.json` by walking up from the working folder, so a draft under that name
@@ -2291,7 +2295,8 @@ function realTarget(path, cwd) {
 
 /**
  * The current repo's own config or tree loadout file that `path` is, or null: real path (a symlinked folder counts
- * where it really is, a symlink AT the file never counts), in the repo root of the working folder's repo.
+ * where it really is, a symlink AT the file never counts), in the repo root of the working folder's repo or of another
+ * worktree of the same repo (same git common dir).
  * @param {(args: string[], cwd: string) => string | null} git
  * @returns {{ real: string, top: string, kind: 'config' | 'loadout' } | null}
  */
@@ -2302,7 +2307,14 @@ export function askableConfigFile(path, cwd, git) {
     if (existsSync(real) && !lstatSync(real).isFile()) return null
     const top = git(['rev-parse', '--show-toplevel'], dirname(real))
     const here = git(['rev-parse', '--show-toplevel'], cwd)
-    if (!top || !here || realpathSync(top) !== realpathSync(here)) return null
+    if (!top || !here) return null
+    // the working folder's repo, or another worktree of the same repo (same git common dir)
+    if (realpathSync(top) !== realpathSync(here)) {
+      const common = (dir) => git(['rev-parse', '--path-format=absolute', '--git-common-dir'], dir)
+      const a = common(dirname(real))
+      const b = common(cwd)
+      if (!a || !b || realpathSync(a) !== realpathSync(b)) return null
+    }
     const rel = relative(realpathSync(top), real)
     if (rel === REPO_CONFIG_NAME) return { real, top: realpathSync(top), kind: 'config' }
     if (rel === TREE_LOADOUT) return { real, top: realpathSync(top), kind: 'loadout' }
@@ -2449,6 +2461,34 @@ const promptText = (s, n = 60) => String(s).replace(/[\r\n\t]+/g, ' ').slice(0, 
 /** Commands that only read their file arguments. */
 const READS_FILES = new Set('cat less more head tail grep egrep fgrep rg ag wc diff cmp stat ls file bat od xxd hexdump md5 md5sum shasum sha1sum sha256sum readlink realpath echo printf git jq yq basename dirname'.split(' '))
 
+/** fleet-update (bin/fleet-update or fleet's scripts/update.mjs), named directly or run through a shell or node. */
+const FLEET_UPDATE = /(?:^|\/)(?:fleet-update|fleet\/(?:[^/]+\/)*scripts\/update\.mjs)$/
+
+/**
+ * fleet-update moves this account's one install of fleet, guard and extras (its marketplace pointer, the plugins,
+ * per-folder records with --cleanup) for every later session: the person says yes to each real run. A dry run or
+ * help passes. The program itself refuses a pointer move in an agent session unless it gets --yes.
+ */
+function checkFleetUpdate(name, a, state) {
+  let rest
+  if (FLEET_UPDATE.test(name)) rest = a
+  else {
+    const at = a.findIndex((x) => FLEET_UPDATE.test(x.text))
+    if (at < 0) return
+    rest = a.slice(at + 1)
+  }
+  const t = rest.map((x) => x.text)
+  if (t.some((x) => /^(?:--dry-run|-h|--help)$/.test(x))) return
+  const tag = t.find((x, i) => !x.startsWith('-') && !/^--(?:config-dir|marketplace|source)$/.test(t[i - 1] ?? '')) ?? (t.includes('--keep') ? 'its current release (--keep)' : 'latest')
+  const src = t[t.indexOf('--source') + 1]
+  const dirs = t.flatMap((x, i) => (t[i - 1] === '--config-dir' ? [x] : []))
+  ask(state, {
+    id: 'fleet-update',
+    kind: 'fleet-update',
+    why: `Move this account's fleet, guard and extras install to ${tag}${src && t.includes('--source') ? ` from source ${src}` : ''}${dirs.length ? ` (config ${dirs.join(', ')})` : ''}, for every later session${t.includes('--cleanup') ? '; also remove the per-folder plugin records, guard included (the user-scope guard stays on)' : ''}`,
+  })
+}
+
 /** Copiers and movers: only their destination is written (`cp .git/config /tmp/x` reads the config). */
 const COPIERS = /^(?:cp|gcp|mv|gmv|install|rsync|ditto|scp)$/
 
@@ -2470,6 +2510,15 @@ function checkProtectedFileArgs(name, a, state) {
     for (const x of a) if (!x.text.startsWith('-')) checkProtectedWrite(x.text, state)
   }
   if (READS_FILES.has(name)) return
+  // a package runner (`npx x`, `pnpm exec x`, `pnpm dlx x`, `yarn x`, `bunx x`) writes what x writes
+  const runnerAt = /^(?:npx|bunx)$/.test(name) ? 0 : /^(?:pnpm|npm|yarn|bun)$/.test(name) && /^(?:exec|dlx|x)$/.test(a[0]?.text ?? '') ? 1 : -1
+  if (runnerAt >= 0) {
+    const rest = a.slice(runnerAt)
+    const at = rest.findIndex((x) => !x.text.startsWith('-'))
+    if (at >= 0 && rest[at].known !== false) return checkProtectedFileArgs(basename(rest[at].text), rest.slice(at + 1), state)
+  }
+  // prettier only reports with --check/-c/--list-different/-l and no --write/-w
+  if (name === 'prettier' && a.some((x) => /^(?:--check|-c|--list-different|-l)$/.test(x.text)) && !a.some((x) => /^(?:--write|-w)$/.test(x.text))) return
   if ((name === 'sed' || name === 'gsed' || name === 'perl') && !a.some((x) => /^(?:-i|--in-place)/.test(x.text) || /^-[a-zA-Z]*i/.test(x.text))) return
   const operands = a.filter((x) => !x.text.startsWith('-'))
   const links = /^g?cp$/.test(name) && a.some((x) => /^-[a-zA-Z]*[ls]/.test(x.text) || /^--(?:link|symbolic-link)$/.test(x.text))

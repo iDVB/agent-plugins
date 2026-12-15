@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { main, readName, recordPath, syncOnce, waitAndSync } from '../scripts/pane-name.mjs'
+import { readSeats, seatFile, writeSeat } from '../scripts/seat.mjs'
 
 /** A git-tree folder (treeRoot looks for .git). */
 function tree() {
@@ -30,7 +31,9 @@ function fakeHerdr(agents) {
   return { run, calls }
 }
 
-const env = (o = {}) => ({ HERDR_PANE_ID: 'w1:p2', ...o })
+// a temp state dir: the seat (seat.mjs) is never the real one
+const STATE = mkdtempSync(join(tmpdir(), 'pane-name-state-'))
+const env = (o = {}) => ({ HERDR_PANE_ID: 'w1:p2', XDG_STATE_HOME: STATE, ...o })
 const now = () => Date.parse('2026-12-14T12:00:00Z')
 
 describe('pane-name', () => {
@@ -87,6 +90,25 @@ describe('pane-name', () => {
     const { run } = fakeHerdr([{ pane_id: 'w1:p2', agent: 'codex', cwd }])
     assert.equal(syncOnce({ env: env({ FLEET_AGENT_NAME: 'jones' }), run, now }), 'restored:jones')
     assert.equal(syncOnce({ env: env({ FLEET_AGENT_NAME: 'Not A Name' }), run: fakeHerdr([{ pane_id: 'w1:p2', cwd }]).run, now }), 'none')
+  })
+
+  it('the name it was started with beats an older record for the pane', () => {
+    const cwd = tree()
+    mkdirSync(join(cwd, '.fleet', 'names'), { recursive: true })
+    writeFileSync(recordPath(cwd, 'w1:p2'), JSON.stringify({ name: 'smith', pane: 'w1:p2', cwd }))
+    const { run } = fakeHerdr([{ pane_id: 'w1:p2', agent: 'claude', cwd }])
+    assert.equal(syncOnce({ env: env({ FLEET_AGENT_NAME: 'jones' }), run, now }), 'restored:jones')
+  })
+
+  it('a named seat holder keeps its workspace seat\'s name current; another pane does not', () => {
+    const cwd = tree()
+    const state = mkdtempSync(join(tmpdir(), 'pane-name-seat-'))
+    const file = seatFile({ XDG_STATE_HOME: state })
+    writeSeat(file, 'w1', { tree: cwd, pane: 'w1:p2', name: null, flags: ['--role', 'coordinator'] })
+    syncOnce({ env: env({ XDG_STATE_HOME: state }), run: fakeHerdr([{ pane_id: 'w1:p2', workspace_id: 'w1', name: 'lead', cwd }]).run, now })
+    assert.equal(readSeats(file).w1.name, 'lead')
+    syncOnce({ env: env({ XDG_STATE_HOME: state, HERDR_PANE_ID: 'w1:p3' }), run: fakeHerdr([{ pane_id: 'w1:p3', workspace_id: 'w1', name: 'other', cwd }]).run, now })
+    assert.equal(readSeats(file).w1.name, 'lead')
   })
 
   it('session start: an agent Herdr has not detected yet is waited for in the background', async () => {

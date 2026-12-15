@@ -3,8 +3,9 @@
  * fleet-claude — start Claude Code on the resolved fleet loadout, from a path that never changes (#256).
  *
  * `/fleet:loadout setup` copies this file to a stable place and points a `claude()` shell function at it. At call
- * time it finds fleet (the checkout when run inside one, and the newest fleet@<marketplace> installed for this
- * folder in Claude Code's installed_plugins.json; a user-scope install only with `launch` "all", #313; with both, the
+ * time it applies only where the folder's repo has a `fleet.config.json` (up to the git root); elsewhere it starts
+ * plain claude, silently. It finds fleet (the checkout when run inside one, and the newest fleet@<marketplace> in
+ * Claude Code's installed_plugins.json that serves this folder: user scope, or a project/local install for it; the
  * newer version wins and a tie goes to the checkout, #317) and runs its `loadout exec -- claude "$@"`. It never fails
  * closed: if fleet can't be found or the loadout errors before launch, it starts plain `claude` with a warning that
  * names the fleet copy, its version and the fix.
@@ -24,7 +25,7 @@
  * to itself when the hand-off can't load. `setup status` and `loadout doctor` look for the marker below.
  * @fleet-launcher-hands-off
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -110,48 +111,33 @@ function inside(dir, root) {
   return d === r || d.startsWith(r.endsWith(sep) ? r : r + sep)
 }
 
-const LAUNCH = ['installed-here', 'all']
 const expandHome = (p, home) => (p === '~' ? home : p.startsWith('~/') ? join(home, p.slice(2)) : resolve(p))
+// @fleet-launcher-config-switch: the repo's fleet.config.json switches the launcher on (setup's old-copy check)
+const CONFIG = 'fleet.config.json'
 
 /**
- * Where the launcher applies on this Claude account (#313), from the user config (`~/.config/fleet/config.json`):
- * `loadouts.launch` for the default config dir, `loadouts.accounts["<config dir>"].launch` for any other.
- * `installed-here` (the default): only a checkout or a project/local install for this folder starts a loadout.
- * `all`: a user-scope install counts too, so every folder of the account starts on one. An install record alone
- * never widens it: Claude Code can plant a user-scope copy on its own.
- * @returns {{ value: 'installed-here'|'all', source: string }}
+ * The on-switch: the repo's `fleet.config.json`, looked for from `cwd` up to the git root (the first folder holding
+ * `.git`), or null. A folder whose repo has none starts plain claude, whatever fleet is installed on the account, so a
+ * user-scope install never widens the launcher to unrelated work folders (#307, #313).
  */
-export function launchSetting(env = process.env, home = homedir()) {
-  const file = join(home, '.config', 'fleet', 'config.json')
-  let loadouts
-  try {
-    loadouts = JSON.parse(readFileSync(file, 'utf8'))?.loadouts
-  } catch {
-    return { value: 'installed-here', source: 'default' }
+export function repoConfig(cwd) {
+  let dir = resolve(cwd)
+  for (let i = 0; i < 40; i++) {
+    if (existsSync(join(dir, CONFIG))) return join(dir, CONFIG)
+    if (existsSync(join(dir, '.git'))) return null
+    const up = dirname(dir)
+    if (up === dir) return null
+    dir = up
   }
-  const def = join(home, '.claude')
-  const dir = env.CLAUDE_CONFIG_DIR ? expandHome(env.CLAUDE_CONFIG_DIR, home) : def
-  let raw
-  let where
-  if (dir === def) {
-    raw = loadouts?.launch
-    where = 'loadouts.launch'
-  } else {
-    const hit = Object.entries(loadouts?.accounts ?? {}).find(([k]) => expandHome(k, home) === dir)
-    raw = hit?.[1]?.launch
-    where = hit ? `loadouts.accounts["${hit[0]}"].launch` : null
-  }
-  if (raw === undefined) return { value: 'installed-here', source: 'default' }
-  if (!LAUNCH.includes(raw)) return { value: 'installed-here', source: `default; ${where} "${raw}" is not ${LAUNCH.join(' or ')}` }
-  return { value: raw, source: where }
+  return null
 }
 
 /**
- * The newest fleet@<any marketplace> install record for this folder on this Claude account, or null: a project/local
- * install whose project is `cwd` or a folder above it, or (only with `launch` "all") a user-scope install. Another
- * folder's install never counts (it would start a loadout in a repo that has not turned fleet on).
+ * The newest fleet@<any marketplace> install record on this Claude account that may serve `cwd`, or null: a
+ * project/local install whose project is `cwd` or a folder above it, or a user-scope install. Another folder's
+ * project/local install never counts. On a version tie the folder's own record wins.
  */
-export function installedFleetEntry(env = process.env, home = homedir(), cwd = process.cwd(), launch = launchSetting(env, home).value) {
+export function installedFleetEntry(env = process.env, home = homedir(), cwd = process.cwd()) {
   const file = join(
     env.CLAUDE_CONFIG_DIR || join(home, '.claude'),
     'plugins',
@@ -170,13 +156,13 @@ export function installedFleetEntry(env = process.env, home = homedir(), cwd = p
   const pick = (list) => list.sort(newer)[0] ?? null
   const here = pick(entries.filter((e) => e.projectPath && inside(cwd, e.projectPath)))
   const user = pick(entries.filter((e) => !e.projectPath && (e.scope === 'user' || e.scope === undefined)))
-  if (launch === 'all') return pick([here, user].filter(Boolean))
-  return here
+  if (here && user) return cmpVersion(fleetVersion(user.installPath) ?? user.version, fleetVersion(here.installPath) ?? here.version) > 0 ? user : here
+  return here ?? user
 }
 
 /** The install path of installedFleetEntry, or null. */
-export function installedFleet(env = process.env, home = homedir(), cwd = process.cwd(), launch) {
-  return installedFleetEntry(env, home, cwd, launch)?.installPath ?? null
+export function installedFleet(env = process.env, home = homedir(), cwd = process.cwd()) {
+  return installedFleetEntry(env, home, cwd)?.installPath ?? null
 }
 
 /** How a found fleet copy is named in messages: "checkout 0.29.0", "local install for /x 0.29.0". */
@@ -191,34 +177,40 @@ const fixFor = (f) => {
 }
 
 /**
- * Where fleet is for this call: { root, from: 'checkout'|'installed', version, entry?, other? } or null. With both a
- * checkout and an install that counts here (#313), the newer version wins (#317) and a tie goes to the checkout;
- * `other` is the copy that lost.
+ * Where fleet is for this call: { root, from: 'checkout'|'installed', version, entry?, other?, config } or null. Null
+ * when the repo has no fleet.config.json (the on-switch) or no fleet copy exists. With a checkout and an install,
+ * the newer version wins (#317) and a tie goes to the checkout; `other` is the copy that lost.
  */
 export function findFleet({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  const config = repoConfig(cwd)
+  if (!config) return null
   const found = []
   const co = checkoutFleet(cwd)
-  if (co) found.push({ root: co, from: 'checkout', version: fleetVersion(co) })
+  if (co) found.push({ root: co, from: 'checkout', version: fleetVersion(co), config })
   const e = installedFleetEntry(env, home, cwd)
-  if (e) found.push({ root: e.installPath, from: 'installed', version: fleetVersion(e.installPath) ?? e.version ?? null, entry: e })
+  if (e) found.push({ root: e.installPath, from: 'installed', version: fleetVersion(e.installPath) ?? e.version ?? null, entry: e, config })
   if (found.length < 2) return found[0] ?? null
   const [c, i] = found
   return cmpVersion(i.version, c.version) > 0 ? { ...i, other: c } : { ...c, other: i }
 }
 
+/** Why the launcher starts plain claude here, or null when it applies. */
+export function plainReason({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
+  if (!repoConfig(cwd)) return `no ${CONFIG} in this repo (the launcher applies only where the repo turns fleet on)`
+  if (!findFleet({ cwd, env, home })) return 'fleet not found (no checkout here, no fleet installed on this account)'
+  return null
+}
+
 /** One line for `doctor` and `setup status`: which fleet the launcher would use here, and why (#313, #317). */
 export function launcherLine({ cwd = process.cwd(), env = process.env, home = homedir() } = {}) {
-  const launch = launchSetting(env, home)
-  const tail = `launch: ${launch.value} (${launch.source})`
   const f = findFleet({ cwd, env, home })
   if (f) {
     const vs = f.other
       ? `; ${cmpVersion(f.version, f.other.version) > 0 ? 'newer than' : 'same version as'} the ${copyName(f.other)} at ${f.other.root}`
       : ''
-    return `launcher here: ${f.root} (${copyName(f)}${vs}) · ${tail}`
+    return `launcher here: ${f.root} (${copyName(f)}${vs}) · on: ${f.config}`
   }
-  const ignored = launch.value !== 'all' && installedFleetEntry(env, home, cwd, 'all')
-  return `launcher here: plain claude (no checkout, no fleet installed for this folder${ignored ? '; a user-scope install is ignored' : ''}) · ${tail}`
+  return `launcher here: plain claude (${plainReason({ cwd, env, home })})`
 }
 
 /**
@@ -444,31 +436,24 @@ export function splitLaunchArgs(args) {
   return { fleet, claude }
 }
 
-/** `herdr <args>` as parsed JSON, or null on any failure; two seconds at most, so a stuck Herdr never holds a start. */
-function herdrJson(args) {
-  const r = spawnSync('herdr', args, { encoding: 'utf8', timeout: 2000 })
-  if (r.status !== 0) return null
+/** Load a script module of the fleet copy that applies (`scripts/<name>.mjs`), or null when that copy has none. */
+async function loadScript(root, name) {
+  const file = join(root, 'scripts', `${name}.mjs`)
+  if (!existsSync(file)) return null
   try {
-    return JSON.parse(r.stdout)
+    return await import(pathToFileURL(realpathSync(file)).href)
   } catch {
     return null
   }
 }
 
-/**
- * The role a plain start gets from where it runs (#396): inside Herdr, the first agent in a workspace starts as
- * `coordinator`; every later tab gets the default. Null outside Herdr, with a role already set (FLEET_ROLE: a
- * worker or a restarted coordinator), when another agent already runs in this workspace, or when Herdr doesn't
- * answer. A launch flag skips it (the caller checks), and a tree `use` still picks the loadout (it ranks above roles).
- * `herdr(args)` returns parsed JSON or null (tests pass a fake).
- */
-export function firstTabRole(env, herdr = herdrJson) {
-  const me = env.HERDR_PANE_ID
-  if (env.HERDR_ENV !== '1' || !me || env.FLEET_ROLE) return null
-  const ws = herdr(['pane', 'get', me])?.result?.pane?.workspace_id
-  const agents = herdr(['agent', 'list'])?.result?.agents
-  if (!ws || !Array.isArray(agents)) return null
-  return agents.some((a) => a.workspace_id === ws && a.pane_id !== me) ? null : 'coordinator'
+/** True when claude's args already name the session. */
+const hasName = (args) => args.some((a, i) => (a === '--name' || a === '-n' || a.startsWith('--name=')) && !args.slice(0, i).includes('--'))
+
+/** Start `pane-name.mjs wait` in the background: once Herdr sees this pane's agent, it gets FLEET_AGENT_NAME. */
+function detachNameDefault(root, env) {
+  const child = spawn(process.execPath, [join(root, 'scripts', 'pane-name.mjs'), 'wait'], { detached: true, stdio: 'ignore', env })
+  child.unref()
 }
 
 export async function main(argv, ctx = {}) {
@@ -490,6 +475,8 @@ export async function main(argv, ctx = {}) {
     return spawn('claude', args, env)
   }
   if (env.FLEET_LAUNCHER === 'off' || PASS.has(args[0])) return plain(null)
+  // The on-switch: a repo without fleet.config.json starts plain claude, with no line (unrelated work folders).
+  if (!repoConfig(ctx.cwd ?? process.cwd())) return plain(null)
   const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })
   // #384: run the launcher of the fleet that applies here, when it is another file than this copy
   if (fleet && !ctx.delegated) {
@@ -510,7 +497,7 @@ export async function main(argv, ctx = {}) {
       for (const l of resumeNoteLines(args, { cwd: ctx.cwd, env, home: ctx.home })) err(l)
     } catch {}
   }
-  if (!fleet) return plain('fleet not found (no checkout here, no fleet installed for this folder)')
+  if (!fleet) return plain(plainReason({ cwd: ctx.cwd, env, home: ctx.home }))
   let mod
   try {
     mod = await (
@@ -519,11 +506,38 @@ export async function main(argv, ctx = {}) {
   } catch (e) {
     return plain(`can't load fleet's loadout from the ${copyName(fleet)} at ${fleet.root} (${e.message.split('\n')[0]}); ${fixFor(fleet)}`)
   }
-  // #396: with no launch flag, the first agent in a Herdr workspace starts as coordinator.
-  const role = split.fleet.length ? null : firstTabRole(env, ctx.herdr)
-  if (role) {
-    split.fleet.push('--role', role)
-    err(`fleet-claude: first agent in this Herdr workspace, starting as ${role} (claude -l base for the default)`)
+  // The coordinator seat of this Herdr workspace (scripts/seat.mjs): a plain start takes it when no live agent holds
+  // it, and comes back with the seat's loadout and name; `-l coordinator` takes it too; anything else gets the default.
+  const seatMod = ctx.seat ?? (await loadScript(fleet.root, 'seat'))
+  let seat = null
+  if (seatMod?.seatStart) {
+    try {
+      seat = seatMod.seatStart({ env, cwd: ctx.cwd ?? process.cwd(), home: ctx.home, flags: [...split.fleet], herdr: ctx.herdr })
+      split.fleet.splice(0, split.fleet.length, ...seat.flags)
+      if (seat.note) err(seat.note)
+    } catch (e) {
+      err(`fleet-claude: coordinator seat skipped (${e.message.split('\n')[0]})`)
+    }
+  }
+  // The name this pane's agent should have (#368): the seat's when it took the seat, else the pane's saved name (not
+  // when this start just left the coordinator's pane). Passed as --name, so loadout exec sets FLEET_AGENT_NAME, and
+  // a background pane-name restore re-applies it in Herdr whichever plugin copy Claude Code loads.
+  const pane = env.HERDR_PANE_ID
+  if (pane && !hasName(args)) {
+    let name = seat?.name ?? null
+    if (!name && !seat?.freed) {
+      const pn = ctx.paneName ?? (await loadScript(fleet.root, 'pane-name'))
+      try {
+        name = pn?.readName?.(ctx.cwd ?? process.cwd(), pane)?.name ?? null
+      } catch {}
+    }
+    if (name) {
+      const end = args.indexOf('--')
+      args.splice(end < 0 ? args.length : end, 0, '--name', name)
+      try {
+        ;(ctx.detachName ?? detachNameDefault)(fleet.root, { ...env, FLEET_AGENT_NAME: name })
+      } catch {}
+    }
   }
   let launched = null
   const errors = []

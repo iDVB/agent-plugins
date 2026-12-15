@@ -10,7 +10,7 @@ const HERDR_WT = fileURLToPath(new URL('../bin/herdr-wt', import.meta.url))
 const hasZsh = spawnSync('zsh', ['-c', 'true']).status === 0 && spawnSync('jq', ['--version']).status === 0
 
 /** A temp repo plus stub `herdr` (logs each call) and `claude` (version + a /context init event). */
-function setup() {
+function setup({ repoConfig = null, strayInput = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'herdr-wt-'))
   const repo = join(root, 'repo')
   const stubs = join(root, 'stubs')
@@ -22,6 +22,10 @@ function setup() {
   git('init', '-q', '-b', 'main')
   writeFileSync(join(repo, 'README.md'), 'x\n')
   git('add', 'README.md')
+  if (repoConfig) {
+    writeFileSync(join(repo, 'fleet.config.json'), JSON.stringify(repoConfig))
+    git('add', 'fleet.config.json')
+  }
   git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init')
   const log = join(root, 'herdr.log')
   writeFileSync(
@@ -30,8 +34,9 @@ function setup() {
 printf '%s\\n' "$*" >> '${log}'
 case "$1 $2" in
   "worktree open") echo '{"result":{"workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"w1:p1"},"already_open":false}}' ;;
-  "pane get") echo '{"result":{"pane":{}}}' ;;
-  "pane read") echo '% ' ;;
+  "pane get") echo '{"result":{"pane":{"workspace_id":"w1"}}}' ;;
+  "agent list") echo '{"result":{"agents":[]}}' ;;
+  "pane read") if [ -n '${strayInput ? 1 : ''}' ] && ! grep -q 'send-keys' '${log}'; then echo '% d'; else echo '% '; fi ;;
   *) echo '{}' ;;
 esac
 `,
@@ -50,9 +55,10 @@ echo '${init}'
     spawnSync('zsh', [HERDR_WT, ...args], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${stubs}:${process.env.PATH}`, HOME: home, HERDR_PANE_ID: '', FLEET_ROLE: '', FLEET_COORDINATOR: '' },
+      env: { ...process.env, PATH: `${stubs}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: '', HERDR_PANE_ID: '', FLEET_ROLE: '', FLEET_COORDINATOR: '' },
     })
-  return { root, repo, run, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
+  const seats = () => (existsSync(join(home, '.local', 'state', 'fleet', 'seats.json')) ? JSON.parse(readFileSync(join(home, '.local', 'state', 'fleet', 'seats.json'), 'utf8')) : {})
+  return { root, repo, run, seats, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
 }
 
 describe('herdr-wt --loadout', { skip: !hasZsh && 'needs zsh and jq' }, () => {
@@ -80,6 +86,40 @@ describe('herdr-wt --loadout', { skip: !hasZsh && 'needs zsh and jq' }, () => {
     assert.match(start, / --name feat-plain$/)
     assert.ok(t.calls().includes('pane report-metadata w1:p1 --source fleet-loadout --token loadout=coordinator'))
     assert.match(r.stderr, /started on loadout coordinator/)
+  })
+
+  it("an unbound tree starts on the repo's roles.coordinator (compiled by role, not by name)", () => {
+    const t = setup({ repoConfig: { loadouts: { roles: { coordinator: 'base+browser' } } } })
+    const r = t.run('roled')
+    assert.equal(r.status, 0, r.stderr)
+    assert.ok(!existsSync(join(t.root, 'repo-roled', '.fleet', 'loadout.json')), 'the tree stays unbound')
+    assert.ok(t.calls().includes('pane report-metadata w1:p1 --source fleet-loadout --token loadout=base+browser'))
+  })
+
+  it('the first claude agent claims the workspace coordinator seat: by role unbound, by loadout when bound', () => {
+    const t = setup()
+    assert.equal(t.run('seat').status, 0)
+    let seat = t.seats().w1
+    assert.equal(seat.pane, 'w1:p1')
+    assert.equal(seat.name, 'feat-seat')
+    assert.deepEqual(seat.flags, ['--role', 'coordinator'])
+    const b = setup()
+    assert.equal(b.run('bound', '--loadout', 'base+browser').status, 0)
+    seat = b.seats().w1
+    assert.deepEqual(seat.flags, ['--loadout', 'base+browser'])
+    const c = setup()
+    assert.equal(c.run('cx', '--kind', 'codex').status, 0)
+    assert.deepEqual(c.seats(), {}, 'a codex tree claims no seat')
+  })
+
+  it('opens the workspace without focus and clears stray input on the prompt before typing', () => {
+    const t = setup({ strayInput: true })
+    const r = t.run('stray')
+    assert.equal(r.status, 0, r.stderr)
+    const calls = t.calls()
+    assert.match(calls.find((c) => c.startsWith('worktree open')), / --no-focus$/)
+    assert.ok(!calls.some((c) => / --focus\b/.test(c)))
+    assert.ok(calls.includes('pane send-keys w1:p1 ctrl+u'), calls.join('\n'))
   })
 
   it('an explicit --loadout wins over the coordinator default', () => {

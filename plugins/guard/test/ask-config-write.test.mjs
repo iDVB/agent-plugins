@@ -194,3 +194,16 @@ describe('ask for repo config writes (#324): Edit and Write', () => {
     assert.equal(codex.decision, 'deny', 'Codex has no ask: it stays a deny')
   })
 })
+
+describe('ask for repo config writes: another worktree of the same repo', () => {
+  it('asks for the repo-root config of a sibling worktree, still denies another repo', () => {
+    const MAIN = repo('wt-main', ON)
+    git(['add', '-A'], MAIN)
+    git(['-c', 'user.name=Smith', '-c', 'user.email=s@example.invalid', 'commit', '-qm', 'init'], MAIN)
+    const SIB = join(BASE, 'wt-sib')
+    git(['worktree', 'add', '-q', '-b', 'feat-x', SIB], MAIN)
+    writeFileSync(join(MAIN, 'sib.json'), json({ ...ON, branchPrefix: 'feat-' }))
+    asks(`cp sib.json ${SIB}/${CFG}`, ['Sections added: branchPrefix.'], MAIN)
+    denies(`cp sib.json ${OTHER}/${CFG}`, MAIN)
+  })
+})

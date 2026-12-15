@@ -19,12 +19,12 @@
 #          --loadout <l> binds the tree to loadout <l> (`.fleet/loadout.json` in the new tree; `a+b`
 #          stacks add-ons). A claude agent in a tree with a binding starts on it (`loadout compile`), and
 #          the pane reports `loadout=<l>` as a Herdr token for the tab bar ($loadout). With no binding, a
-#          claude agent starts on the `coordinator` loadout (the tree is not bound to it, so agents that
-#          coordinator starts stay on base); --loadout still wins.
-#          Plugins (claude trees): before the agent starts, the account's base plugins (base floor + user
-#          `always`) are installed at local scope in the tree, from marketplaces in the repo's
-#          guard.pluginMarketplaces only (scripts/tree-plugins.mjs). Already current: nothing runs. A failed
-#          install is reported and the tree is still created. --no-plugins skips the step.
+#          claude agent starts on the coordinator role (`compile --role coordinator`, so a repo's
+#          `roles.coordinator` applies; the tree is not bound to it, so agents that coordinator starts stay
+#          on base); --loadout still wins. That first claude agent also claims the workspace's coordinator seat
+#          (scripts/seat.mjs claim), so a plain `claude` restart in the workspace comes back as it.
+#          Plugins: nothing is installed per tree. The account's one user-scope install serves every tree
+#          (`fleet-update` sets it up and moves it). --no-plugins is accepted and does nothing.
 #          The agent is named after the branch (lowercased, max 32 chars), the same as the
 #          workspace label; a claude agent also gets `--name` with it (unless the args set
 #          one), so tab, Herdr name and session name (SendMessage) are one word.
@@ -42,7 +42,7 @@ usage() { awk 'NR>1 && /^#/ {print; next} NR>1 {exit}' "$script_path" | sed 's/^
 die() { echo "herdr-wt: $*" >&2; exit 1; }
 note() { echo "herdr-wt: $*" >&2; }
 
-mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0; loadout=""; plugins=1
+mode="create"; name=""; kind="claude"; base=""; start_agent=1; run_install=0; loadout=""
 force=0; keep_branch=0; yes=0
 typeset -a agent_args; agent_args=()
 [[ "${1:-}" == "rm" || "${1:-}" == "ls" || "${1:-}" == "menu" ]] && { mode="$1"; shift; }
@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     --no-agent) start_agent=0; shift ;;
     --install) run_install=1; shift ;;
     --no-install) shift ;;
-    --no-plugins) plugins=0; shift ;;
+    --no-plugins) shift ;;
     --force) force=1; shift ;;
     --keep-branch) keep_branch=1; shift ;;
     --yes|-y) yes=1; shift ;;
@@ -289,13 +289,9 @@ if [[ -n "$loadout" ]]; then
   note "tree bound to loadout $loadout ($bind_file)"
 fi
 
-# 1c. Plugins: the account's base plugins at local scope, before any agent starts here (#350). Never fatal.
-if [[ "$kind" == claude ]] && (( plugins )); then
-  node "${script_path:A:h}/../scripts/tree-plugins.mjs" --cwd "$wt_path" || note "plugin step failed; carrying on without it"
-fi
-
 # 2. Herdr workspace: open returns the existing one when it is already open.
-out=$(herdr worktree open --cwd "$main_root" --path "$wt_path" --label "$branch" --focus)
+# --no-focus: a new workspace that takes focus catches the person's keystrokes (a stray letter on its prompt).
+out=$(herdr worktree open --cwd "$main_root" --path "$wt_path" --label "$branch" --no-focus)
 ws_id=$(jq -r '.result.workspace.workspace_id // empty' <<<"$out")
 pane_id=$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")
 already_open=$(jq -r '.result.already_open // false' <<<"$out")
@@ -319,6 +315,8 @@ wait_for_prompt() {  # wait until the pane's shell has finished init and shows i
   for i in {1..60}; do
     last=$(herdr pane read "$pane_id" --source visible 2>/dev/null | grep -v '^\s*$' | tail -1 || true)
     [[ "$last" =~ '[%$#>] ?$' ]] && return 0
+    # A prompt with stray input on it (keys typed while the pane had focus): clear the line, then look again.
+    [[ "$last" =~ '[%$#>] [^ ]' ]] && herdr pane send-keys "$pane_id" ctrl+u >/dev/null 2>&1
     sleep 0.5
   done
   return 1
@@ -357,7 +355,7 @@ if (( start_agent )); then
   if [[ "$kind" == claude ]] && (( ! ${agent_args[(I)(--name|-n|--name=*)]} )); then
     extra=(--name "$agent_name" "${extra[@]}")
   fi
-  # A bound tree starts its claude agent on its binding; an unbound one on `coordinator`, without binding the tree
+  # A bound tree starts its claude agent on its binding; an unbound one on the coordinator role, without binding the tree
   # (agents it starts stay on base). Compiled flags go in front of the caller's.
   lo_name=""; lo_json=""
   if [[ "$kind" == claude ]]; then
@@ -371,8 +369,8 @@ if (( start_agent )); then
     elif [[ -n "$owned" ]]; then
       note "$owned passed: starting without the default coordinator loadout"
     else
-      lo_json=$("$loadout_bin" compile coordinator --cwd "$wt_path" --name "$agent_name" --format json) \
-        || { note "loadout compile failed for coordinator in $wt_path; starting without a loadout"; lo_json=""; }
+      lo_json=$("$loadout_bin" compile --role coordinator --cwd "$wt_path" --name "$agent_name" --format json) \
+        || { note "loadout compile failed for the coordinator role in $wt_path; starting without a loadout"; lo_json=""; }
     fi
   fi
   if [[ -n "$lo_json" ]]; then
@@ -387,6 +385,14 @@ if (( start_agent )); then
     die "$res"
   done
   [[ "$res" == *agent_pane_busy* ]] && die "pane $pane_id never became an available shell"
+  # The first agent in a new tree holds its workspace's coordinator seat (scripts/seat.mjs): a plain `claude`
+  # restart anywhere in the workspace comes back as it, with its name and loadout.
+  if [[ "$kind" == claude ]]; then
+    seat_args=(claim --pane "$pane_id" --cwd "$wt_path" --name "$agent_name")
+    [[ -f "$bind_file" && -n "$lo_name" ]] && seat_args+=(--loadout "$lo_name")
+    node "${script_path:A:h:h}/scripts/seat.mjs" "${seat_args[@]}" >/dev/null 2>&1 \
+      || note "could not record the coordinator seat"
+  fi
   if [[ -n "$lo_name" ]]; then
     herdr pane report-metadata "$pane_id" --source fleet-loadout --token "loadout=$lo_name" >/dev/null 2>&1 \
       || note "could not report the loadout token to Herdr"

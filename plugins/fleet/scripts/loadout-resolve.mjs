@@ -271,7 +271,32 @@ export function splitName(text) {
   return { main, addons: parts.filter(Boolean) }
 }
 
+/**
+ * The role a loadout named at launch stands for: its main part when that is a key of `roles` at the repo, user or
+ * base layer (`coordinator`, `coordinator+browser`), else null. Such a name resolves through `roles` (repo, then
+ * user, then base) instead of naming the loadout itself, so a repo's `roles.coordinator` applies to `-l coordinator`.
+ */
+export function namedRole(layers, loadout) {
+  const { main } = splitName(loadout)
+  if (!main) return null
+  return ['repo', 'user', 'base'].some((l) => Object.hasOwn(obj(layers?.[l]?.roles), main)) ? main : null
+}
+
+function roleName({ layers, role, addons }) {
+  for (const layer of ['repo', 'user', 'base']) {
+    const v = obj(layers[layer].roles)[role]
+    if (typeof v === 'string' && v) {
+      const s = splitName(v)
+      if (s.main) return { main: s.main, addons: [...new Set([...s.addons, ...addons])], chosenBy: `${layer} roles` }
+    }
+  }
+  return { main: role, addons, chosenBy: 'session' }
+}
+
 function chooseName({ layers, session, role }) {
+  // A launch name that is a role: resolve it through the roles, above a tree `use`.
+  const named = session.literal ? null : namedRole(layers, session.loadout)
+  if (named) return roleName({ layers, role: named, addons: splitName(session.loadout).addons })
   const pick = [
     ['session', session.loadout],
     ['tree', layers.tree.use],
@@ -317,7 +342,7 @@ export function resolveLoadout(loaded, session = {}) {
   const { layers, defs } = loaded
   const errors = [...(loaded.errors ?? []), ...validate(loaded)]
   const warnings = []
-  const role = session.role || null
+  const role = (session.literal ? null : namedRole(layers, session.loadout)) || session.role || null
   const { main, addons, chosenBy } = chooseName({ layers, session, role })
   const chain = expand(main, defs, [], [], errors)
   for (const a of addons) expand(a, defs, [], chain, errors)
