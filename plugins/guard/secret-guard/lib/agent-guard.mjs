@@ -980,6 +980,15 @@ function checkBareLaunch(kind, a, via, state) {
   if (a.some((x) => /^(?:-v|-V|--version|-h|--help)$/.test(x.text))) return
   const first = a[0]
   if (first?.known && (NO_SESSION[kind] ?? OTHER_NO_SESSION).has(first.text)) return
+  // the fleet launcher's own flags (`claude -l <loadout>`, `--role <r>`, #396): a loadout launch, judged by the spawn list
+  if (kind === 'claude') {
+    const lo = optionValue(a, ['-l', '--loadout'])
+    const role = optionValue(a, ['--role'])
+    if (lo || role) {
+      const flags = new Set(a.map((x) => x.text.split('=')[0]).filter((t) => t === '--add' || t === '--cwd'))
+      return checkSpawn({ name: lo, flags }, via, state)
+    }
+  }
   deny('loadout-spawn', `${via} starts a new ${kind} session without a loadout (today's full defaults) from a session on loadout ${hookEnv(state).FLEET_LOADOUT}. Start agents with \`loadout exec <loadout> -- ${kind} …\` (a loadout this session may start), or ask the coordinator`)
 }
 

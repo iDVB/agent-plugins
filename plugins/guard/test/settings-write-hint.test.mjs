@@ -24,3 +24,13 @@ test('a real fleet-update run asks the person; a dry run or help passes; marketp
   for (const c of ['fleet-update v0.40.0 --dry-run', 'fleet-update --help']) assert.equal(hit(c), null, c)
   assert.equal(hit('claude plugin marketplace add o/r#v1').id, 'harness-config')
 })
+
+test('claude -l <loadout> / --role (the fleet launcher flags) is a loadout launch judged by the spawn list', () => {
+  const id = (c, env) => checkCommand(c, { cwd: '/tmp', hookEnv: env })?.id ?? null
+  const coord = { FLEET_LOADOUT: 'coordinator', FLEET_SPAWN: '*' }
+  const base = { FLEET_LOADOUT: 'base', FLEET_SPAWN: 'base' }
+  for (const c of ['claude -l coordinator -c', 'claude --role coordinator', 'herdr pane run w1:p1 "claude -l coordinator --resume x"']) assert.equal(id(c, coord), null, c)
+  assert.equal(id('claude', coord), 'loadout-spawn')
+  assert.equal(id('claude -l base', base), null)
+  for (const c of ['claude -l coordinator', 'claude --role coordinator', 'claude -l base --add comms']) assert.equal(id(c, base), 'loadout-spawn', c)
+})
