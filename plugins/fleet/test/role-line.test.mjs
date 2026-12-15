@@ -27,7 +27,14 @@ describe('role line: what to do when the loadout lacks something (#397)', () => 
   it('any other session tells the person which loadout to start', () => {
     const line = roleLine({ FLEET_LOADOUT: 'base', FLEET_SPAWN: '' }, BIN)
     assert.match(line, /Loadouts save context/)
-    assert.ok(line.includes(`\`${BIN} exec base+<that loadout> -- claude\``))
+    assert.ok(line.includes('`claude -l +<that loadout>`'), line)
     assert.doesNotMatch(line, /Ask the coordinator/)
+  })
+
+  it('names the short launcher form (#396): a coordinator learns its restart command; Codex keeps loadout exec', () => {
+    const coord = roleLine({ FLEET_LOADOUT: 'coordinator', FLEET_SPAWN: '*' }, BIN)
+    assert.ok(coord.includes('Restart this session as itself: `claude -l coordinator -c`'), coord)
+    const codex = roleLine({ FLEET_LOADOUT: 'base', CODEX_THREAD_ID: 't' }, BIN)
+    assert.ok(codex.includes(`\`${BIN} exec +<that loadout> -- codex\``), codex)
   })
 })

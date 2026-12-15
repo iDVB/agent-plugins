@@ -100,7 +100,7 @@ describe('loadout now (#383)', () => {
     assert.match(text, /^loadout: dev /)
     assert.match(
       text,
-      /^this folder now picks mail \(the repo config .*\), not dev: the config changed since launch\. Start fresh on it: \/fleet\/bin\/loadout exec mail -- claude$/m,
+      /^this folder now picks mail \(the repo config .*\), not dev: the config changed since launch\. Start fresh on it: claude -l mail$/m,
     )
     assert.doesNotMatch(text, /changed since launch: /)
   })
@@ -124,7 +124,7 @@ describe('loadout now (#383)', () => {
     const { text } = await now(fx, env)
     assert.match(
       text,
-      /^changed since launch: dev resolves differently today .* Start fresh to get it: \/fleet\/bin\/loadout exec dev -- claude$/m,
+      /^changed since launch: dev resolves differently today .* Start fresh to get it: claude -l dev$/m,
     )
   })
 
@@ -153,7 +153,19 @@ describe('loadout now (#383)', () => {
     const { text } = await now(fx, { ...launchEnv(fx, {}), CODEX_THREAD_ID: 't1' })
     assert.match(text, /exec 'dev\+<loadout>' -- codex$/m)
     assert.match((await now(fx, {}, ['--harness', 'codex'])).text, /exec dev -- codex$/m)
-    assert.equal(startCommand('a b', { bin: '/x' }), "/x exec 'a b' -- claude")
+    assert.equal(startCommand('a b', { bin: '/x', launcher: false }), "/x exec 'a b' -- claude")
+  })
+
+  it('through the launcher the start command is the short claude -l form (#396); a worker keeps the long one', () => {
+    assert.equal(
+      startCommand('coordinator', { role: 'coordinator', bin: '/x' }),
+      'claude -l coordinator',
+    )
+    assert.equal(startCommand('dev+<loadout>', { bin: '/x' }), "claude -l 'dev+<loadout>'")
+    assert.equal(
+      startCommand('dev', { role: 'worker', coordinator: 'boss', bin: '/x' }),
+      '/x exec dev --role worker --coordinator boss -- claude',
+    )
   })
 
   it('the launch record names are reserved: a loadout env cannot set them', () => {

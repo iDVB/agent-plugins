@@ -444,6 +444,33 @@ export function splitLaunchArgs(args) {
   return { fleet, claude }
 }
 
+/** `herdr <args>` as parsed JSON, or null on any failure; two seconds at most, so a stuck Herdr never holds a start. */
+function herdrJson(args) {
+  const r = spawnSync('herdr', args, { encoding: 'utf8', timeout: 2000 })
+  if (r.status !== 0) return null
+  try {
+    return JSON.parse(r.stdout)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The role a plain start gets from where it runs (#396): inside Herdr, the first agent in a workspace starts as
+ * `coordinator`; every later tab gets the default. Null outside Herdr, with a role already set (FLEET_ROLE: a
+ * worker or a restarted coordinator), when another agent already runs in this workspace, or when Herdr doesn't
+ * answer. A launch flag skips it (the caller checks), and a tree `use` still picks the loadout (it ranks above roles).
+ * `herdr(args)` returns parsed JSON or null (tests pass a fake).
+ */
+export function firstTabRole(env, herdr = herdrJson) {
+  const me = env.HERDR_PANE_ID
+  if (env.HERDR_ENV !== '1' || !me || env.FLEET_ROLE) return null
+  const ws = herdr(['pane', 'get', me])?.result?.pane?.workspace_id
+  const agents = herdr(['agent', 'list'])?.result?.agents
+  if (!ws || !Array.isArray(agents)) return null
+  return agents.some((a) => a.workspace_id === ws && a.pane_id !== me) ? null : 'coordinator'
+}
+
 export async function main(argv, ctx = {}) {
   const env = ctx.env ?? process.env
   const err = ctx.err ?? ((s) => process.stderr.write(`${s}\n`))
@@ -491,6 +518,12 @@ export async function main(argv, ctx = {}) {
     )(fleet.root)
   } catch (e) {
     return plain(`can't load fleet's loadout from the ${copyName(fleet)} at ${fleet.root} (${e.message.split('\n')[0]}); ${fixFor(fleet)}`)
+  }
+  // #396: with no launch flag, the first agent in a Herdr workspace starts as coordinator.
+  const role = split.fleet.length ? null : firstTabRole(env, ctx.herdr)
+  if (role) {
+    split.fleet.push('--role', role)
+    err(`fleet-claude: first agent in this Herdr workspace, starting as ${role} (claude -l base for the default)`)
   }
   let launched = null
   const errors = []

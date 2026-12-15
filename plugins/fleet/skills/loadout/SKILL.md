@@ -26,7 +26,7 @@ path). All of it is the person's own shell rc, so nothing is written without the
 
 Another shell than `$SHELL`: add `--shell zsh|bash|fish`. Another rc file: `--rc <file>`.
 
-How it works, the `launcher here:` and install-version lines, launch notes and `FLEET_LAUNCH_NOTES=off`:
+How it works, launch flags (`claude -l <loadout>`, #396), `launcher here:`, launch notes:
 `references/launcher.md`.
 
 **After a plugin update:** start a fresh session, not `claude -c`/`--resume` (it may keep the old copy, #378).

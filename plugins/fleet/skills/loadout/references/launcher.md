@@ -9,6 +9,14 @@ a one-line warning. A failed inventory probe counts as a loadout failure (#357):
 refuses to start on a partial loadout (no plugins known, so their MCP servers would be blocked), and the session starts
 without a loadout instead, saying why. Subcommands (`claude mcp …`, `--version`) pass straight through.
 
+Launch flags (#396): `-l`/`--loadout <l>`, `--role <r>`, `--add kind:x`, `--trim kind:x` before `--` go to
+`loadout exec`, never to claude, and survive the hand-off (the copy passes its args through unchanged). With none,
+inside Herdr (`HERDR_ENV=1`), the launcher asks Herdr (`pane get`, `agent list`, two seconds each) whether another
+agent runs in this workspace; if none does it adds `--role coordinator` and prints one stderr line. A set
+`FLEET_ROLE`, a slow or missing Herdr, or another agent there: the default. `claude -l <loadout>` is the one way to name a loadout by
+hand: `claude -l coordinator -c` brings a coordinator back on its conversation. Never a tree `use` for a coordinator:
+it applies to every tab in that tree.
+
 A `claude` function defined before the block (an account shim) is kept as `__fleet_claude_prev`; fleet launches
 through it, adding only the loadout's env and args, so the shim still picks the account (#285). `loadout doctor`
 names the config dir and its user layer (one per account, #292). A shim's own `--settings` file belongs in the

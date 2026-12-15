@@ -53,11 +53,22 @@ export function chosenText(by, { role, files = {} } = {}) {
   }
 }
 
-/** The `loadout exec` command that starts a fresh session on `name`. */
+/**
+ * The command that starts a fresh session on `name`. Through the `claude()` launcher that is the short form,
+ * `claude -l <name>` (#396), the one way agents tell the person; add `-c` to keep the conversation. The long
+ * `loadout exec` form is for a worker (it names its coordinator), another harness, or `launcher: false` (none set up).
+ */
 export function startCommand(
   name,
-  { role, coordinator, harness = 'claude', bin = join(FLEET_ROOT, 'bin', 'loadout') } = {},
+  {
+    role,
+    coordinator,
+    harness = 'claude',
+    bin = join(FLEET_ROOT, 'bin', 'loadout'),
+    launcher = true,
+  } = {},
 ) {
+  if (launcher && harness === 'claude' && !coordinator) return `claude -l ${quote(name)}`
   const parts = [bin, 'exec', name]
   if (role) parts.push('--role', role)
   if (coordinator) parts.push('--coordinator', coordinator)
@@ -83,7 +94,7 @@ export function nowLines(loaded, { env, show, harness = harnessOf(env), bin } = 
     lines.push(
       'loadout: none: this session was not started through the launcher, so it runs everything installed and switched on (no loadout applied).',
       'role: none · agent name: none · coordinator: none · add-ons: none',
-      `fix: run /fleet:loadout setup once (adds the claude() launcher to your shell rc), then start a new session; or start one now with: ${startCommand(folder.name, { role, harness, bin })}`,
+      `fix: run /fleet:loadout setup once (adds the claude() launcher to your shell rc), then start a new session; or start one now with: ${startCommand(folder.name, { role, harness, bin, launcher: false })}`,
       `this folder would pick: ${folder.name} (${chosenText(folder.chosenBy, { role, files: loaded.files })})`,
     )
     lines.push(...body(show(folder)))

@@ -26,7 +26,10 @@ herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~
 
 ## Loadouts
 
-You stay on the bare `coordinator` loadout; each agent starts on the smallest loadout its task needs.
+You stay on the bare `coordinator` loadout; each agent starts on the smallest loadout its task needs. The first agent
+in a Herdr workspace starts as coordinator; every other tab gets the default (#396). To restart yourself as coordinator,
+or to tell the person how: `claude -l coordinator -c` (`claude -l coordinator` for a fresh session). Never a tree
+`use` for it: a tree `use` applies to every tab in that tree, so your agents would start as coordinators too.
 
 - **Catalog:** `loadout list --brief` (one line each, ≤0.3k tokens). `loadout show <l> --why` for the detail,
   `loadout doctor` when a name doesn't resolve.

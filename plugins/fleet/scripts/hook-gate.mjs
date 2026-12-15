@@ -35,9 +35,13 @@ export function roleLine(env = process.env, bin = LOADOUT_BIN) {
   if (env.FLEET_COORDINATOR || env.FLEET_ROLE === 'worker')
     return `${head} Missing a skill, MCP or plugin? Ask the coordinator; never widen your own.`.slice(0, 200)
   const find = `Loadouts save context, they don't limit what you may do: when a task needs a skill, MCP or plugin you lack (e.g. sending a Slack message), \`${bin} list --brief\` names the loadout that has it;`
+  // #396: the short launcher form is the one way to name a loadout; Codex has no launcher, so it keeps the long one.
+  const codex =
+    env.FLEET_HARNESS === 'codex' || (!env.FLEET_HARNESS && !env.CLAUDECODE && Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX))
+  const start = (l) => (codex ? `${bin} exec ${l} -- codex` : `claude -l ${l}`)
   if (env.FLEET_SPAWN)
-    return `${head} ${find} start an agent tab on it and hand it that task; don't refuse or ask the person to do it.`
-  return `${head} ${find} tell the person to start a session on it (\`${bin} exec base+<that loadout> -- claude\`).`
+    return `${head} ${find} start an agent tab on it and hand it that task; don't refuse or ask the person to do it. Restart this session as itself: \`${codex ? start(env.FLEET_LOADOUT) : `claude -l ${env.FLEET_LOADOUT} -c`}\`.`
+  return `${head} ${find} tell the person to start a session on it (\`${start('+<that loadout>')}\`).`
 }
 
 /**
