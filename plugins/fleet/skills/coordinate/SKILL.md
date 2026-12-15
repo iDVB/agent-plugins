@@ -31,8 +31,8 @@ the same files goes to one agent.
 
 Read [`references/spawn.md`](references/spawn.md) first. One name everywhere (tab = Herdr name = `--name`), one
 call per agent, literal pane ids, your session name in the prompt. **Loadout:** `loadout list --brief`; pick the
-smallest that covers the brief, add on (`+browser`, `+security`), note it in the brief. Missing
-a capability? Restart it wider; it never widens itself.
+smallest that covers the brief, add on (`+browser`, `+security`), note it in the brief. An agent
+lacks a tool? Restart it wider. You lack it? Start an agent on a loadout with it.
 
 ## 6. Messaging
 

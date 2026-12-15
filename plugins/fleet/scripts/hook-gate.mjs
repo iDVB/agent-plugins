@@ -9,6 +9,8 @@
  *
  * Text hook ids: `trials`, `usage`, `role`. Run as a script it prints the role line and the skills-off line (SessionStart).
  */
+import { fileURLToPath } from 'node:url'
+
 export function hookOn(id, env = process.env) {
   const list = env.FLEET_LOADOUT_HOOKS
   if (list == null) return true
@@ -16,12 +18,25 @@ export function hookOn(id, env = process.env) {
   return ids.includes('*') || ids.includes(id)
 }
 
-/** One line (≤200 chars) naming this agent, its loadout and its coordinator; empty without a loadout. */
-export function roleLine(env = process.env) {
+const LOADOUT_BIN = fileURLToPath(new URL('../bin/loadout', import.meta.url))
+
+/**
+ * One line naming this agent, its loadout and its coordinator, and what to do when a task needs something the
+ * loadout left out; empty without a loadout. Loadouts save context, they are not a permission boundary (#397): a
+ * worker asks its coordinator; a session that may start agents (`FLEET_SPAWN`) finds the loadout that has the
+ * capability and starts an agent tab on it; any other session tells the person which loadout to start.
+ */
+export function roleLine(env = process.env, bin = LOADOUT_BIN) {
   if (!env.FLEET_LOADOUT || !hookOn('role', env)) return ''
   const who = env.FLEET_AGENT_NAME ? `you are ${env.FLEET_AGENT_NAME}, ` : ''
   const coord = env.FLEET_COORDINATOR ? `; coordinator ${env.FLEET_COORDINATOR}` : ''
-  return `Fleet: ${who}loadout ${env.FLEET_LOADOUT}${coord}. Missing a skill, MCP or plugin? Ask the coordinator; never widen your own.`.slice(0, 200)
+  const head = `Fleet: ${who}loadout ${env.FLEET_LOADOUT}${coord}.`
+  if (env.FLEET_COORDINATOR || env.FLEET_ROLE === 'worker')
+    return `${head} Missing a skill, MCP or plugin? Ask the coordinator; never widen your own.`.slice(0, 200)
+  const find = `Loadouts save context, they don't limit what you may do: when a task needs a skill, MCP or plugin you lack (e.g. sending a Slack message), \`${bin} list --brief\` names the loadout that has it;`
+  if (env.FLEET_SPAWN)
+    return `${head} ${find} start an agent tab on it and hand it that task; don't refuse or ask the person to do it.`
+  return `${head} ${find} tell the person to start a session on it (\`${bin} exec base+<that loadout> -- claude\`).`
 }
 
 /**

@@ -97,8 +97,54 @@ export const cardNumbers = (s) => {
   return ns
 }
 
+/** The first useful line of a failed call: gh's own stderr when there is one, else the error's message. */
+export function errorLine(err) {
+  const text = `${err?.stderr ?? ''}`.trim() || `${err?.message ?? err}`.trim()
+  return text.split('\n').find((l) => l.trim()) ?? 'unknown error'
+}
+
+/** Waits before each retry: 5s, 15s, 30s, then a minute. */
+export const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000]
+/** Consecutive failed polls before the watch gives up (#381). */
+export const MAX_FAILURES = 6
+
+/**
+ * Runs `fn` until it succeeds. A failure (a network blip, a GitHub 5xx) is logged and retried after a backoff; only
+ * `max` failures in a row throw, with a message naming the last error. Each call starts a fresh count, so a success
+ * resets it. deps: { max, delays (ms per attempt, the last repeats), sleep(ms), log(line) }.
+ */
+export async function withRetry(
+  fn,
+  {
+    max = MAX_FAILURES,
+    delays = RETRY_DELAYS_MS,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+    log = (l) => console.error(l),
+  } = {},
+) {
+  for (let failures = 1; ; failures++) {
+    try {
+      return await fn()
+    } catch (err) {
+      const why = errorLine(err)
+      if (failures >= max)
+        throw new Error(
+          `board watch: gave up after ${failures} failed polls in a row; last error: ${why}`,
+          {
+            cause: err,
+          },
+        )
+      const wait = delays[Math.min(failures - 1, delays.length - 1)] ?? 0
+      log(
+        `board watch: poll failed (${failures}/${max}): ${why}; retrying in ${Math.round(wait / 1000)}s`,
+      )
+      await sleep(wait)
+    }
+  }
+}
+
 /** Issues and PRs in the repo updated since `since` (GitHub's issues list covers both). */
-const ghUpdatedSince = (repo, since) =>
+export const ghUpdatedSince = (repo, since) =>
   JSON.parse(
     execFileSync(
       'gh',
@@ -269,16 +315,20 @@ async function main(args) {
   const reply = replyMode(replyFlag ?? config.board?.watch?.reply)
   const repoOf = (s) => s.repo ?? settings.repo ?? configRepo()
 
+  const giveUp = (err) => {
+    console.error(err.message)
+    process.exit(1)
+  }
+
   if (mark) {
     // Optional now: the watch records what it saw and moves `since` on its own.
     const s = readState(file)
     const now = new Date().toISOString()
     const quiet = {}
-    for (const it of ghUpdatedSince(
-      repoOf(s),
-      s.since ?? new Date(Date.now() - 864e5).toISOString(),
-    ))
-      quiet[it.number] = it.updated_at
+    const items = await withRetry(() =>
+      ghUpdatedSince(repoOf(s), s.since ?? new Date(Date.now() - 864e5).toISOString()),
+    ).catch(giveUp)
+    for (const it of items) quiet[it.number] = it.updated_at
     const next = patchState(file, (cur) => ({
       seen: { ...(cur.seen ?? {}), ...quiet },
       since: now,
@@ -336,19 +386,22 @@ async function main(args) {
       )
     // A minute's margin for clock skew against GitHub's timestamps; `seen` keeps it from reporting twice.
     const pollStart = new Date(Date.now() - SKEW_MS).toISOString()
-    const { lines, quiet, ghReplies } = await check(s, {
-      repo,
-      updatedSince: ghUpdatedSince,
-      cardFor: (n) => fetchCard(t, repo, n, settings.appName),
-      trust: trusts.get(repo),
-      own: readOwnWrites(ownWritesPath(root)),
-      holdLabel: settings.holdLabel,
-      skipLabels: settings.skipLabels,
-      unverifiedLabels: settings.unverifiedLabels,
-      paneAt: s.paneAt ?? {},
-      lines: noPane,
-      reply,
-    })
+    // One failed call (a network blip) retries with backoff instead of ending the watch (#381).
+    const { lines, quiet, ghReplies } = await withRetry(() =>
+      check(s, {
+        repo,
+        updatedSince: ghUpdatedSince,
+        cardFor: (n) => fetchCard(t, repo, n, settings.appName),
+        trust: trusts.get(repo),
+        own: readOwnWrites(ownWritesPath(root)),
+        holdLabel: settings.holdLabel,
+        skipLabels: settings.skipLabels,
+        unverifiedLabels: settings.unverifiedLabels,
+        paneAt: s.paneAt ?? {},
+        lines: noPane,
+        reply,
+      }),
+    ).catch(giveUp)
     // Everything this poll handled is seen, reported or not, so nothing wakes the model twice and --mark isn't needed.
     patchState(file, (cur) => ({
       seen: nextSeen(cur.seen, quiet, pollStart),

@@ -412,11 +412,44 @@ export function emitFor(format, base, env, args) {
  * With `--emit=sh|fish` first, ctx.write(text) gets the emit output instead (default stdout) and nothing is spawned.
  * Returns the exit status.
  */
+/** Launcher flags fleet reads and claude never sees (#396); claude itself has none of these names. */
+const FLEET_FLAGS = new Map([
+  ['-l', '--loadout'],
+  ['--loadout', '--loadout'],
+  ['--role', '--role'],
+  ['--add', '--add'],
+  ['--trim', '--trim'],
+])
+
+/**
+ * Split the launcher's args into fleet's loadout flags and claude's own (#396): `claude -l coordinator -c` →
+ * `{ fleet: ['--loadout', 'coordinator'], claude: ['-c'] }`. `--flag=value` works too. Scanning stops at `--`
+ * (everything after it is claude's). A flag with no value is left to claude, which reports it.
+ */
+export function splitLaunchArgs(args) {
+  const fleet = []
+  const claude = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--') {
+      claude.push(...args.slice(i))
+      break
+    }
+    const eq = /^(--[a-z]+)=(.*)$/.exec(a)
+    const name = FLEET_FLAGS.get(eq ? eq[1] : a)
+    if (name && eq) fleet.push(name, eq[2])
+    else if (name && i + 1 < args.length) fleet.push(name, args[++i])
+    else claude.push(a)
+  }
+  return { fleet, claude }
+}
+
 export async function main(argv, ctx = {}) {
   const env = ctx.env ?? process.env
   const err = ctx.err ?? ((s) => process.stderr.write(`${s}\n`))
   const emit = /^--emit=(sh|fish)$/.exec(argv[0] ?? '')?.[1]
-  const args = emit ? argv.slice(argv[1] === '--' ? 2 : 1) : argv
+  const split = splitLaunchArgs(emit ? argv.slice(argv[1] === '--' ? 2 : 1) : argv)
+  const args = split.claude
   const write = ctx.write ?? ((s) => process.stdout.write(s))
   // In emit mode "spawning" claude means printing its env and args for the shell's kept claude function.
   const spawn = emit
@@ -424,7 +457,10 @@ export async function main(argv, ctx = {}) {
     : (ctx.spawn ?? plainSpawn)
   const plain = (why) => {
     if (why) err(`fleet-claude: ${why}; starting ${emit ? 'your claude function without the loadout' : 'plain claude'}`)
-    return emit ? 0 : spawn('claude', args, env)
+    else if (split.fleet.length) err(`fleet-claude: ${split.fleet.join(' ')} ignored: the launcher is off for this start`)
+    // Strip fleet's flags on the way to claude, which would reject them; emit prints only the args then.
+    if (emit) return split.fleet.length ? (write(emitFor(emit, env, env, args)), 0) : 0
+    return spawn('claude', args, env)
   }
   if (env.FLEET_LAUNCHER === 'off' || PASS.has(args[0])) return plain(null)
   const fleet = findFleet({ cwd: ctx.cwd, env, home: ctx.home })
@@ -458,7 +494,7 @@ export async function main(argv, ctx = {}) {
   }
   let launched = null
   const errors = []
-  const status = await mod.main(['exec', '--', 'claude', ...args], {
+  const status = await mod.main(['exec', ...split.fleet, '--', 'claude', ...args], {
     cwd: ctx.cwd,
     home: ctx.home,
     env,

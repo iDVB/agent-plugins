@@ -35,6 +35,10 @@ You stay on the bare `coordinator` loadout; each agent starts on the smallest lo
   (`Loadout: dev+browser`) so park and unpark can restart the agent on it.
 - **Missing a capability:** the agent asks you (its role line says so). Restart it on a wider loadout with the
   same name and brief; an agent never widens its own loadout or edits a loadout file.
+- **The coordinator lacks it:** loadouts are a context budget, not a permission boundary. When you need a skill,
+  MCP or plugin your own loadout leaves out, read `loadout list --brief` (each line says `when` to use it), start
+  a short-lived agent tab on the smallest loadout that has it, hand it the one task, read its report and close the
+  tab. Never refuse the task or ask the person to do it because your loadout lacks the tool.
 - **`exec`** compiles the loadout into one inline `--settings` (nothing written) and starts claude with
   `FLEET_LOADOUT`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR` set, so the agent's first line names its
   loadout and coordinator. `--role worker` replaces the old `FLEET_ROLE=worker` prefix. It refuses `--settings`,

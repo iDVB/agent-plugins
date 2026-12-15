@@ -374,6 +374,11 @@ the folder, it runs that fleet's own `bin/fleet-claude.mjs` (falling back to its
 update reaches hand-started sessions without a new `setup write`. A copy written before this hands-off code can't do
 that: `setup status` and `loadout doctor` call it stale and ask for one `loadout setup write --yes`.
 
+**Pick a loadout at launch (#396).** The launcher reads `-l`/`--loadout <loadout[+add-on…]>`, `--role <role>`,
+`--add kind:x` and `--trim kind:x` anywhere before `--`, passes them to `loadout exec` and never to claude:
+`claude -l coordinator -c` restarts a coordinator on its conversation, `claude -l +browser` adds the browser to the
+default, `claude --role coordinator` takes the repo's coordinator loadout. Every other start gets the default.
+
 **A session that skipped the launcher (#384).** At startup, when fleet applies to the folder but the session has no
 loadout (its pane's shell started before the fleet block was added, `command claude`, an IDE start), a SessionStart
 hook prints one line saying so, with the folder's loadout and the fix: `exec zsh` (your shell) in that pane, then a
