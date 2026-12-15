@@ -17,9 +17,9 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { treeRoot } from './loadout-resolve.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
 export const WAIT_MS = 60000
@@ -122,7 +122,7 @@ export async function main(mode, { env = process.env, run, now, sleep, detach = 
   return r
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   try {
     await main(process.argv[2])
   } catch {}

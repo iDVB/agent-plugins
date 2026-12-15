@@ -24,7 +24,7 @@
 import { spawn } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { accountKey, configDirOf, loadConfig, paths, readJson, sessionRecords, tokensFile, writeJson } from './lib.mjs'
 
@@ -282,7 +282,16 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   return 0
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+/** Started as a script? Real paths, so a symlinked plugins folder still runs main (#382). Inline: the runtime copy stands alone. */
+const isMain = () => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isMain()) {
   try {
     process.exitCode = main()
   } catch {

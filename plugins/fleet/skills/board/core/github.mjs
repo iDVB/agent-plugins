@@ -111,6 +111,10 @@ export function writerTransport({ agent, person, env = {}, onFallback = () => {}
     get as() {
       return useAgent ? 'agent' : 'person'
     },
+    /** The command the next write runs through (`agent-gh`, `gh`), when the transports name one. */
+    get bin() {
+      return (useAgent ? agent : person)?.bin
+    },
     rest: (...a) => via((t) => t.rest(...a)),
     graphql: (...a) => via((t) => t.graphql(...a)),
   }
@@ -147,6 +151,18 @@ const SET_STATUS = `mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2Ite
  * (the App when set up); `projectWrite` writes the board itself (a GitHub App can't write a user-owned
  * project, so pass the person's transport there).
  */
+/**
+ * A write's response, or a clear error when the call succeeded but printed nothing (#382: agent-gh that never ran
+ * its main exited 0 with no output, and the caller died on `null.html_url`).
+ */
+function created(out, transport, what) {
+  if (out && typeof out === 'object') return out
+  throw new GitHubError(`${transport?.bin ?? 'GitHub'} returned nothing for ${what}`, {
+    status: null,
+    body: out,
+  })
+}
+
 export function createClient({ read, write = read, projectWrite = write }) {
   return {
     read,
@@ -303,19 +319,22 @@ export function createClient({ read, write = read, projectWrite = write }) {
     },
 
     async createIssue(repo, { title, body, labels, milestone }) {
-      const out = await write.rest('POST', `/repos/${repo}/issues`, {
-        title,
-        body,
-        labels,
-        ...(milestone ? { milestone } : {}),
-      })
+      const out = created(
+        await write.rest('POST', `/repos/${repo}/issues`, {
+          title,
+          body,
+          labels,
+          ...(milestone ? { milestone } : {}),
+        }),
+        write,
+        `POST /repos/${repo}/issues`,
+      )
       return { number: out.number, url: out.html_url, id: out.node_id }
     },
 
     async comment(repo, number, body) {
-      const out = await write.rest('POST', `/repos/${repo}/issues/${Number(number)}/comments`, {
-        body,
-      })
+      const path = `/repos/${repo}/issues/${Number(number)}/comments`
+      const out = created(await write.rest('POST', path, { body }), write, `POST ${path}`)
       return { url: out.html_url }
     },
 

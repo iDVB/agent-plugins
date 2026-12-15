@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { isMain } from './lib/is-main.mjs'
 
 export const KINDS = ['skills', 'commands', 'plugins', 'mcp', 'mcpTools', 'agents', 'tools']
 const NAME = /^[A-Za-z0-9][A-Za-z0-9:_.@/-]{0,79}$/
@@ -202,7 +202,7 @@ export function main(argv, { env = process.env, cwd = process.cwd(), out = (s) =
   return 0
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   try {
     process.exitCode = main(process.argv.slice(2))
   } catch (e) {

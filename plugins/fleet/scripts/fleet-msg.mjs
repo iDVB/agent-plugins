@@ -28,7 +28,6 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import {
   DEFAULT_ASKS_FROM,
@@ -50,6 +49,7 @@ import {
 
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { readName } from './pane-name.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
 export const MAX_TEXT = 8000
@@ -687,6 +687,6 @@ export async function main(
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   process.exit(await main())
 }

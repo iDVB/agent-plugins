@@ -22,9 +22,9 @@
  * Only ever denies; never approves. Any error of its own lets the call through (exit 0, no
  * output): this is a workflow rule, not a security boundary.
  */
-import { pathToFileURL } from 'node:url'
 
 import { guardList, loadFleetConfig } from './lib/config.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 const OVERRIDE = ['FLEET_ALLOW_SUBAGENTS', ...guardList(loadFleetConfig(), 'allowSubagentsEnv')]
 
@@ -80,6 +80,6 @@ async function main() {
   )
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   main().catch(() => process.exit(0))
 }

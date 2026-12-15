@@ -6,7 +6,8 @@
 // when none), plus any card with a note. Notes (`board need`) put a card in NEED YOUR VERDICT; the rest are OPEN
 // TICKETS, ordered by status. A title shows only when its author is trusted; it never reaches the model's context.
 import fs from 'node:fs'
-import { fileURLToPath } from 'node:url'
+
+import { isMain } from '../../scripts/lib/is-main.mjs'
 
 import { boardSettings, findConfig, keyOf } from './lib/config.mjs'
 import { matches } from './lib/filters.mjs'
@@ -205,5 +206,4 @@ async function main(args) {
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
-  await main(process.argv.slice(2))
+if (isMain(import.meta.url)) await main(process.argv.slice(2))

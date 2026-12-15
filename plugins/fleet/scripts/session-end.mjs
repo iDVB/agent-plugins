@@ -10,6 +10,7 @@
  * --dry-run prints the pid and name it would stop. Exit 3 when no agent CLI is found among the ancestors.
  */
 import { execFileSync, spawn } from 'node:child_process'
+import { isMain } from './lib/is-main.mjs'
 
 export const AGENTS = ['claude', 'codex', 'agy', 'gemini']
 
@@ -48,7 +49,7 @@ export function parseArgs(argv) {
   return opts
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   let opts
   try {
     opts = parseArgs(process.argv.slice(2))

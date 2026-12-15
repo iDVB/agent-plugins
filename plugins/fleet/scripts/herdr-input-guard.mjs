@@ -24,9 +24,9 @@
  * Only ever denies; never approves.
  */
 import { execFileSync } from 'node:child_process'
-import { pathToFileURL } from 'node:url'
 
 import { dropDataHeredocs } from './lib/heredoc.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 export const OVERRIDE = 'FLEET_ALLOW_PANE_INPUT'
 
@@ -229,6 +229,6 @@ async function main() {
   )
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   main().catch(() => process.exit(0))
 }

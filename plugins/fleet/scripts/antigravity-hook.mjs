@@ -13,10 +13,10 @@
  * No objection (or an error of its own) answers `ask`, which is agy's normal permission flow (it respects
  * "Always Allow"); never `allow`, which would skip the person's own approval settings.
  */
-import { pathToFileURL } from 'node:url'
 
 import { decide as inputGuard } from './herdr-input-guard.mjs'
 import { startText as trialsContext } from './trials.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 /** Antigravity tool call → the Claude/Codex shape the shared scripts read. */
 export function toToolCall(input = {}) {
@@ -61,6 +61,6 @@ async function main() {
   process.stdout.write(JSON.stringify(out))
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   main().catch(() => process.stdout.write(JSON.stringify(process.argv[2] === 'input-guard' ? NO_OBJECTION : {})))
 }

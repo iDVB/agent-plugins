@@ -19,7 +19,8 @@
 // Cards on hold are skipped as NEW. Cards this session just wrote through `board` (own writes) don't wake it.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
-import { fileURLToPath } from 'node:url'
+
+import { isMain } from '../../scripts/lib/is-main.mjs'
 
 import { boardSettings, findConfig } from './lib/config.mjs'
 import { hasFilters, matches } from './lib/filters.mjs'
@@ -420,5 +421,4 @@ async function main(args) {
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
-  await main(process.argv.slice(2))
+if (isMain(import.meta.url)) await main(process.argv.slice(2))

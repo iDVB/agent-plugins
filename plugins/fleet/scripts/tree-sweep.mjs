@@ -15,7 +15,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isMain } from './lib/is-main.mjs'
 
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 20_000, ...opts })
@@ -234,6 +234,6 @@ function main(argv) {
   return 0
 }
 
-if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
+if (isMain(import.meta.url)) {
   process.exitCode = main(process.argv.slice(2))
 }

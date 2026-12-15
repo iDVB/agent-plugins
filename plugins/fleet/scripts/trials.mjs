@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { hookOn, roleLine } from './hook-gate.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 export const RULE =
   'Trials the person agreed to: use the new way by default; say "Trial: <name>" on first use. Questioned? Name it and ask ' +
@@ -68,7 +69,7 @@ export function context(env = process.env) {
 /** Everything this SessionStart hook prints: the role line (sessions started with a loadout), then the trials. */
 export const startText = (env = process.env) => [roleLine(env), context(env)].filter(Boolean).join('\n')
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   try {
     const out = startText()
     if (out) console.log(out)

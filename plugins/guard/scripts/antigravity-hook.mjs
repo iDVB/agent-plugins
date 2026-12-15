@@ -21,10 +21,11 @@
  */
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { isCloudflareTool } from './cloudflare-mcp-guard.mjs'
 import { context as dopplerContext } from './doppler-context.mjs'
+import { isMain } from '../tools/lib/is-main.mjs'
 
 const GUARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PRE = join(GUARD, 'secret-guard', 'pretooluse.mjs')
@@ -206,7 +207,7 @@ async function main() {
   process.stdout.write(JSON.stringify(out))
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   main().catch(() =>
     process.stdout.write(
       process.argv[2] === 'pre'

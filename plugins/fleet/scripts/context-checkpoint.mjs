@@ -40,7 +40,7 @@ import {
 import { readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { isMain } from './lib/is-main.mjs'
 
 export const DEFAULT_THRESHOLD_TOKENS = 200_000
 /** Checkpoint this far below the compaction size, so the doc is current before the summary runs. */
@@ -296,6 +296,6 @@ async function main(mode = process.argv[2] || 'stop') {
   )
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   main().catch(() => process.exit(0))
 }

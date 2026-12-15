@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { findDopplerYaml, findRepoConfig } from '../secret-guard/lib/config.mjs'
+import { isMain } from '../tools/lib/is-main.mjs'
 
 const PROD = /^(?:prd|prod|production)(?:_[\w-]*)?$/i
 
@@ -41,7 +42,7 @@ export function context(start) {
   return lines.join('\n')
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const out = context(process.env.CLAUDE_PROJECT_DIR || process.cwd())
   if (out) console.log(out)
 }

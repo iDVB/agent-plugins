@@ -35,9 +35,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { CONFIG } from '../secret-guard/lib/config.mjs'
+import { isMain } from '../tools/lib/is-main.mjs'
 
 /** Tools that take no account (docs search, the account list). */
 const NO_ACCOUNT_TOOLS = new Set(['search_cloudflare_documentation', 'migrate_pages_to_workers_guide', 'accounts_list'])
@@ -190,4 +190,4 @@ async function main() {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main()
+if (isMain(import.meta.url)) main()

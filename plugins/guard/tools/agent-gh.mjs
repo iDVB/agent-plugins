@@ -40,9 +40,9 @@ import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 import { agentEnvVar, expandHome, firstError, isInteractiveHuman, repoSettings } from './lib/env.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 /** Permissions the App must not have (status exits 2). Workflows is expected and only noted. */
 export const RISKY = /^(?:administration|environments|secrets|actions_variables|variables|organization_administration|organization_secrets|members|repository_hooks)$/
@@ -291,4 +291,4 @@ function setup(app) {
   process.exit(0)
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main().catch((error) => die(error instanceof Error ? error.message : String(error)))
+if (isMain(import.meta.url)) main().catch((error) => die(error instanceof Error ? error.message : String(error)))

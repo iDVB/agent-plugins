@@ -34,6 +34,7 @@ import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetri
 import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { copyLine, LAUNCHER_SRC, setup } from './loadout-setup.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 export const COMMANDS = {}
 
@@ -580,4 +581,4 @@ export async function main(argv, ctx = {}) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) process.exitCode = await main(process.argv.slice(2))
+if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2))

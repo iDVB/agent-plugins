@@ -47,7 +47,7 @@ import { CONFIG } from '../secret-guard/lib/config.mjs'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { isMain } from '../tools/lib/is-main.mjs'
 
 export const GITHUB_HOST = /(?:^|\.)github\.com$/i
 export const DOPPLER_HOST = /(?:^|\.)dashboard\.doppler\.com$/i
@@ -340,4 +340,4 @@ function deny(reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main()
+if (isMain(import.meta.url)) main()

@@ -7,7 +7,8 @@
  */
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { isMain } from './lib/is-main.mjs'
 
 /** Shapes that name a machine, an account or a person whatever the deny list says. */
 export const GENERIC = [
@@ -56,7 +57,7 @@ export function checkPublic(root, rules) {
   return found
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   const [list, folder] = process.argv.slice(2)
   if (!list) {
     console.error('usage: check-public.mjs <denylist file> [folder]')

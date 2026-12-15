@@ -20,8 +20,8 @@
  * A failure to record never costs the status line a paint.
  */
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
+import { realpathSync, statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import {
   accountKey,
@@ -177,7 +177,16 @@ export async function main(env = process.env) {
   return 0
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+/** Started as a script? Real paths, so a symlinked plugins folder still runs main (#382). Inline: the runtime copy stands alone. */
+const isMain = () => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isMain()) {
   main().then(
     (code) => {
       process.exitCode = code

@@ -21,9 +21,9 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { findRepoConfig } from './lib/config.mjs'
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 const say = (s) => process.stderr.write(`herdr-wt: plugins: ${s}\n`)
 
@@ -197,4 +197,4 @@ export function main(argv) {
   return 0
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv.slice(2))
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2))

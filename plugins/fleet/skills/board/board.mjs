@@ -8,6 +8,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { isMain } from '../../scripts/lib/is-main.mjs'
+
 import {
   addMissingOptions,
   createBoard,
@@ -1005,7 +1007,7 @@ export async function main(argv, deps = {}) {
   }
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err) => {

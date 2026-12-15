@@ -12,10 +12,10 @@
  */
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { pathToFileURL } from 'node:url'
 import { findFleet } from '../bin/fleet-claude.mjs'
 import { loadLayers, resolveLoadout } from './loadout-resolve.mjs'
 import { BEGIN, detectShell, rcFile } from './loadout-setup.mjs'
+import { isMain } from './lib/is-main.mjs'
 
 /**
  * The warning line, or ''.
@@ -45,7 +45,7 @@ export function skippedLine(input = {}, { env = process.env, home = homedir(), r
   return `Fleet: this session was not started through the fleet launcher, so it runs without its loadout${picks}. ${fix}. Details: /fleet:loadout now. Tell the person.`
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isMain(import.meta.url)) {
   try {
     let input = {}
     try {

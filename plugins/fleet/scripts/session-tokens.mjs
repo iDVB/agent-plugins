@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isMain } from './lib/is-main.mjs'
 
 export function transcriptPath(id, env = process.env) {
   if (!/^[0-9a-f-]{8,64}$/i.test(id)) return null
@@ -41,7 +42,7 @@ export function contextTokens(text) {
   return null
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const f = transcriptPath(process.argv[2] ?? '')
   const n = f ? contextTokens(readFileSync(f, 'utf8')) : null
   if (n == null) {

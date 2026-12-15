@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { isMain } from '../../scripts/lib/is-main.mjs'
+
 import { handleInput, hitTest, safeUrl } from './lib/pane-keys.mjs'
 import { loadPrivateKey, repliesPath, signReply, unsignedReply } from './lib/replies.mjs'
 
@@ -473,5 +475,4 @@ function main(args) {
   })
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
-  main(process.argv.slice(2))
+if (isMain(import.meta.url)) main(process.argv.slice(2))

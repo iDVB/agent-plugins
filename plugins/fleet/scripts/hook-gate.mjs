@@ -10,6 +10,7 @@
  * Text hook ids: `trials`, `usage`, `role`. Run as a script it prints the role line and the skills-off line (SessionStart).
  */
 import { fileURLToPath } from 'node:url'
+import { isMain } from './lib/is-main.mjs'
 
 export function hookOn(id, env = process.env) {
   const list = env.FLEET_LOADOUT_HOOKS
@@ -49,7 +50,7 @@ export function skillsOffLine(env = process.env) {
   return `Fleet: ${off.join(', ')} ${off.length > 1 ? 'are' : 'is'} off in this repo; use the repo's own skill for that instead.`.slice(0, 200)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   try {
     const out = [roleLine(), skillsOffLine()].filter(Boolean).join('\n')
     if (out) console.log(out)
