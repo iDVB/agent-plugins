@@ -21,7 +21,7 @@
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
  *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
- *   loadout setup <shell|status|write|off> [--shell zsh|bash|fish] [--rc file] [--yes]
+ *   loadout setup <shell|status|write|team|off> [--shell zsh|bash|fish] [--rc file] [--yes]
  *                                          the portable claude() rc line (loadout-setup.mjs, /fleet:loadout)
  *   loadout sync codex [loadout…] [--write] print (and with --write, write) $CODEX_HOME/fleet-<loadout>.config.toml
  *
@@ -47,6 +47,7 @@ import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetri
 import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { copyLine, LAUNCHER_SRC, setup } from './loadout-setup.mjs'
+import { repoFacts, repoRootOf, teamWarnings } from './loadout-team.mjs'
 import { isMain } from './lib/is-main.mjs'
 import { addressOf, gitInfo, isCoordinatorSession, liveAgents, selfAddress } from './registry.mjs'
 import { claudeDir, leftoverLines, ownMarketplace, readClaude } from './update.mjs'
@@ -223,6 +224,8 @@ COMMANDS.doctor = async ({ ctx }) => {
   const loaded = loadLayers(ctx)
   const trust = trustFor(ctx)
   const { errors, warnings } = doctorConfig(loaded, { mcpJson: ctx.readMcpJson?.() ?? null })
+  // A team repo (#395): user-layer items that name the repo's own things belong in the repo.
+  warnings.push(...teamWarnings(loaded, repoFacts(repoRootOf(loaded.files.repo))))
   const extra = ctx.doctorInventory?.(loaded) ?? { errors: [], warnings: [], notes: [] }
   const lines = [
     `layers: ${['base', 'user', 'repo', 'tree'].map((l) => `${l} ${loaded.files[l] ? 'yes' : '—'}`).join(', ')}`,

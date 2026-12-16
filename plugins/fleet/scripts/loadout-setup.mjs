@@ -17,6 +17,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { installRepoPlugins, missingRepoPlugins, repoFacts, repoRootOf, teamWarnings } from './loadout-team.mjs'
 import { PLUGINS, claudeDir, codexDir, ownMarketplace, parseArgs as updateArgs, readClaude, readCodex, update } from './update.mjs'
 
 export const BEGIN = '# >>> fleet loadout >>>'
@@ -285,6 +286,41 @@ export async function setup({ positional, opts, ctx }) {
     )
     return plugRc
   }
+  if (sub === 'team') {
+    // One-time teammate setup for a team repo (#395): the launcher and fleet/guard/extras (setup write), then every
+    // plugin the repo's committed settings enable, at user scope so every clone and worktree has them. Safe to rerun.
+    const { loadLayers } = await import('./loadout-resolve.mjs')
+    const loaded = loadLayers({ cwd: ctx.cwd ?? process.cwd(), home, env })
+    const facts = repoFacts(repoRootOf(loaded.files.repo))
+    if (!facts) {
+      ctx.out('setup team: no fleet.config.json above this folder; run it inside the team repo')
+      return 1
+    }
+    const own = ownMarketplace()
+    const missing = missingRepoPlugins(facts, claudeDir(env, home), { skip: own ? [own] : [] })
+    if (!yes) {
+      ctx.out(
+        [
+          `team repo: ${facts.root}`,
+          'would: write the claude() launcher and add fleet, guard and extras at user scope (setup write), then',
+          missing.length ? `install the repo's plugins at user scope: ${missing.join(', ')}` : "the repo's other plugins: all installed",
+          'run again with --yes to do it',
+        ].join('\n'),
+      )
+      return 0
+    }
+    const rc = await setup({ positional: ['write'], opts: { ...opts, loadout: 'write' }, ctx })
+    const lines = missing.length ? (ctx.installRepoPlugins ?? installRepoPlugins)(facts, missing, { env }) : ["plugins: the repo's plugins are all installed"]
+    const warns = teamWarnings(loaded, facts)
+    ctx.out(
+      [
+        ...lines,
+        ...warns.map((w) => `warning: ${w}`),
+        'done: open a new shell, start claude in the repo, and run `loadout doctor` to check the session matches the repo. Nothing to rerun after plugin updates.',
+      ].join('\n'),
+    )
+    return rc || (lines.some((l) => l.includes('failed')) ? 1 : 0)
+  }
   if (sub === 'off') {
     const before = read(rc)
     const r = removeBlock(before)
@@ -307,6 +343,6 @@ export async function setup({ positional, opts, ctx }) {
     return 0
   }
   throw new Error(
-    'usage: loadout setup <shell|status|write|off> [--shell zsh|bash|fish] [--rc file] [--yes]',
+    'usage: loadout setup <shell|status|write|team|off> [--shell zsh|bash|fish] [--rc file] [--yes]',
   )
 }

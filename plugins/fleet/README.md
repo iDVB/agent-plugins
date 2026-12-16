@@ -578,7 +578,7 @@ loadout restart                                               # the same restart
 loadout account [<id>] [--no-restart]                         # Claude accounts, each group's choice, live sessions per account; <id>: choose it, move this repo's sessions (#450)
 loadout measure [name…] [--real]                              # /context composition; --real one Haiku turn
 loadout measure --report [name…]                              # before/after per loadout from the metrics log
-loadout setup <shell|status|write|off> [--yes]               # the portable claude() rc line (/fleet:loadout)
+loadout setup <shell|status|write|team|off> [--yes]               # the portable claude() rc line (/fleet:loadout)
 loadout sync codex [loadout…] [--write]                       # print (with --write: write) $CODEX_HOME/fleet-<l>.config.toml
 ```
 
@@ -705,6 +705,22 @@ the transcript bytes added since the last Stop. It writes only in a tree that al
 `measure --report` compares the last probe with the one before, and the median of the last (up to) five sessions
 with the five before; it flags a rise over 5%, and a bare-base probe over `budgets.base` (passive rows vary with the opening prompt, so
 they get the 5% check only), and exits 1 on any flag.
+
+### Team repos (#395)
+
+For a repo a team shares, **the repo is the only source of truth**: everything a teammate needs comes from pulling it.
+
+- **In the repo:** `fleet.config.json` with `"team": true` and its `loadouts` (`always`, the catalog, task loadouts,
+  roles), `.mcp.json`, skills in `.claude/skills` or `.agents/skills`, and the plugins in the committed
+  `.claude/settings.json` (`enabledPlugins`, `extraKnownMarketplaces`).
+- **Personal, never in the repo:** Claude accounts (`loadouts.accounts`), `extraSettings`, personal connectors and
+  personal loadouts.
+- **Each teammate, once per machine, inside the repo:** `loadout setup team --yes` (dry run without `--yes`). It writes
+  the `claude()` launcher, adds fleet, guard and extras at user scope, and installs every plugin the repo enables at
+  user scope, so every clone and worktree has them. Safe to rerun; nothing to rerun after plugin updates (one
+  `fleet-update` per account moves them).
+- **The maintainer:** `loadout doctor` in a `"team": true` repo warns about user-layer items that name the repo's own MCP
+  servers, skills or plugins: teammates never get them, so move them into the repo's `fleet.config.json`.
 
 ## Check
 
