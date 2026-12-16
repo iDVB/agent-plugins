@@ -290,6 +290,12 @@ describe('footer version, bottom right', () => {
     assert.ok(old.startsWith('\x1b[33m'))
     assert.equal(strip(versionSegment({ session_id: 'nope' }, { env, installed: '1.2.3' })), 'v1.2.3')
     assert.equal(versionSegment({}, { env }), '')
+    // #476: a record with no version comes from a fleet older than 0.43.5, so the session is behind
+    const sid2 = '11111111-2222-3333-4444-666666666666'
+    writeFileSync(join(root, 'fleet', 'agents', `${sid2}.json`), JSON.stringify({ session: sid2 }))
+    const pre = versionSegment({ session_id: sid2 }, { env, installed: '0.46.0' })
+    assert.equal(strip(pre), 'v<0.43.5 ↑0.46.0')
+    assert.ok(pre.startsWith('\x1b[33m'))
   })
   it('goes on the end of the last non-empty line', () => {
     assert.equal(withTail('a | b\nDVB | 5h\n', 'v1'), 'a | b\nDVB | 5h  v1\n')

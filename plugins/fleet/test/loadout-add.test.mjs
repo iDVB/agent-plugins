@@ -112,9 +112,16 @@ describe('loadout add (#441): an agent adds a layer to itself and carries on', (
     assert.equal(bad.plans.length, 0)
   })
 
-  it('takes the session id from Herdr when the env has none; outside Herdr prints the command for the person', async () => {
-    const r = await run(['add', 'artifact'], { FLEET_LOADOUT: 'base', HERDR_PANE_ID: 'w1:p2', CLAUDECODE: '1' })
-    assert.match(r.plans[0].command, /--resume sess-from-herdr/)
+  it("#476 resumes this pane's own recorded session, never Herdr's guess; outside Herdr prints the command", async () => {
+    // the newest record for this pane wins over a stale environment id
+    const asked = []
+    const rec = await run(['restart'], { FLEET_LOADOUT: 'base', HERDR_PANE_ID: 'w1:p2', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'stale' }, { sessionForPane: (p, o) => (asked.push([p, o.harness]), 'mine') })
+    assert.match(rec.plans[0].command, /--resume mine '/)
+    assert.deepEqual(asked, [['w1:p2', 'claude']])
+    // no record and no environment id: refuse (Herdr's sess-from-herdr is never used)
+    const none = await run(['add', 'artifact'], { FLEET_LOADOUT: 'base', HERDR_PANE_ID: 'w1:p2', CLAUDECODE: '1' })
+    assert.notEqual(none.code, 0)
+    assert.equal(none.plans.length, 0)
     const out = await run(['add', 'artifact'], { FLEET_LOADOUT: 'base', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc' })
     assert.equal(out.code, 3)
     assert.equal(out.plans.length, 0)

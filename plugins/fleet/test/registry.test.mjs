@@ -339,3 +339,23 @@ describe('display names: set once, never repaired', () => {
     assert.ok(existsSync(join(agentsDir(m.env()), `${S(1)}.json`)), 'the record is written at once')
   })
 })
+
+it("#476 sessionForPane: the newest record for the pane and harness", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { sessionForPane } = await import('../scripts/registry.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'pane-sess-'))
+  const dir = join(root, 'fleet', 'agents')
+  mkdirSync(dir, { recursive: true })
+  const put = (session, pane, at, harness = 'claude') => writeFileSync(join(dir, `${session}.json`), JSON.stringify({ session, pane, at, harness }))
+  put('old', 'w1:p6', '2026-12-16T17:01:00Z')
+  put('new', 'w1:p6', '2026-12-16T18:16:00Z')
+  put('other', 'w1:p7', '2026-12-16T19:00:00Z')
+  put('cdx', 'w1:p6', '2026-12-16T20:00:00Z', 'codex')
+  const env = { XDG_STATE_HOME: root }
+  assert.equal(sessionForPane('w1:p6', { harness: 'claude', env }), 'new')
+  assert.equal(sessionForPane('w1:p6', { harness: 'codex', env }), 'cdx')
+  assert.equal(sessionForPane('w1:p9', { env }), null)
+  assert.equal(sessionForPane(null, { env }), null)
+})

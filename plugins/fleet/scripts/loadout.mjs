@@ -41,7 +41,7 @@ import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
 import { launchDrops } from './loadout-drops.mjs'
-import { detach, detachBatch, herdrDefault, paneInfo, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
+import { detach, detachBatch, herdrDefault, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
 import { nowLines } from './loadout-now.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
@@ -49,7 +49,7 @@ import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, 
 import { copyLine, LAUNCHER_SRC, setup } from './loadout-setup.mjs'
 import { repoFacts, repoRootOf, teamWarnings } from './loadout-team.mjs'
 import { isMain } from './lib/is-main.mjs'
-import { addressOf, gitInfo, isCoordinatorSession, liveAgents, selfAddress } from './registry.mjs'
+import { addressOf, gitInfo, isCoordinatorSession, liveAgents, selfAddress, sessionForPane } from './registry.mjs'
 import { claudeDir, leftoverLines, ownMarketplace, readClaude } from './update.mjs'
 
 export const COMMANDS = {}
@@ -426,7 +426,11 @@ function restartInPlace({ env, ctx, current, layer }) {
   const herdr = ctx.herdr ?? herdrDefault
   const pane = env.HERDR_PANE_ID || null
   const session = sessionOfEnv(env)
-  const id = session.id ?? (pane ? (paneInfo(pane, herdr)?.agent_session?.value ?? null) : null)
+  // #476: this pane's own record first (the SessionStart hook writes Claude Code's own session id); then the
+  // environment. Never Herdr's guess: it can name another session in the same folder, and resuming that one puts two
+  // panes on one conversation.
+  const recorded = (ctx.sessionForPane ?? ((p, o) => sessionForPane(p, { ...o, env, ...(ctx.home ? { home: ctx.home } : {}) })))(pane, { harness: session.harness })
+  const id = recorded ?? session.id
   // #449: a coordinator comes back as coordinator@<place>, never under a task name it inherited; anyone else keeps
   // the task it was spawned with, never a name read back from Herdr (#445)
   const coordinator = isCoordinatorSession(env, { home: ctx.home, seats: ctx.seats })

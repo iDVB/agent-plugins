@@ -119,10 +119,14 @@ const newer = (a, b) => {
  */
 export function versionSegment(input, { env = process.env, installed = null, home = homeOf(env) } = {}) {
   let mine = null
+  let rec = null
   if (isSessionId(input?.session_id)) {
     const dir = join(env.XDG_STATE_HOME || join(home, '.local', 'state'), 'fleet', 'agents')
-    mine = readJson(join(dir, `${input.session_id.replace(/[^\w.-]/g, '_')}.json`))?.fleet ?? null
+    rec = readJson(join(dir, `${input.session_id.replace(/[^\w.-]/g, '_')}.json`))
+    mine = rec?.fleet ?? null
   }
+  // A record with no version was written by a fleet older than 0.43.5: this session is behind, not current (#476).
+  if (rec && !mine && installed) return `${YELLOW}v<0.43.5 ↑${installed}${RESET}`
   const v = mine ?? installed
   if (!v) return ''
   if (mine && installed && newer(installed, mine)) return `${YELLOW}v${mine} ↑${installed}${RESET}`

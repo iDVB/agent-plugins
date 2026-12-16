@@ -187,6 +187,19 @@ export function readRegistry(dir) {
   return out
 }
 
+/**
+ * The session running in `pane` now (#476): the newest record for that pane, written by the SessionStart hook from the
+ * hook input's session id (Claude Code's own). Herdr's guess for a pane can name another session in the same folder,
+ * and an inherited CLAUDE_CODE_SESSION_ID can be stale, so a restart resumes this id. Null when there is none.
+ */
+export function sessionForPane(pane, { harness = null, env = process.env, home = homedir() } = {}) {
+  if (!pane) return null
+  const mine = readRegistry(agentsDir(env, home))
+    .filter((r) => r.pane === pane && (!harness || (r.harness ?? 'claude') === harness) && typeof r.at === 'string')
+    .sort((a, b) => b.at.localeCompare(a.at))
+  return mine[0]?.session ?? null
+}
+
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
