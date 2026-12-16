@@ -3,7 +3,7 @@
  * registry (#446): who each agent is, by session id, so nothing depends on a name that drifts.
  *
  * Every Claude Code and Codex session writes `<state>/fleet/agents/<session id>.json` at SessionStart (start, resume,
- * compact): `{ session, harness, pane, workspace, cwd, tree, branch, repo, role, task, loadout, coordinator, configDir, at }`
+ * compact): `{ session, harness, pane, workspace, cwd, tree, branch, repo, role, task, loadout, coordinator, configDir, fleet, at }`
  * (`configDir`: the Claude account's config dir, #450; null for Codex).
  * `<state>` is `$XDG_STATE_HOME`, else `~/.local/state`: machine-wide, shared by every account. `role` is
  * `coordinator` (FLEET_ROLE, or a loadout whose first part is coordinator; the workspace's seat holder starts so),
@@ -159,6 +159,15 @@ export function sessionFrom(input = {}, env = process.env) {
   return { harness: codex ? 'codex' : 'claude', id: id && /^[\w.-]{1,128}$/.test(id) ? id : null }
 }
 
+/** The fleet version this session loaded (the plugin these scripts run from); the status line shows it. */
+export const FLEET_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(join(dirname(new URL(import.meta.url).pathname), '..', '.claude-plugin', 'plugin.json'), 'utf8')).version ?? null
+  } catch {
+    return null
+  }
+})()
+
 const fileOf = (dir, session) => join(dir, `${session.replace(/[^\w.-]/g, '_')}.json`)
 
 export function readRegistry(dir) {
@@ -223,6 +232,7 @@ export function recordSelf({ env = process.env, input = {}, run = runDefault, ho
     loadout: env.FLEET_LOADOUT || null,
     coordinator: env.FLEET_COORDINATOR || null,
     configDir: harness === 'claude' ? configDirOf({ ...env, HOME: env.HOME || home }) : null,
+    fleet: FLEET_VERSION,
     at: new Date(now()).toISOString(),
   }
   const dir = agentsDir(env, home)

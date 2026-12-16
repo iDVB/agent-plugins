@@ -22,6 +22,10 @@ a rule in `accounts.json`, then the account last used in that folder, then the d
 line of its Claude Code status line (`lo:coordinator`, `lo:base,comms`; `--add` extras follow the layers).
 `"statusLine": { "loadout": false }` in `accounts.json` turns it off.
 
+The last line ends with the fleet version this session loaded, in grey (`v0.43.5`); yellow with `↑<version>` when a
+newer one is installed and the session needs `loadout restart` to load it. `"statusLine": { "version": false }` turns
+it off.
+
 **Sidebar (optional).** Inside Herdr every Claude pane also reports `$account` and `$usage` for its own
 row. They show once a row under `[ui.sidebar.agents]` in Herdr's `config.toml` names them, for example
 `rows = [["state_icon", "workspace", "tab"], ["agent", "$account", "$usage"]]`. That edit is the person's:

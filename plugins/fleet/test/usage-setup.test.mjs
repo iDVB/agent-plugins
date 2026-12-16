@@ -460,7 +460,7 @@ describe('usage setup: apply, and what it leaves running', () => {
       },
     })
     assert.equal(res.stderr, '')
-    assert.equal(res.stdout, 'own line of work')
+    assert.equal(res.stdout.replace(/ {2}\x1b\[90mv[\d.]+\x1b\[0m$/, ''), 'own line of work')
     assert.equal(readSession(box.state, 'sess-w').key, work.key)
     assert.equal(readJson(acctFile(box.state, work.key)).limits.five_hour.used_percentage, 37)
 
@@ -616,7 +616,7 @@ describe('usage setup: apply, and what it leaves running', () => {
       encoding: 'utf8',
       env: { HOME: box.home },
     })
-    assert.equal(res.stdout, 'P 5h 9% · wk --')
+    assert.equal(res.stdout.replace(/ {2}\x1b\[90mv[\d.]+\x1b\[0m$/, ''), 'P 5h 9% · wk --')
     remove({ env })
     assert.equal(readFileSync(personalSettings, 'utf8'), '{\n  "model": "x"\n}\n')
   })

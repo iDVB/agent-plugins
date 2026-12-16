@@ -424,6 +424,12 @@ the folder, it runs that fleet's own `bin/fleet-claude.mjs` (falling back to its
 update reaches hand-started sessions without a new `setup write`. A copy written before this hands-off code can't do
 that: `setup status` and `loadout doctor` call it stale and ask for one `loadout setup write --yes`.
 
+**The browser add-on and Claude accounts (#435).** Claude in Chrome connects only when the Chrome extension is signed
+in to the same Claude account as the session. With more than one account (a personal and a backup, or personal and
+work), switch the extension's account in Chrome to the session's (`fleet-msg who` names each session's account). The
+sign of a mismatch: every browser tool says "Browser extension is not connected" and `list_connected_browsers` is
+empty while Chrome is running.
+
 **Pick a loadout at launch (#396).** The launcher reads `-l`/`--loadout <loadout[+add-on…]>`, `--role <role>`,
 `--add kind:x` and `--trim kind:x` anywhere before `--`, passes them to `loadout exec` and never to claude:
 `claude -l coordinator -c` restarts a coordinator on its conversation, `claude -l +browser` adds the browser to the

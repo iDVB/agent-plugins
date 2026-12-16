@@ -23,6 +23,7 @@
  */
 import { spawn } from 'node:child_process'
 import { realpathSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -101,6 +102,45 @@ export function loadoutSegment(env = process.env) {
   return `${DIM}lo:${RESET}${MAGENTA}${parts.join(',')}${RESET}`
 }
 
+const GREY = '\x1b[90m'
+const YELLOW = '\x1b[33m'
+
+const newer = (a, b) => {
+  const pa = String(a).split('.').map(Number)
+  const pb = String(b).split('.').map(Number)
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0)
+  return false
+}
+
+/**
+ * The fleet version for the footer's bottom-right corner: the one this session loaded (its agent record, written at
+ * session start), else the one installed on the machine. Grey; yellow with `↑<installed>` when a newer one is
+ * installed and the session needs a restart to load it. '' when neither is known.
+ */
+export function versionSegment(input, { env = process.env, installed = null, home = homeOf(env) } = {}) {
+  let mine = null
+  if (isSessionId(input?.session_id)) {
+    const dir = join(env.XDG_STATE_HOME || join(home, '.local', 'state'), 'fleet', 'agents')
+    mine = readJson(join(dir, `${input.session_id.replace(/[^\w.-]/g, '_')}.json`))?.fleet ?? null
+  }
+  const v = mine ?? installed
+  if (!v) return ''
+  if (mine && installed && newer(installed, mine)) return `${YELLOW}v${mine} ↑${installed}${RESET}`
+  return `${GREY}v${v}${RESET}`
+}
+
+/** `out` with `segment` on the end of its last non-empty line; `out` itself when there is no segment. */
+export function withTail(out, segment) {
+  if (!segment) return out
+  if (!out || !out.replace(/\x1b\[[0-9;]*m/g, '').trim()) return `${segment}\n`
+  const lines = out.split('\n')
+  let i = lines.length - 1
+  while (i > 0 && !lines[i].replace(/\x1b\[[0-9;]*m/g, '').trim()) i--
+  const cr = lines[i].endsWith('\r') ? '\r' : ''
+  lines[i] = `${lines[i].replace(/\s+$/, '')}  ${segment}${cr}`
+  return lines.join('\n')
+}
+
 /** `out` with `segment` on the end of its first line; `out` itself when there is no segment. */
 export function withSegment(out, segment) {
   if (!segment) return out
@@ -153,16 +193,16 @@ export function reportPane(mine, input, { env = process.env, now = Date.now(), m
  * With a segment to add, its output is caught and written once it ends, the segment on its first line;
  * without one it goes straight through.
  */
-function runWrapped(command, raw, env, segment = '') {
+function runWrapped(command, raw, env, finish = null) {
   return new Promise((done) => {
     let child
     let out = ''
     try {
-      child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', segment ? 'pipe' : 'inherit', 'inherit'], env: { ...env, FLEET_USAGE_WRAPPED: '1' } })
+      child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', finish ? 'pipe' : 'inherit', 'inherit'], env: { ...env, FLEET_USAGE_WRAPPED: '1' } })
     } catch {
       return done(null)
     }
-    if (segment) {
+    if (finish) {
       child.stdout.setEncoding('utf8')
       child.stdout.on('data', (chunk) => {
         out += chunk
@@ -170,7 +210,7 @@ function runWrapped(command, raw, env, segment = '') {
     }
     child.on('error', () => done(null))
     child.on('close', (code) => {
-      if (segment) process.stdout.write(withSegment(out, segment))
+      if (finish) process.stdout.write(finish(out))
       done(code ?? 0)
     })
     child.stdin.on('error', () => {
@@ -205,8 +245,15 @@ export async function main(env = process.env) {
   } catch {
     // no segment then
   }
+  let version = ''
+  try {
+    if (loadConfig(env).statusLine.version) version = versionSegment(input, { env, installed: manifest?.version ?? null })
+  } catch {
+    // no version then
+  }
+  const finish = segment || version ? (out) => withTail(withSegment(out, segment), version) : null
   // FLEET_USAGE_WRAPPED: we are already inside a wrapped command, so wrapping again would loop
-  const running = typeof wrapped === 'string' && wrapped.trim() && !env.FLEET_USAGE_WRAPPED ? runWrapped(wrapped, raw, env, segment) : null
+  const running = typeof wrapped === 'string' && wrapped.trim() && !env.FLEET_USAGE_WRAPPED ? runWrapped(wrapped, raw, env, finish) : null
 
   let mine = null
   try {
@@ -219,7 +266,7 @@ export async function main(env = process.env) {
   const code = running ? await running : null
   if (code !== null) return code
   try {
-    if (mine) process.stdout.write(withSegment(defaultLine(mine, { env }), segment))
+    if (mine) process.stdout.write(withTail(withSegment(defaultLine(mine, { env }), segment), version))
   } catch {
     // an empty status line is better than an error in it
   }

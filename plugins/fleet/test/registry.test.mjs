@@ -19,6 +19,7 @@ import {
   selfAddress,
   sessionHook,
   whoLines,
+  FLEET_VERSION,
 } from '../scripts/registry.mjs'
 import { roleLine } from '../scripts/hook-gate.mjs'
 import { writeSeat, seatFile } from '../scripts/seat.mjs'
@@ -94,7 +95,7 @@ describe('registry records (start, resume, compact)', () => {
     const r = JSON.parse(readFileSync(join(m.state, 'fleet', 'agents', `${S(2)}.json`), 'utf8'))
     assert.deepEqual(
       { ...r, at: undefined },
-      { session: S(2), harness: 'claude', pane: 'w1:p2', workspace: 'w1', cwd: m.cms, tree: m.cms, branch: 'feat-cms', repo: 'acme-mono', role: 'worker', task: 'api-fix', loadout: 'base', coordinator: 'coordinator@feat-cms', configDir: join(m.root, '.claude'), at: undefined },
+      { session: S(2), harness: 'claude', pane: 'w1:p2', workspace: 'w1', cwd: m.cms, tree: m.cms, branch: 'feat-cms', repo: 'acme-mono', role: 'worker', task: 'api-fix', loadout: 'base', coordinator: 'coordinator@feat-cms', configDir: join(m.root, '.claude'), fleet: FLEET_VERSION, at: undefined },
     )
     assert.equal(recs.find((x) => x.session === S(4)).role, 'coordinator', 'a coordinator loadout is the coordinator role')
     assert.equal(recs.find((x) => x.session === S(3)).role, 'agent')

@@ -4,7 +4,7 @@ import { readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from '
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { loadoutSegment, record, reportPane, withSegment } from '../usage/collect.mjs'
+import { loadoutSegment, record, reportPane, versionSegment, withSegment, withTail } from '../usage/collect.mjs'
 import { PANE_ACCOUNT_TTL_MS, acctFile, paneReports, readJson, readSession, seenFile, writeJson, writeSession } from '../usage/lib.mjs'
 import { HOUR, MIN, USAGE_DIR, call, sandbox, settle } from './usage-fixtures.mjs'
 
@@ -270,5 +270,31 @@ describe('usage collector: the pane tells Herdr its account', () => {
     assert.deepEqual(back.calls.map((c) => Number(c[6])), [t0 + 2])
     // control characters never reach the command line
     assert.equal(paneReports(undefined, { pane: 'p1', tokens: { account: 'A\nB', usage: '--' }, now: t0, usageTtlMs: STALE }).calls[0].at(-1), 'account=A B')
+  })
+})
+
+describe('footer version, bottom right', () => {
+  const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '')
+  const sid = '11111111-2222-3333-4444-555555555555'
+  it("shows the session's own version, grey; yellow with the installed one when it is older", async () => {
+    const { mkdtempSync, mkdirSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const root = mkdtempSync(join(tmpdir(), 'ver-'))
+    mkdirSync(join(root, 'fleet', 'agents'), { recursive: true })
+    writeFileSync(join(root, 'fleet', 'agents', `${sid}.json`), JSON.stringify({ session: sid, fleet: '0.43.3' }))
+    const env = { XDG_STATE_HOME: root, HOME: root }
+    assert.equal(strip(versionSegment({ session_id: sid }, { env, installed: '0.43.3' })), 'v0.43.3')
+    assert.ok(versionSegment({ session_id: sid }, { env, installed: '0.43.3' }).startsWith('\x1b[90m'))
+    const old = versionSegment({ session_id: sid }, { env, installed: '0.43.10' })
+    assert.equal(strip(old), 'v0.43.3 ↑0.43.10')
+    assert.ok(old.startsWith('\x1b[33m'))
+    assert.equal(strip(versionSegment({ session_id: 'nope' }, { env, installed: '1.2.3' })), 'v1.2.3')
+    assert.equal(versionSegment({}, { env }), '')
+  })
+  it('goes on the end of the last non-empty line', () => {
+    assert.equal(withTail('a | b\nDVB | 5h\n', 'v1'), 'a | b\nDVB | 5h  v1\n')
+    assert.equal(withTail('one\n\n', 'v1'), 'one  v1\n\n')
+    assert.equal(withTail('', 'v1'), 'v1\n')
+    assert.equal(withTail('x\n', ''), 'x\n')
   })
 })
