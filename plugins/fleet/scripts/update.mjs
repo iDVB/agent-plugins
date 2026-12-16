@@ -131,8 +131,11 @@ export function leftoverLines(state, { cwd = process.cwd() } = {}) {
   const gone = state.locals.filter((r) => !existsSync(r.projectPath))
   const users = PLUGINS.filter((p) => state.user[p] !== undefined).map((p) => `${p} ${state.user[p] ?? '?'}`)
   const lines = [`plugin scopes: user-scope ${users.join(', ') || 'none'}; ${state.locals.length} per-folder record(s) beside it in ${new Set(state.locals.map((r) => r.projectPath)).size} folder(s)${gone.length ? `, ${gone.length} for folders that are gone` : ''}`]
-  if (here.length) lines.push(`warning: this folder has its own ${here.map((r) => `${r.plugin} ${r.scope} ${r.version ?? '?'}`).join(', ')}, which can shadow the user-scope install`)
-  lines.push('  one scope per folder: fleet-update --keep --cleanup removes them (user scope stays)')
+  const lags = (r) => state.user[r.plugin] !== undefined && r.version !== state.user[r.plugin]
+  const lagging = here.filter(lags)
+  if (lagging.length) lines.push(`warning: this folder has its own ${lagging.map((r) => `${r.plugin} ${r.scope} ${r.version ?? '?'}`).join(', ')}, behind the user-scope install: \`fleet-update --keep\` moves every folder's copy to it (#473)`)
+  else if (here.length) lines.push(`this folder's own ${here.map((r) => `${r.plugin} ${r.scope}`).join(', ')} match the user-scope version`)
+  lines.push('  fleet-update keeps per-folder copies at the user-scope version; --keep --cleanup removes them instead')
   return lines
 }
 
@@ -155,6 +158,41 @@ export function dropRecords(dir, recs) {
   writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`)
   renameSync(tmp, file)
   return n
+}
+
+/**
+ * #473: per-folder (project or local) records of fleet, guard and extras that lag the account's user-scope install,
+ * moved to it: their version, installPath and commit become the user-scope record's (that copy is already in the cache),
+ * so every clone and worktree loads the same version. A repo's committed enabledPlugins plants these records (and is
+ * what gives guard to clones with no user-scope install), so they are kept in step rather than removed. Returns the
+ * records moved: [{ id, projectPath, from, to }].
+ */
+export function alignRecords(dir, { dryRun = false } = {}) {
+  const file = join(dir, 'plugins', 'installed_plugins.json')
+  const data = readJson(file)
+  if (!data?.plugins) return []
+  const moved = []
+  for (const [id, list] of Object.entries(data.plugins)) {
+    if (!PLUGINS.includes(id.split('@')[0])) continue
+    const arr = (Array.isArray(list) ? list : [list]).filter(Boolean)
+    const user = arr.filter((e) => !e.projectPath && (e.scope === 'user' || e.scope === undefined)).sort((a, b) => cmpVersion(b.version, a.version))[0]
+    if (!user?.version || !user.installPath || !existsSync(user.installPath)) continue
+    for (const e of arr) {
+      if (!e.projectPath || e.version === user.version || !existsSync(e.projectPath)) continue
+      moved.push({ id, projectPath: e.projectPath, from: e.version ?? '?', to: user.version })
+      if (dryRun) continue
+      e.version = user.version
+      e.installPath = user.installPath
+      if (user.gitCommitSha) e.gitCommitSha = user.gitCommitSha
+      e.lastUpdated = new Date().toISOString()
+    }
+  }
+  if (moved.length && !dryRun) {
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`)
+    renameSync(tmp, file)
+  }
+  return moved
 }
 
 /** The commands that move the pointer, or []. `fresh` is true when the marketplace is (re-)added. */
@@ -404,6 +442,10 @@ export function update(o, ctx) {
       for (const s of [...steps, ...(fresh && t.kind === 'claude' ? [] : t.refresh), ...t.plugins(before)]) out(`  would run: ${show(bin, s)}`)
       if (fresh && before.present) out('  (removing the marketplace may drop its install records; then each plugin installs instead of updating)')
       if (o.cleanup && t.kind === 'claude') cleanup(before, t, { out, dryRun: true })
+      else if (t.kind === 'claude') {
+        const moved = (t.alignRecords ?? alignRecords)(t.dir, { dryRun: true })
+        if (moved.length) out(`  would move per-folder copies to the user-scope version: ${moved.map((m) => `${m.id} ${m.from} in ${m.projectPath}`).join('; ')}`)
+      }
       continue
     }
     let ok = true
@@ -434,6 +476,15 @@ export function update(o, ctx) {
       out('  codex: the hooks plugin changed; open codex once and choose "Trust all and continue", then restart Codex sessions (until then Codex skips the guard)')
 
     if (o.cleanup && t.kind === 'claude') failed = cleanup(after, t, { out }) || failed
+    // #473: without --cleanup, per-folder copies follow the user scope instead of lagging behind it.
+    else if (t.kind === 'claude' && ok) {
+      try {
+        const moved = (t.alignRecords ?? alignRecords)(t.dir)
+        if (moved.length) out(`  per-folder copies moved to the user-scope version: ${moved.map((m) => `${m.id} ${m.from}→${m.to} in ${m.projectPath}`).join('; ')}`)
+      } catch (e) {
+        out(`  per-folder copies: could not move them (${e.message}); \`fleet-update --keep --cleanup\` removes them instead`)
+      }
+    }
   }
   if (o.dryRun) return 0
 

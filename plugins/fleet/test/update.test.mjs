@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { NEUTRAL, etimeSeconds, leftoverLines, parseArgs, readClaude, readCodex, staleSessions, tomlSection, update } from '../scripts/update.mjs'
+import { NEUTRAL, alignRecords, etimeSeconds, leftoverLines, parseArgs, readClaude, readCodex, staleSessions, tomlSection, update } from '../scripts/update.mjs'
 
 const M = 'mk'
 const json = (f) => JSON.parse(readFileSync(f, 'utf8'))
@@ -165,8 +165,8 @@ describe('fleet-update (Claude Code)', () => {
     a.ctx.env.CLAUDECODE = '1'
     const before = leftoverLines(a.state(), { cwd: t1 })
     assert.match(before[0], /^plugin scopes: user-scope fleet 1\.0\.0, guard 1\.0\.0, extras 1\.0\.0; 4 per-folder record\(s\) beside it in 3 folder\(s\), 1 for folders that are gone$/)
-    assert.match(before[1], /^warning: this folder has its own fleet local 1\.0\.0, guard local 1\.0\.0, which can shadow/)
-    assert.match(before[2], /fleet-update --keep --cleanup/)
+    assert.match(before[1], /^this folder's own fleet local, guard local match the user-scope version$/)
+    assert.match(before[2], /--keep --cleanup removes them/)
     assert.equal(a.go('--cleanup'), 0, a.text())
     const un = a.calls.filter((c) => c.line.includes('uninstall'))
     assert.deepEqual(un.map((c) => [c.line, c.cwd]), [[`claude plugin uninstall fleet@${M} --scope local`, t1], [`claude plugin uninstall guard@${M} --scope local`, t1]])
@@ -277,5 +277,40 @@ describe('fleet-update helpers', () => {
     const now = new Date('2026-01-01T12:00:00Z')
     const s = staleSessions(new Date('2026-01-01T11:59:00Z'), run, now)
     assert.deepEqual(s.map((x) => [x.pid, x.cmd, x.cwd]), [[10, 'claude', '/w/10'], [13, 'codex', '/w/13']])
+  })
+})
+
+describe('#473 per-folder copies follow the user scope', () => {
+  it('moves lagging per-folder records to the user-scope version and leaves matching and gone ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'align-'))
+    const t1 = join(dir, 't1')
+    const t2 = join(dir, 't2')
+    const cache = join(dir, 'cache', 'fleet', '2.0.0')
+    for (const d of [t1, t2, cache]) mkdirSync(d, { recursive: true })
+    const reg = {
+      version: 2,
+      plugins: {
+        [`fleet@${M}`]: [
+          { scope: 'user', version: '2.0.0', installPath: cache, gitCommitSha: 'abc' },
+          { scope: 'project', projectPath: t1, version: '1.0.0', installPath: '/old' },
+          { scope: 'local', projectPath: t2, version: '2.0.0', installPath: cache },
+          { scope: 'local', projectPath: join(dir, 'gone'), version: '1.0.0', installPath: '/old' },
+        ],
+        [`other@${M}`]: [{ scope: 'project', projectPath: t1, version: '0.1.0' }],
+      },
+    }
+    put(join(dir, 'plugins', 'installed_plugins.json'), reg)
+    assert.deepEqual(alignRecords(dir, { dryRun: true }).map((m) => [m.projectPath, m.from, m.to]), [[t1, '1.0.0', '2.0.0']])
+    assert.equal(JSON.parse(readFileSync(join(dir, 'plugins', 'installed_plugins.json'), 'utf8')).plugins[`fleet@${M}`][1].version, '1.0.0', 'dry run writes nothing')
+    assert.equal(alignRecords(dir).length, 1)
+    const after = JSON.parse(readFileSync(join(dir, 'plugins', 'installed_plugins.json'), 'utf8')).plugins
+    assert.deepEqual([after[`fleet@${M}`][1].version, after[`fleet@${M}`][1].installPath, after[`fleet@${M}`][1].gitCommitSha], ['2.0.0', cache, 'abc'])
+    assert.equal(after[`fleet@${M}`][3].version, '1.0.0', 'a gone folder is left for --cleanup')
+    assert.equal(after[`other@${M}`][0].version, '0.1.0', 'other plugins untouched')
+  })
+
+  it('doctor warns only about lagging copies and names fleet-update --keep', () => {
+    const lines = leftoverLines({ user: { fleet: '2.0.0' }, locals: [{ id: `fleet@${M}`, plugin: 'fleet', scope: 'project', projectPath: '/r', version: '1.0.0' }] }, { cwd: '/r' })
+    assert.match(lines[1], /^warning: this folder has its own fleet project 1\.0\.0, behind the user-scope install: `fleet-update --keep` moves/)
   })
 })
