@@ -16,7 +16,14 @@ Install it with [`guard`](../guard/README.md) for the secret, merge and browser 
 Install once per account, at user scope (the default): one install serves every repo and worktree, and new trees
 need nothing. Codex and Antigravity: see [Harness support](#harness-support).
 
-### Update (one command per account)
+### Update (automatic; one command per account by hand)
+
+**Automatic:** at a session's start, at most every 6 hours per account, fleet runs `fleet-update --keep --yes` for
+that account in the background (`scripts/auto-update.mjs`; log in `~/.local/state/fleet/auto-update/`). New
+sessions load the new versions; a running one keeps its own until it restarts, and the footer marks it
+`v<old> ↑<new>`. Per-folder copies move with it. Off: `FLEET_AUTO_UPDATE=off`, or `"autoUpdate": false` in a repo's
+`fleet.config.json`; never in CI, cloud sessions, or a copy loaded by path. A failed run shows one line at the next
+session start.
 
 The public repo is tagged once per release (`v<fleet version>`, one tag for fleet, guard and extras). Each account's
 copy of the marketplace either **follows** the default branch (the newest release) or **points at a tag** and stays
@@ -27,7 +34,7 @@ fleet-update                 # follow the newest release (also: fleet-update lat
 fleet-update v0.40.0         # go to, or back to, that release
 fleet-update --keep          # keep the pointer; only add what is missing (what `loadout setup write` runs)
 fleet-update --dry-run       # print exactly the commands a real run would start, change nothing
-fleet-update --cleanup       # then remove this account's per-folder records of the three plugins (one scope per folder)
+fleet-update --cleanup       # then remove this account's per-folder records of the three plugins (without it, they move to the user-scope version)
 fleet-update --config-dir ~/.claude-other   # another Claude account (repeatable); default: the current one
 ```
 
@@ -716,10 +723,10 @@ For a repo a team shares, **the repo is the only source of truth**: everything a
   `.claude/settings.json` (`enabledPlugins`, `extraKnownMarketplaces`).
 - **Personal, never in the repo:** Claude accounts (`loadouts.accounts`), `extraSettings`, personal connectors and
   personal loadouts.
-- **Each teammate, once per machine, inside the repo:** `loadout setup team --yes` (dry run without `--yes`). It writes
-  the `claude()` launcher, adds fleet, guard and extras at user scope, and installs every plugin the repo enables at
-  user scope, so every clone and worktree has them. Safe to rerun; nothing to rerun after plugin updates (one
-  `fleet-update` per account moves them).
+- **Each teammate, once per machine (two steps):** 1) start `claude` in the repo and accept the repo's marketplace and
+  plugins; 2) type `/fleet:loadout setup` and say yes (it runs `loadout setup team`: the `claude()` launcher, fleet,
+  guard and extras at user scope, the footer, and every plugin the repo enables at user scope, so every clone and
+  worktree has them). Safe to rerun. Updates then arrive on their own (see Update).
 - **The maintainer:** `loadout doctor` in a `"team": true` repo warns about user-layer items that name the repo's own MCP
   servers, skills or plugins: teammates never get them, so move them into the repo's `fleet.config.json`.
 

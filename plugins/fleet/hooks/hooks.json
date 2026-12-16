@@ -1,5 +1,5 @@
 {
-  "description": "fleet: pane-input guard inside Herdr, active trials at session start, each session's registry record (who it is, by session id) and its Herdr name set once, context checkpoints before Claude Code compacts in place, a line when a session here skipped the loadout launcher",
+  "description": "fleet: pane-input guard inside Herdr, active trials at session start, each session's registry record (who it is, by session id) and its Herdr name set once, context checkpoints before Claude Code compacts in place, a line when a session here skipped the loadout launcher, and a background plugin update at most every 6 hours",
   "hooks": {
     "SessionStart": [
       {
@@ -23,6 +23,11 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/loadout-skipped.mjs\"; exit 0",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/auto-update.mjs\"; exit 0",
             "timeout": 5
           }
         ]

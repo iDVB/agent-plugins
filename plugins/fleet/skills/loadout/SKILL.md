@@ -16,23 +16,22 @@ path). All of it is the person's own shell rc, so nothing is written without the
   edit since launch. **Never read the environment for this** (no `env`, `printenv` or `echo $FLEET_…`) and never guess
   from the tools you see: run the command. Codex: the same `L now`.
 - **status**: run `L setup status` and relay it.
-- **setup**:
-  1. Run `L setup status`, then `L setup write` (no `--yes`: it only shows the change). Show the person the shell,
-     the rc file and the exact block it would add, and say what it replaces (an older fleet `claude()` line) if any.
-  2. Ask: "Add this to <rc>?" On yes run `L setup write --yes`; else stop. Running it twice changes nothing.
-  3. Tell them to open a new shell (or `source <rc>`). `command claude` starts one plain session; setting
-     `FLEET_LAUNCHER=off` skips it for a whole shell.
+- **setup** (a teammate's one step; safe to rerun):
+  1. Inside a repo with a `fleet.config.json`: run `L setup team` (no `--yes`: it only shows the plan: launcher,
+     fleet/guard/extras at user scope, the footer, the repo's plugins). Elsewhere: `L setup status`, then
+     `L setup write`, and show the rc file and the exact block it would add.
+  2. Ask: "Do this?" On yes run the same command with `--yes`; else stop.
+  3. Tell them to open a new shell and start a fresh `claude`; updates then arrive on their own (every 6 hours,
+     `FLEET_AUTO_UPDATE=off` stops it). `command claude` skips the launcher once, `FLEET_LAUNCHER=off` per shell.
 - **off**: run `L setup off`, show what it would remove, and on yes run `L setup off --yes`.
 
 Another shell than `$SHELL`: add `--shell zsh|bash|fish`. Another rc file: `--rc <file>`.
 
-How it works, launch flags (`claude -l <loadout>`, #396), `launcher here:`, launch notes:
-`references/launcher.md`.
+How it works, launch flags, launch notes: `references/launcher.md`.
 
 **After a plugin update:** start a fresh session, not `claude -c`/`--resume` (it may keep the old copy, #378).
 
-**Rollout rule:** a new repo is switched on (its `fleet.config.json`) in one tree first and checked in one real
-session there before the config is merged for every tree. Say so before a first setup on a new account or repo.
+**Rollout rule:** switch a new repo on (its `fleet.config.json`) in one tree and check one real session there before
+merging it for every tree.
 
-If a guard refuses the write, don't try another spelling: give the person the `L setup write --yes` command with its
-absolute path to run themselves.
+A refused write: give the person the command (absolute path) to run themselves; never another spelling.
