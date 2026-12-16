@@ -16,8 +16,11 @@ import {
   readRegistry,
   recordSelf,
   resolveAddress,
+  selfAddress,
   sessionHook,
+  whoLines,
 } from '../scripts/registry.mjs'
+import { roleLine } from '../scripts/hook-gate.mjs'
 import { writeSeat, seatFile } from '../scripts/seat.mjs'
 
 const S = (n) => `0000000${n}-0000-4000-8000-00000000000${n}`
@@ -199,6 +202,71 @@ describe('addresses (#446)', () => {
     assert.equal(at('w1:p2'), 'api-fix@feat-cms')
     // "ACME MONO" has a space: the branch is next, then the folder
     assert.equal(at('w2:p1'), 'coordinator@main')
+  })
+})
+
+/**
+ * #452: the scene plus a second repo's main checkout `zeta-mono` (branch main too) in workspace w3 "ZETA_MONO", its
+ * coordinator holding that seat, and acme's holding w2's. `run` answers for w3 as well.
+ */
+function twoMains() {
+  const m = scene()
+  const zeta = join(m.root, 'zeta-mono')
+  mkdirSync(join(zeta, '.git'), { recursive: true })
+  writeFileSync(join(zeta, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  const base = m.run
+  m.run = (cmd, args) => {
+    if (cmd === 'herdr' && args[0] === 'workspace' && args[1] === 'list')
+      return JSON.stringify({ result: { workspaces: [{ workspace_id: 'w1', label: 'feat-cms' }, { workspace_id: 'w2', label: 'ACME MONO' }, { workspace_id: 'w3', label: 'ZETA_MONO' }] } })
+    return base(cmd, args)
+  }
+  m.all = (pane) => liveAgents({ run: m.run, env: m.env(pane) })
+  m.add({ pane: 'w3:p1', session: S(5), cwd: zeta, env: { FLEET_LOADOUT: 'coordinator' } })
+  writeSeat(seatFile(m.env()), 'w2', { tree: m.main, pane: 'w2:p1', flags: [] })
+  writeSeat(seatFile(m.env()), 'w3', { tree: zeta, pane: 'w3:p1', flags: [] })
+  return { ...m, zeta }
+}
+
+describe("an agent's own address is the one who prints (#452)", () => {
+  it('two main checkouts in different repos get distinct addresses that resolve; never the shared branch', () => {
+    const m = twoMains()
+    const all = m.all('w3:p1')
+    const at = (p) => addressOf(all.find((a) => a.pane === p), all, { env: m.env() })
+    assert.equal(at('w2:p1'), 'coordinator@acme-mono', 'a label with a space is skipped; main is shared, so the tree folder')
+    assert.equal(at('w3:p1'), 'coordinator@ZETA_MONO')
+    assert.equal(pick(m, 'coordinator@acme-mono', 'w3:p1'), 'w2:p1')
+    assert.equal(pick(m, 'coordinator@ZETA_MONO', 'w2:p1'), 'w3:p1')
+    assert.throws(() => pick(m, 'coordinator@main', 'w2:p1'), /matches 2 live agents/)
+    // the tree on a unique branch keeps its address
+    assert.equal(at('w1:p1'), 'coordinator@feat-cms')
+    assert.equal(at('w1:p2'), 'api-fix@feat-cms')
+  })
+
+  it('the role line, restart address and who agree for each coordinator', () => {
+    const m = twoMains()
+    const lines = whoLines(m.all('w2:p1'), { account: () => null })
+    for (const [pane, cwd, want] of [['w2:p1', m.main, 'coordinator@acme-mono'], ['w3:p1', m.zeta, 'coordinator@ZETA_MONO'], ['w1:p1', m.cms, 'coordinator@feat-cms']]) {
+      const env = m.env(pane, { FLEET_LOADOUT: 'coordinator' })
+      assert.equal(selfAddress({ coordinator: true, task: null, cwd, env, run: m.run }), want)
+      assert.match(roleLine(env, '/x/loadout', { cwd, run: m.run, home: m.root }), new RegExp(`^Fleet: you are ${want}, loadout coordinator\\.`))
+      assert.ok(lines.some((l) => l.startsWith(`${want}  coordinator`)), lines.join('\n'))
+    }
+  })
+
+  it('a session Herdr does not list yet gets the address it will have once it does', () => {
+    const m = twoMains()
+    m.agents.splice(m.agents.findIndex((a) => a.pane_id === 'w3:p1'), 1)
+    assert.equal(selfAddress({ coordinator: true, task: null, cwd: m.zeta, env: m.env('w3:p1'), run: m.run }), 'coordinator@ZETA_MONO')
+    // outside Herdr: the checkout alone (branch, else folder)
+    assert.equal(selfAddress({ coordinator: true, task: null, cwd: m.zeta, env: m.env(), run: m.run }), 'coordinator@main')
+    assert.equal(selfAddress({ coordinator: false, task: null, cwd: m.zeta, env: m.env('w3:p1'), run: m.run }), null)
+  })
+
+  it('the reply envelope carries the same address', async () => {
+    const m = twoMains()
+    await send({ to: 'coordinator@acme-mono', text: 'hi', run: m.run, env: m.env('w3:p1'), dirs: [] })
+    const q = m.calls.filter((c) => c[0] === 'codex').at(-1)
+    assert.match(q[5], /^\[fleet-msg from coordinator@ZETA_MONO \(codex, session [^)]+\); reply: fleet-msg send coordinator@ZETA_MONO "<text>"\]\nhi$/)
   })
 })
 

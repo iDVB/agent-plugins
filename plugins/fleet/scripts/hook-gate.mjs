@@ -28,12 +28,13 @@ const LOADOUT_BIN = fileURLToPath(new URL('../bin/loadout', import.meta.url))
  * every agent, coordinator or not, finds the layer with `loadout list --brief` and adds it to itself with
  * `loadout add <layer>`, which restarts the session in place with the conversation kept.
  * Who it is (#449): `coordinator@<place>` for a coordinator (its role, or the workspace seat it holds), never a task
- * name it may have inherited; `<task>@<place>` for an agent spawned with one. `opts`: { cwd, home, seats } for tests.
+ * name it may have inherited; `<task>@<place>` for an agent spawned with one. The place is the one `fleet-msg who`
+ * prints (#452: registry selfAddress). `opts`: { cwd, home, seats, run, live } for tests.
  */
-export function roleLine(env = process.env, bin = LOADOUT_BIN, { cwd = process.cwd(), home, seats } = {}) {
+export function roleLine(env = process.env, bin = LOADOUT_BIN, { cwd = process.cwd(), home, seats, run, live } = {}) {
   if (!env.FLEET_LOADOUT || !hookOn('role', env)) return ''
   const coordinator = isCoordinatorSession(env, { home, seats })
-  const addr = selfAddress({ coordinator, task: coordinator ? null : env.FLEET_AGENT_NAME || null, cwd })
+  const addr = selfAddress({ coordinator, task: coordinator ? null : env.FLEET_AGENT_NAME || null, cwd, env, ...(home ? { home } : {}), ...(run ? { run } : {}), live })
   const who = addr ? `you are ${addr}, ` : ''
   const coord = env.FLEET_COORDINATOR ? `; coordinator ${env.FLEET_COORDINATOR}` : ''
   // four lines, each within the 200-character start-line budget (#236)

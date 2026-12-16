@@ -52,7 +52,7 @@ import {
 } from './lib/fleet-asks.mjs'
 
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
-import { AddressError, accountLabel, addressOf, displayName, liveAgents, resolveAddress, whoLines } from './registry.mjs'
+import { AddressError, accountLabel, addressOf, displayName, isCoordinatorSession, liveAgents, resolveAddress, selfAddress, whoLines } from './registry.mjs'
 import { isMain } from './lib/is-main.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
@@ -244,7 +244,14 @@ function whoAmI({ from, run, env, dirs, all }) {
   const sid = me?.session ?? undefined
   const claudeName =
     me?.harness === 'claude' && sid ? readRecords(dirs).find((r) => r.sessionId === sid)?.name : undefined
-  const addr = me ? (addressOf(me, list, { env }) ?? me.name ?? me.pane) : undefined
+  // #452: the reply address is the one `who` prints; a sender Herdr doesn't list yet gets the same rule from its env
+  let addr = me ? (addressOf(me, list, { env }) ?? me.name ?? me.pane) : undefined
+  if (!addr && env.HERDR_PANE_ID && !from) {
+    try {
+      const coordinator = isCoordinatorSession(env)
+      addr = selfAddress({ coordinator, task: coordinator ? null : env.FLEET_AGENT_NAME || null, cwd: process.cwd(), env, run, live: () => list }) ?? undefined
+    } catch {}
+  }
   return { from: from ?? addr, session: sid, harness: me?.harness, claudeName }
 }
 

@@ -425,7 +425,7 @@ function restartInPlace({ env, ctx, current, layer }) {
   const coordinator = isCoordinatorSession(env, { home: ctx.home, seats: ctx.seats })
   const name = coordinator ? null : env.FLEET_AGENT_NAME || null
   const role = coordinator ? 'coordinator' : env.FLEET_ROLE || null
-  const who = selfAddress({ coordinator, task: name, cwd: ctx.cwd ?? process.cwd() })
+  const who = selfAddress({ coordinator, task: name, cwd: ctx.cwd ?? process.cwd(), env, ...(ctx.home ? { home: ctx.home } : {}), run: (cmd, args) => herdr(args), live: ctx.liveAgents })
   if (!id) throw new Error("can't tell this session's id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID unset), so it can't be resumed; ask the person to restart you")
   // #450: the restart reads the account choice when it runs; say which it will be now
   const la = session.harness === 'claude' && env.FLEET_ACCOUNT !== 'keep' ? (ctx.launchAccount ?? launchAccount)({ env, home: ctx.home }) : null

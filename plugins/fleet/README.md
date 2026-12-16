@@ -465,7 +465,10 @@ pruned after a week. `fleet-msg` addresses, resolved live:
 
 `<place>` is the workspace label, the branch, or the tree folder with or without the repo prefix (`cms` →
 `acme-mono-cms`), as they are now, any case. No match: an error naming the live places; several: an error listing
-them with their pane and session. A message's first line gives the sender's address and session id to reply to.
+them with their pane and session. Each agent's own address is the one place that names it alone (#452): the workspace
+label, else the branch, else the tree folder; a branch two live checkouts share (two repos' `main`) is skipped. The role
+line, `loadout restart`, a message's first line (the sender's address and session id to reply to) and `fleet-msg who`
+all give that one address.
 `fleet-msg who` lists every live agent: address, role or task, place, harness, loadout, pane, session. Tab labels and
 Herdr names are display only: the SessionStart hook names an unnamed agent and its tab once (its task, or a
 coordinator's place); nothing reads a name back or repairs one.

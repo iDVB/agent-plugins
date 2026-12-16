@@ -114,12 +114,40 @@ export function isCoordinatorSession(env, { home, seats } = {}) {
   return Object.values(all).some((x) => x?.pane === env.HERDR_PANE_ID)
 }
 
-/** `coordinator@<place>` or `<task>@<place>` for a session in `cwd` (#449); null without a task for a non-coordinator. */
-export function selfAddress({ coordinator, task, cwd }) {
-  const g = gitInfo(cwd)
-  const place = g.branch ?? (g.tree ? basename(g.tree) : null)
+/**
+ * This session's own address (#449, #452): the one `fleet-msg who` prints for it, so an agent never introduces itself
+ * by an address that does not resolve. Inside Herdr it is `addressOf` over the live agents, this session put in as
+ * `coordinator`/`task` say (added from `cwd` and its Herdr pane when Herdr doesn't list it yet). Outside Herdr, or
+ * when no place is unique, `<who>@<place>` from the checkout: the branch, else the tree folder. Null without a task
+ * for a non-coordinator. Used by the role line, `loadout restart`, the fleet-msg reply envelope and `who`.
+ */
+export function selfAddress({ coordinator, task, cwd, env = process.env, home = homedir(), run = runDefault, live }) {
   const who = coordinator ? 'coordinator' : task
   if (!who) return null
+  const g = gitInfo(cwd)
+  const pane = env.HERDR_PANE_ID || null
+  let all = null
+  if (pane) {
+    try {
+      all = live ? live() : liveAgents({ run, env, home })
+    } catch {}
+  }
+  if (all) {
+    const seen = all.find((a) => a.pane === pane)
+    let base = seen
+    if (!base) {
+      const workspace = herdrJson(run, ['pane', 'get', pane])?.result?.pane?.workspace_id ?? null
+      base = { session: null, pane, workspace, label: workspace ? (labels(run).get(workspace) ?? null) : null, cwd, ...g }
+    }
+    const me = { ...base, role: coordinator ? 'coordinator' : base.role === 'coordinator' ? 'agent' : (base.role ?? 'agent'), task: coordinator ? null : task }
+    me.places = placesOf(me)
+    const addr = addressOf(me, [...all.filter((a) => a.pane !== pane), me], { env, home })
+    if (addr) return addr
+    const folder = me.tree ? basename(me.tree) : null
+    const place = [folder, me.branch].find((p) => p && WORD.test(p))
+    return place ? `${who}@${place}` : who
+  }
+  const place = g.branch ?? (g.tree ? basename(g.tree) : null)
   return place ? `${who}@${place}` : who
 }
 
@@ -350,16 +378,22 @@ function notFound(addr, all, why) {
 }
 
 /**
- * The shortest address that resolves back to `a`: `coordinator@<place>` or `<task>@<place>`, the place tried as the
- * workspace label, the branch, then the tree folder (without and with the repo prefix). Null when none is unique.
+ * The address that names `a` alone (#452): `coordinator@<place>` or `<task>@<place>`, the place tried as the workspace
+ * label, the branch, then the tree folder (without and with the repo prefix), each only when no other live agent of
+ * the same role or task answers to it (two main checkouts share the branch `main`; a seat holder does not make it
+ * unique). Null when none is.
  */
 export function addressOf(a, all, { env = process.env, home = homedir() } = {}) {
   const who = a.role === 'coordinator' ? 'coordinator' : a.task
   if (!who || !WORD.test(who)) return null
+  const same = (x) => (who === 'coordinator' ? x.role === 'coordinator' : x.task?.toLowerCase() === who.toLowerCase())
   const folder = a.tree ? basename(a.tree) : null
   const bare = folder && a.repo && folder.toLowerCase().startsWith(`${a.repo.toLowerCase()}-`) ? folder.slice(a.repo.length + 1) : null
   for (const p of [a.label, a.branch, bare, folder]) {
     if (!p || !WORD.test(p)) continue
+    const place = p.toLowerCase()
+    const hits = all.filter((x) => (x.places ?? placesOf(x)).has(place) && same(x))
+    if (hits.length !== 1 || hits[0].pane !== a.pane) continue
     try {
       if (resolveAddress(`${who}@${p}`, { all, env, home })?.pane === a.pane) return `${who}@${p}`
     } catch {}

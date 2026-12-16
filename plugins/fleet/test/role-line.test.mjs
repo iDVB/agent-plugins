@@ -9,6 +9,10 @@ import { roleLine } from '../scripts/hook-gate.mjs'
 const BIN = '/x/fleet/bin/loadout'
 // outside any repo, with no seats: the address is the bare role or task
 const OUT = { cwd: tmpdir(), seats: {} }
+// no Herdr answers: the address comes from the checkout alone
+const NO_HERDR = () => {
+  throw new Error('no herdr')
+}
 
 /** A checkout on branch `feat-cms`. */
 function tree() {
@@ -47,9 +51,9 @@ describe('role line states role@place (#449)', () => {
   it('the seat holder is a coordinator too, on whatever loadout it started; a worker never is', () => {
     const cwd = tree()
     const seats = { w1: { pane: 'w1:p1', tree: cwd } }
-    const l = roleLine({ FLEET_LOADOUT: 'base', FLEET_AGENT_NAME: 'side-task', HERDR_PANE_ID: 'w1:p1' }, BIN, { cwd, seats })
+    const l = roleLine({ FLEET_LOADOUT: 'base', FLEET_AGENT_NAME: 'side-task', HERDR_PANE_ID: 'w1:p1' }, BIN, { cwd, seats, run: NO_HERDR })
     assert.match(l, /^Fleet: you are coordinator@feat-cms, loadout base\./)
-    const w = roleLine({ FLEET_LOADOUT: 'base', FLEET_ROLE: 'worker', FLEET_AGENT_NAME: 'api-fix', HERDR_PANE_ID: 'w1:p1' }, BIN, { cwd, seats })
+    const w = roleLine({ FLEET_LOADOUT: 'base', FLEET_ROLE: 'worker', FLEET_AGENT_NAME: 'api-fix', HERDR_PANE_ID: 'w1:p1' }, BIN, { cwd, seats, run: NO_HERDR })
     assert.match(w, /^Fleet: you are api-fix@feat-cms, loadout base\./)
   })
 
