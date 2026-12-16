@@ -23,9 +23,13 @@
  * --keep: leave each account's pointer where it is (a missing marketplace is added, following the default branch);
  * `loadout setup write` uses it to add what is missing without moving an account off its release.
  *
- * --cleanup: after the update, removes this account's per-folder (local scope) records of the three plugins, except
- * guard (without --yes an agent may not uninstall a guard record: the commands are printed for the person, in one block). Project-scope
- * records live in a repo's committed settings and are only listed.
+ * --cleanup (#313): after the update, removes this account's per-folder records of the three plugins, so each folder
+ * has one scope: the account's user-scope install, which serves every tree since 0.40. A local-scope record in an
+ * existing folder goes through `claude plugin uninstall --scope local` there (it edits that folder's gitignored local
+ * settings). A project-scope record, or any record whose folder is gone, is dropped from installed_plugins.json
+ * itself: `uninstall --scope project` would rewrite the repo's committed .claude/settings.json. A repo whose committed
+ * settings enable the plugins may plant a project record again on its next session; `loadout doctor` lists them.
+ * Nothing is removed for a plugin with no user-scope install to fall back on.
  *
  * Restarts: a running session keeps the version it started with. When a version changed, the run lists the
  * running claude/codex processes that started before it (pid, start time, folder).
@@ -33,7 +37,7 @@
  * Exit: 0 done, 1 a step failed or the self-check found a mismatch, 2 bad arguments, 3 needs the person.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -113,6 +117,43 @@ export function readClaude(dir, market) {
 }
 
 const withRef = (source, ref) => (ref ? `${source}#${ref}` : source)
+
+/**
+ * `loadout doctor` lines (#313): the per-folder (local or project scope) records of fleet, guard and extras that sit
+ * beside the account's user-scope install; [] when there are none.
+ */
+export function leftoverLines(state, { cwd = process.cwd() } = {}) {
+  if (!state?.locals?.length) return []
+  const inside = (dir, root) => dir === root || dir.startsWith(`${root}/`)
+  const here = state.locals.filter((r) => inside(resolve(cwd), r.projectPath))
+  const gone = state.locals.filter((r) => !existsSync(r.projectPath))
+  const users = PLUGINS.filter((p) => state.user[p] !== undefined).map((p) => `${p} ${state.user[p] ?? '?'}`)
+  const lines = [`plugin scopes: user-scope ${users.join(', ') || 'none'}; ${state.locals.length} per-folder record(s) beside it in ${new Set(state.locals.map((r) => r.projectPath)).size} folder(s)${gone.length ? `, ${gone.length} for folders that are gone` : ''}`]
+  if (here.length) lines.push(`warning: this folder has its own ${here.map((r) => `${r.plugin} ${r.scope} ${r.version ?? '?'}`).join(', ')}, which can shadow the user-scope install`)
+  lines.push('  one scope per folder: fleet-update --keep --cleanup removes them (user scope stays)')
+  return lines
+}
+
+/** Drop install records from installed_plugins.json (atomic write). Returns how many were removed. */
+export function dropRecords(dir, recs) {
+  const file = join(dir, 'plugins', 'installed_plugins.json')
+  const data = readJson(file)
+  if (!data?.plugins) return 0
+  let n = 0
+  for (const rec of recs) {
+    const list = data.plugins[rec.id]
+    if (!list) continue
+    const arr = Array.isArray(list) ? list : [list]
+    const keep = arr.filter((e) => !(e && e.projectPath === rec.projectPath && (e.scope ?? 'project') === rec.scope))
+    n += arr.length - keep.length
+    data.plugins[rec.id] = keep
+  }
+  if (!n) return 0
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`)
+  renameSync(tmp, file)
+  return n
+}
 
 /** The commands that move the pointer, or []. `fresh` is true when the marketplace is (re-)added. */
 export function claudePointerSteps(state, { market, want, source }) {
@@ -358,7 +399,7 @@ export function update(o, ctx) {
     if (o.dryRun) {
       for (const s of [...steps, ...(fresh && t.kind === 'claude' ? [] : t.refresh), ...t.plugins(before)]) out(`  would run: ${show(bin, s)}`)
       if (fresh && before.present) out('  (removing the marketplace may drop its install records; then each plugin installs instead of updating)')
-      if (o.cleanup && t.kind === 'claude') cleanup(before, t, { out, agent, yes: o.yes, dryRun: true })
+      if (o.cleanup && t.kind === 'claude') cleanup(before, t, { out, dryRun: true })
       continue
     }
     let ok = true
@@ -385,7 +426,7 @@ export function update(o, ctx) {
     if (!ok || bad.length) failed = true
     for (const p of PLUGINS) if (before.user[p] !== after.user[p]) changed.push(`${t.kind} ${p}`)
 
-    if (o.cleanup && t.kind === 'claude') failed = cleanup(after, t, { out, agent, yes: o.yes }) || failed
+    if (o.cleanup && t.kind === 'claude') failed = cleanup(after, t, { out }) || failed
   }
   if (o.dryRun) return 0
 
@@ -400,33 +441,24 @@ export function update(o, ctx) {
   return failed ? 1 : 0
 }
 
-/** Remove local-scope records (not guard: printed for the person). Returns true when something failed. */
-function cleanup(state, t, { out, agent, yes = false, dryRun = false }) {
+/** Remove per-folder records so each folder has one scope (#313). Returns true when something failed. */
+function cleanup(state, t, { out, dryRun = false }) {
   let failed = false
   if (!state.locals.length) {
     out('  cleanup: no per-folder records')
     return false
   }
-  const guardCmds = []
+  const drop = []
   for (const rec of state.locals) {
     if (state.user[rec.plugin] === undefined) {
       out(`  cleanup: kept ${rec.id} in ${rec.projectPath}: no user-scope ${rec.plugin} install to fall back on`)
       continue
     }
-    if (!existsSync(rec.projectPath)) {
-      out(`  cleanup: ${rec.id} in ${rec.projectPath}: the folder is gone; the record stays (harmless)`)
-      continue
-    }
-    if (rec.scope === 'project') {
-      out(`  cleanup: ${rec.id} in ${rec.projectPath} is a project-scope record (that repo's committed settings); change it there in a PR`)
+    if (rec.scope === 'project' || !existsSync(rec.projectPath)) {
+      drop.push(rec)
       continue
     }
     const args = ['plugin', 'uninstall', rec.id, '--scope', 'local']
-    // an agent removes a per-folder guard record only under the person's yes (--yes); the user-scope guard stays on
-    if (rec.plugin === 'guard' && agent && !yes) {
-      guardCmds.push(`cd ${q(rec.projectPath)} && CLAUDE_CONFIG_DIR=${q(t.dir)} ${show('claude', args)}`)
-      continue
-    }
     if (dryRun) {
       out(`  would run: ${show('claude', args)} in ${rec.projectPath}`)
       continue
@@ -435,9 +467,18 @@ function cleanup(state, t, { out, agent, yes = false, dryRun = false }) {
     out(`  cleanup: ${show('claude', args)} in ${rec.projectPath}: ${r.ok ? 'ok' : `failed (${lastLine(r)})`}`)
     if (!r.ok) failed = true
   }
-  if (guardCmds.length) {
-    out(`  cleanup: guard refuses ${agent ? 'agent ' : ''}uninstalls of itself; the person runs, once:`)
-    out(guardCmds.map((c) => `    ${c}`).join('\n'))
+  if (drop.length) {
+    const what = drop.map((r) => `${r.id} ${r.scope} in ${r.projectPath}${existsSync(r.projectPath) ? '' : ' (gone)'}`)
+    if (dryRun) out(`  would drop from ${join(t.dir, 'plugins', 'installed_plugins.json')}: ${what.join('; ')}`)
+    else {
+      try {
+        const n = (t.dropRecords ?? dropRecords)(t.dir, drop)
+        out(`  cleanup: dropped ${n} record(s) from installed_plugins.json (project scope, or the folder is gone; the repo's committed settings untouched): ${what.join('; ')}`)
+      } catch (e) {
+        out(`  cleanup: could not drop ${what.join('; ')}: ${e.message}`)
+        failed = true
+      }
+    }
   }
   return failed
 }

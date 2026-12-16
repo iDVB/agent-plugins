@@ -137,6 +137,29 @@ export function changesOnly(enabled, enabledHere) {
 }
 
 /**
+ * The repo's own `.mcp.json` servers in a resolved loadout (#394): on in every loadout (loadouts save tokens, they
+ * don't limit), unless a `never` names the server (by its `.mcp.json` name or a catalog name whose `mcpJson` is it)
+ * or the loadout's last word on such a name is a trim. Each: { name, on, by, catalog } (`catalog`: a catalog name
+ * pointing at it, the name a `never` or trim uses).
+ */
+export function repoMcpState(r, mcpJson) {
+  const out = []
+  for (const name of Object.keys(mcpJson?.mcpServers ?? {})) {
+    const catalog = Object.entries(r.catalog?.mcp ?? {}).filter(([, e]) => e?.mcpJson === name).map(([k]) => k)
+    const names = [name, ...catalog]
+    const nev = (r.never ?? []).find((x) => x.kind === 'mcp' && names.some((n) => matches(x.pattern, n)))
+    if (nev) {
+      out.push({ name, on: false, by: `never (${nev.by})`, catalog: catalog[0] ?? null })
+      continue
+    }
+    const last = (r.ops?.mcp ?? []).findLast((o) => names.some((n) => matches(o.name, n)) && !o.name.includes('*'))
+    if (last && !last.on) out.push({ name, on: false, by: `trimmed (${last.by})`, catalog: catalog[0] ?? null })
+    else out.push({ name, on: true, by: last ? last.by : 'repo .mcp.json (on by default, #394)', catalog: catalog[0] ?? null })
+  }
+  return out
+}
+
+/**
  * @param {object} r resolved loadout (resolveLoadout)
  * @param {object} inv inventory ({ tools, skills, plugins, mcp, installed }) or null
  * @param {{ mcpJson?: object, env?: object, agentName?: string, coordinator?: string, extraSettings?: { file: string, value: object } }} opts
@@ -283,6 +306,15 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
       else warnings.push(`mcp "${item.name}": portal URL variable unset; the bundle is blocked`)
     }
   }
+  // #394: the repo's own .mcp.json servers come with every loadout unless a never or a trim names them
+  const repoMcp = repoMcpState(r, mcpJson)
+  for (const m of repoMcp) {
+    if (!m.on) continue
+    servers.add(toolForm(m.name))
+    const e = allowEntry(mcpJson.mcpServers[m.name], env)
+    if (e) push(e)
+    else warnings.push(`mcp "${m.name}" (.mcp.json): ${blockedWhy(mcpJson.mcpServers[m.name], env)}; left out`)
+  }
   // a plugin's own servers come with it, unless trimmed by their listed name (plugin:<plugin>:<server>)
   for (const p of onPlugins) {
     if (p.path && p.path !== 'builtin' && !existsSync(p.path)) warnings.push(`plugin ${p.id}: its install folder ${p.path} is missing (mid-update?); its own MCP servers stay blocked`)
@@ -311,7 +343,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   const merged = extraSettings ? mergeExtraSettings(settings, extraSettings.value, extraSettings.file, warnings) : settings
   const args = ['--settings', JSON.stringify(merged), r.browser.value ? '--chrome' : '--no-chrome']
   if (Object.keys(bundles).length) args.push('--mcp-config', JSON.stringify({ mcpServers: bundles }))
-  return { settings: merged, args, env: out, warnings, errors, mcpServers: [...servers].sort() }
+  return { settings: merged, args, env: out, warnings, errors, mcpServers: [...servers].sort(), repoMcp }
 }
 
 /**

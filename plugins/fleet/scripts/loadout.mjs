@@ -15,6 +15,9 @@
  *   loadout add <layer>                    restart this session in place on <current>+<layer>, conversation kept (#441;
  *                                          loadout-add.mjs)
  *   loadout restart                        the same restart on the same loadout, e.g. to load a plugin update (#445)
+ *   loadout account [<id>] [--no-restart]  the Claude accounts and the account each live session runs on; with an id,
+ *                                          choose it for its group and restart this repo's live sessions on another
+ *                                          account in place, conversation kept, the caller last (#450; account.mjs)
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
  *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
@@ -23,6 +26,7 @@
  *   loadout sync codex [loadout…] [--write] print (and with --write, write) $CODEX_HOME/fleet-<loadout>.config.toml
  *
  * `name` is `<loadout>[+<add-on>…]`; `+browser` alone keeps the default loadout and adds browser.
+ * `--help` / `-h` on any command prints that command's usage and does nothing else (#449).
  * Nothing here writes a settings or config file (only the inventory cache and the metrics log under `.fleet/`),
  * except `sync codex --write`, which the person runs.
  */
@@ -30,19 +34,22 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { accountName, accountOfDir, accountsConfig, groupOf, launchAccount, readChoice, sessionConfigDir, writeChoice } from './account.mjs'
 import { checkLines, connectorErrors, usedPlugins } from './loadout-check.mjs'
 import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
 import { launchDrops } from './loadout-drops.mjs'
-import { detach, herdrDefault, paneInfo, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
+import { detach, detachBatch, herdrDefault, paneInfo, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
 import { nowLines } from './loadout-now.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { copyLine, LAUNCHER_SRC, setup } from './loadout-setup.mjs'
 import { isMain } from './lib/is-main.mjs'
+import { addressOf, gitInfo, isCoordinatorSession, liveAgents, selfAddress } from './registry.mjs'
+import { claudeDir, leftoverLines, ownMarketplace, readClaude } from './update.mjs'
 
 export const COMMANDS = {}
 
@@ -72,6 +79,7 @@ export function parseArgs(argv) {
     else if (a === '--shell') opts.shell = val()
     else if (a === '--rc') opts.rc = val()
     else if (a === '--harness') opts.harness = val()
+    else if (a === '-h') opts.flags.add('help')
     else if (a.startsWith('--')) opts.flags.add(a.slice(2))
     else positional.push(a)
   }
@@ -80,8 +88,8 @@ export function parseArgs(argv) {
   return { cmd, opts, positional: more, rest }
 }
 
-export function sessionOf(opts) {
-  return { loadout: opts.loadout, role: opts.role ?? process.env.FLEET_ROLE, add: opts.add, trim: opts.trim }
+export function sessionOf(opts, env = process.env) {
+  return { loadout: opts.loadout, role: opts.role ?? env.FLEET_ROLE, add: opts.add, trim: opts.trim }
 }
 
 // ---------- show ----------
@@ -128,7 +136,7 @@ COMMANDS.show = ({ opts, ctx }) => {
 
 COMMANDS.now = ({ opts, ctx }) => {
   const env = ctx.env ?? process.env
-  const r = nowLines(loadLayers(ctx), { env, show: (x) => showText(x), harness: opts.harness, bin: ctx.bin })
+  const r = nowLines(loadLayers(ctx), { env, show: (x) => showText(x), harness: opts.harness, bin: ctx.bin, mcpJson: ctx.readMcpJson?.() ?? null })
   ctx.out(r.lines.join('\n'))
   return r.errors.length ? 1 : 0
 }
@@ -200,6 +208,17 @@ async function launcherHere(ctx) {
   }
 }
 
+/** #313: per-folder fleet/guard/extras records beside this account's user-scope install (update.mjs leftoverLines). */
+function pluginScopeLines(ctx) {
+  try {
+    const env = ctx.env ?? process.env
+    const market = ownMarketplace()
+    return market ? leftoverLines(readClaude(claudeDir(env, ctx.home), market), { cwd: ctx.cwd ?? process.cwd() }) : []
+  } catch {
+    return []
+  }
+}
+
 COMMANDS.doctor = async ({ ctx }) => {
   const loaded = loadLayers(ctx)
   const trust = trustFor(ctx)
@@ -211,6 +230,7 @@ COMMANDS.doctor = async ({ ctx }) => {
     configDirLine(ctx),
     accountLine(loaded.account),
     await (ctx.launcherHere ?? launcherHere)(ctx),
+    ...(ctx.pluginScopes ?? pluginScopeLines)(ctx),
     ...[...errors, ...extra.errors].map((e) => `error: ${e}`),
     ...[...warnings, ...extra.warnings].map((w) => `warning: ${w}`),
     ...(extra.notes ?? []),
@@ -243,8 +263,10 @@ const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, 
 
 /** Resolve + compile for one harness. Claude Code's inventory is probed once, then cached. */
 export function compileFor(ctx, opts, harness = 'claude') {
-  const r = resolveLoadout(loadLayers(ctx), sessionOf(opts))
-  const copts = { mcpJson: ctx.readMcpJson(), agentName: opts.name, coordinator: opts.coordinator ?? process.env.FLEET_COORDINATOR }
+  const env = ctx.env ?? process.env
+  const r = resolveLoadout(loadLayers(ctx), sessionOf(opts, env))
+  // #449: a coordinator is coordinator@<place>; it never carries a task name (an inherited one least of all)
+  const copts = { mcpJson: ctx.readMcpJson(), agentName: isCoordinatorLoadout(r) ? undefined : opts.name, coordinator: opts.coordinator ?? env.FLEET_COORDINATOR }
   if (harness === 'codex') {
     const cwd = ctx.cwd ?? process.cwd()
     const home = ctx.codexHome ?? codexHome()
@@ -254,7 +276,8 @@ export function compileFor(ctx, opts, harness = 'claude') {
   if (harness !== 'claude') return { r, ...compileEnvOnly(r, harness, copts) }
   let inv = null
   try {
-    inv = (ctx.inventory ?? inventory)({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home })
+    // #450: probe the account this launch uses (ctx.env), not the one this process inherited
+    inv = (ctx.inventory ?? inventory)({ cwd: ctx.cwd ?? process.cwd(), home: ctx.home, configDir: env.CLAUDE_CONFIG_DIR ?? '', env })
   } catch (e) {
     // #357: without an inventory no plugin is known, so plugin servers never reach the allow-list. A launch refuses
     // that partial loadout (the launcher then starts claude without a loadout and says so); compile and show warn.
@@ -263,6 +286,9 @@ export function compileFor(ctx, opts, harness = 'claude') {
   }
   return { r, ...compileClaude(r, inv, { ...copts, extraSettings: readExtraSettings(r, ctx) }) }
 }
+
+/** A loadout that runs a coordinator: the coordinator role, or a loadout whose first part is coordinator. */
+export const isCoordinatorLoadout = (r) => r?.role === 'coordinator' || String(r?.name ?? '').split('+')[0] === 'coordinator'
 
 /** The account entry's `extraSettings` file (#292) as { file, value }; unreadable: an error on the loadout. */
 function readExtraSettings(r, ctx) {
@@ -307,19 +333,56 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
       return 3
     }
   }
+  // #450: the Claude account is read now, from the account choice, never from the shell's inherited CLAUDE_CONFIG_DIR
+  // (a Herdr pane's shell keeps the one it started with). FLEET_ACCOUNT=keep launches on the inherited one.
+  let launchEnv = ctx.env ?? process.env
+  let args = rest.slice(1)
+  if (harness === 'claude' && launchEnv.FLEET_ACCOUNT !== 'keep') {
+    const la = (ctx.launchAccount ?? launchAccount)({ env: launchEnv, home: ctx.home })
+    if (la) {
+      if (la.changed) ctx.err(`loadout: starting on account ${accountName(la.to, ctx.home)}, the account choice (${la.via}); this shell had ${la.from.id}`)
+      launchEnv = la.env
+      ctx = { ...ctx, env: launchEnv }
+      args = crossAccountResume(args, la.to, { env: launchEnv, err: ctx.err, home: ctx.home })
+    }
+  }
   const c = compileFor(ctx, { ...opts, launch: true }, harness)
   for (const w of c.warnings) ctx.err(`loadout: ${w}`)
   if (c.errors.length) {
     for (const e of c.errors) ctx.err(`loadout: error: ${e}`)
     return 1
   }
-  // #307: one stderr line per thing this loadout drops that the repo turns on (never in the session's context)
+  // #307, #394: one stderr line per thing this loadout drops that the repo has (never in the session's context)
   if (harness === 'claude') {
     const cwd = ctx.cwd ?? process.cwd()
-    for (const l of launchDrops({ root: treeRoot(cwd), loadout: c.r.name, settings: c.settings, mcpJson: ctx.readMcpJson(), env: ctx.env ?? process.env })) ctx.err(l)
+    for (const l of launchDrops({ root: treeRoot(cwd), loadout: c.r.name, settings: c.settings, mcpJson: ctx.readMcpJson(), env: launchEnv, repoMcp: c.repoMcp })) ctx.err(l)
   }
-  const spawn = ctx.spawn ?? ((cmd, args, env) => spawnSync(cmd, args, { stdio: 'inherit', env }).status ?? 1)
-  return spawn(rest[0], [...c.args, ...rest.slice(1)], { ...process.env, ...c.env })
+  const spawnEnv = { ...launchEnv, ...c.env }
+  // #449: a coordinator never carries a task name forward, not even one its shell inherited
+  if (isCoordinatorLoadout(c.r)) delete spawnEnv.FLEET_AGENT_NAME
+  const spawn = ctx.spawn ?? ((cmd, a, env) => spawnSync(cmd, a, { stdio: 'inherit', env }).status ?? 1)
+  return spawn(rest[0], [...c.args, ...args], spawnEnv)
+}
+
+/**
+ * A `--resume <id>` of a session that ran on another account than `to` (#450): Claude Code continues such a session
+ * only in a copy (interactive resume stops at "This session belongs to another account" until a person picks;
+ * `--allow-account-switch` works only with --print). So add `--fork-session`: the conversation continues under a new
+ * session id on `to`, and the original stays as it was. Unknown account: left alone.
+ */
+export function crossAccountResume(args, to, { env = process.env, err = () => {}, home, configDirOf = sessionConfigDir } = {}) {
+  if (args.includes('--fork-session')) return args
+  const i = args.findIndex((a) => a === '--resume' || a === '-r' || a.startsWith('--resume='))
+  if (i < 0) return args
+  const id = args[i].startsWith('--resume=') ? args[i].slice('--resume='.length) : args[i + 1]
+  if (!id || id.startsWith('-')) return args
+  const dir = configDirOf(id, { env, home })
+  if (!dir) return args
+  const cfg = accountsConfig(env, home)
+  const from = accountOfDir(cfg, dir, home ?? env.HOME)
+  if (!from || from.configDir === to.configDir) return args
+  err(`loadout: session ${id.slice(0, 8)} ran on account ${from.id}; it continues on ${to.id} in a copy with a new session id (--fork-session), the conversation kept`)
+  return [...args.slice(0, i + (args[i].includes('=') ? 1 : 2)), '--fork-session', ...args.slice(i + (args[i].includes('=') ? 1 : 2))]
 }
 
 // ---------- add (#441) ----------
@@ -357,18 +420,110 @@ function restartInPlace({ env, ctx, current, layer }) {
   const pane = env.HERDR_PANE_ID || null
   const session = sessionOfEnv(env)
   const id = session.id ?? (pane ? (paneInfo(pane, herdr)?.agent_session?.value ?? null) : null)
+  // #449: a coordinator comes back as coordinator@<place>, never under a task name it inherited; anyone else keeps
   // the task it was spawned with, never a name read back from Herdr (#445)
-  const name = env.FLEET_AGENT_NAME || null
+  const coordinator = isCoordinatorSession(env, { home: ctx.home, seats: ctx.seats })
+  const name = coordinator ? null : env.FLEET_AGENT_NAME || null
+  const role = coordinator ? 'coordinator' : env.FLEET_ROLE || null
+  const who = selfAddress({ coordinator, task: name, cwd: ctx.cwd ?? process.cwd() })
   if (!id) throw new Error("can't tell this session's id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID unset), so it can't be resumed; ask the person to restart you")
-  const p = planAdd({ current, layer, id, harness: session.harness, name, role: env.FLEET_ROLE || null, coordinator: env.FLEET_COORDINATOR || null, bin: ctx.bin })
+  // #450: the restart reads the account choice when it runs; say which it will be now
+  const la = session.harness === 'claude' && env.FLEET_ACCOUNT !== 'keep' ? (ctx.launchAccount ?? launchAccount)({ env, home: ctx.home }) : null
+  const acct = la ? ` on account ${la.to.id}${la.changed ? ` (the account choice; this session runs on ${la.from.id}, so it continues in a copy with a new session id)` : ''}` : ''
+  const p = planAdd({ current, layer, id, harness: session.harness, name, role, coordinator: env.FLEET_COORDINATOR || null, bin: ctx.bin })
   if (!pane) {
     ctx.out(`Not inside Herdr, so this session can't restart itself. Ask the person to exit this session and run:\n  ${p.command}`)
     return 3
   }
   const file = (ctx.writePlan ?? writePlanFile)({ pane, command: p.command, loadout: p.loadout })
   ;(ctx.detach ?? detach)(file, env)
-  ctx.out(`Restarting on ${p.loadout} when this turn ends: the session exits and comes back in this pane${name ? ` as ${name}` : ''} with the conversation kept. End your turn now; the first prompt after the restart says ${layer ? 'what was added' : 'it restarted'}.`)
+  ctx.out(`Restarting on ${p.loadout}${acct} when this turn ends: the session exits and comes back in this pane${who ? ` as ${who}` : ''} with the conversation kept. End your turn now; the first prompt after the restart says ${layer ? 'what was added' : 'it restarted'}.`)
   return 0
+}
+
+// ---------- account (#450) ----------
+
+/**
+ * `loadout account [<id>] [--no-restart]`: list the Claude accounts (accounts.json) with each group's choice and the
+ * live sessions on each; with an id, choose it for its group, then restart every live Claude session in this repo
+ * (all its trees) that runs on another account of that group: in place, conversation kept (a copy, new session id:
+ * Claude Code continues another account's session only so), the caller last.
+ * ctx: { env, home, cwd, liveAgents() → agents|null, writePlan(plan) → file, detachBatch(file, env) }.
+ */
+COMMANDS.account = ({ opts, ctx }) => {
+  const env = ctx.env ?? process.env
+  const home = ctx.home ?? env.HOME
+  const cfg = accountsConfig(env, home)
+  if (!cfg.configured) {
+    ctx.out('No accounts.json yet, so there is one account and nothing to choose. `/fleet:usage` setup writes it (usage/setup.mjs apply).')
+    return opts.loadout ? 2 : 0
+  }
+  const all = (ctx.liveAgents ?? (() => liveAgents({ env })))() ?? []
+  const cwd = ctx.cwd ?? process.cwd()
+  const repo = gitInfo(cwd).repo
+  const claudes = all.filter((a) => a.harness === 'claude' && a.session)
+  const acctOf = (a) => (a.configDir ? accountOfDir(cfg, a.configDir, home) : null)
+  const label = (a) => (ctx.liveAgents ? null : addressOf(a, all, { env })) ?? `${a.role === 'coordinator' ? 'coordinator' : (a.task ?? a.name ?? 'agent')}@${a.branch ?? a.label ?? '?'}`
+  if (!opts.loadout) {
+    const lines = []
+    const groups = [...new Set(cfg.accounts.map(groupOf))]
+    for (const g of groups) {
+      const ch = readChoice(cfg, g, { env, home })
+      lines.push(`group ${g}: choice ${ch.id ?? 'none (launches keep the account their shell has)'}${ch.unknown ? ` (the file names "${ch.unknown}", no account here)` : ''} · ${ch.via}`)
+      for (const a of cfg.accounts.filter((x) => groupOf(x) === g)) {
+        const on = claudes.filter((x) => acctOf(x)?.id === a.id).map(label)
+        lines.push(`  ${a.id}${a.label ? ` [${a.label}]` : ''}  ${accountName(a, home).replace(/^\S+ /, '')}${a.id === ch.id ? '  <- chosen' : ''}  ·  live: ${on.join(', ') || 'none'}`)
+      }
+    }
+    const unknown = claudes.filter((x) => !acctOf(x)).map(label)
+    if (unknown.length) lines.push(`account not known (started before fleet 0.43.0, or a config dir accounts.json lacks): ${unknown.join(', ')}`)
+    lines.push('choose one: loadout account <id> (restarts this repo\'s live sessions on it, conversation kept)')
+    ctx.out(lines.join('\n'))
+    return 0
+  }
+  const target = cfg.accounts.find((a) => a.id === opts.loadout)
+  if (!target) throw new Error(`unknown account "${opts.loadout}" (accounts.json has: ${cfg.accounts.map((a) => a.id).join(', ')})`)
+  const file = writeChoice(cfg, target, { env, home })
+  const out = [`account choice for group ${groupOf(target)}: ${target.id} (written to ${file}); every launch and restart from now on reads it`]
+  if (opts.flags.has('no-restart')) {
+    ctx.out([...out, '--no-restart: live sessions stay where they are'].join('\n'))
+    return 0
+  }
+  const mine = env.HERDR_PANE_ID || null
+  const here = claudes.filter((a) => a.repo && a.repo === repo)
+  const move = here.filter((a) => {
+    const now = acctOf(a)
+    return now && groupOf(now) === groupOf(target) && now.id !== target.id
+  })
+  const unknown = here.filter((a) => !acctOf(a))
+  const plans = move.map((a) => ({ pane: a.pane, command: planFor(a, target, ctx).command, who: label(a), self: a.pane === mine }))
+  const others = plans.filter((x) => !x.self)
+  const self = plans.find((x) => x.self) ?? null
+  if (!plans.length) out.push(`no live session in ${repo ?? 'this repo'} runs on another ${groupOf(target)} account; nothing to restart`)
+  else {
+    const batch = (ctx.writePlan ?? writePlanFile)({ batch: [...others, ...(self ? [self] : [])].map(({ pane, command }) => ({ pane, command })), selfLast: Boolean(self) })
+    ;(ctx.detachBatch ?? detachBatch)(batch, env)
+    out.push(`restarting on ${target.id}, each when it is idle, conversation kept (a copy with a new session id): ${others.map((x) => x.who).join(', ') || 'no other session'}${self ? `; this session (${self.who}) last, after the others: end your turn now` : ''}`)
+  }
+  if (unknown.length) out.push(`left alone, account not known (started before fleet 0.43.0): ${unknown.map(label).join(', ')}; restart those by hand (\`loadout restart\` in each)`)
+  ctx.out(out.join('\n'))
+  return 0
+}
+
+/** The restart command for another live session (#450): same loadout, role, task and coordinator, on `target`. */
+function planFor(a, target, ctx) {
+  const coordinator = a.role === 'coordinator'
+  return planAdd({
+    current: a.loadout || 'base',
+    layer: null,
+    id: a.session,
+    harness: 'claude',
+    name: coordinator ? null : (a.task ?? null),
+    role: coordinator ? 'coordinator' : a.role === 'worker' ? 'worker' : null,
+    coordinator: a.rec?.coordinator ?? null,
+    bin: ctx.bin,
+    account: target.id,
+  })
 }
 
 function writePlanFile(plan) {
@@ -611,8 +766,30 @@ export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
   return { errors, warnings, notes }
 }
 
-COMMANDS.help = ({ ctx }) => {
-  ctx.out(`usage: loadout <${Object.keys(COMMANDS).filter((c) => c !== 'help').join('|')}> [name] [options] (README § Loadouts)`)
+/**
+ * Each command's usage, from this file's header (#449): the `loadout <cmd> …` line and its continuation lines.
+ * @returns {Map<string, string>}
+ */
+export function usageTexts(src = readFileSync(fileURLToPath(import.meta.url), 'utf8')) {
+  const head = /\/\*\*([\s\S]*?)\*\//.exec(src)?.[1] ?? ''
+  const map = new Map()
+  let cur = null
+  for (const raw of head.split('\n')) {
+    const line = raw.replace(/^ \* ?/, '')
+    const m = /^ {2}loadout ([a-z]+)\b/.exec(line)
+    if (m) {
+      cur = m[1]
+      map.set(cur, [...(map.get(cur) ? [map.get(cur)] : []), line.trimEnd()].join('\n'))
+    } else if (cur && /^ {10,}\S/.test(line)) map.set(cur, `${map.get(cur)}\n${line.trimEnd()}`)
+    else cur = null
+  }
+  return map
+}
+
+COMMANDS.help = ({ opts, ctx }) => {
+  const one = opts?.loadout && usageTexts().get(opts.loadout)
+  if (one) ctx.out(`usage:\n${one}`)
+  else ctx.out(`usage: loadout <${Object.keys(COMMANDS).filter((c) => c !== 'help').join('|')}> [name] [options] (README § Loadouts); loadout <command> --help for one`)
   return 0
 }
 
@@ -634,6 +811,13 @@ export async function main(argv, ctx = {}) {
     } catch {
       return null
     }
+  }
+  // #449: --help / -h is help only, for every command (`loadout restart --help` once restarted for real)
+  if (parsed.opts.flags.has('help') || parsed.cmd === '-h') {
+    const text = usageTexts().get(parsed.cmd)
+    if (text) ctx.out(`usage:\n${text}`)
+    else COMMANDS.help({ opts: {}, ctx })
+    return 0
   }
   const cmd = COMMANDS[parsed.cmd]
   if (!cmd) {

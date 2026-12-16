@@ -68,7 +68,8 @@ test('#236: audiences, the loadout gate, the role line, and every start line ≤
   assert.equal(context({ ...env, FLEET_LOADOUT_HOOKS: 'usage' }), '')
   assert.match(context({ ...env, FLEET_LOADOUT_HOOKS: 'trials,role' }), /- a: A/)
   const out = startText({ ...env, FLEET_LOADOUT: 'base+browser', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'feat-x' })
-  assert.match(out.split('\n')[0], /^Fleet: you are fe-test, loadout base\+browser; coordinator feat-x\./)
+  // #449: <task>@<place>; the place is this checkout's branch or folder
+  assert.match(out.split('\n')[0], /^Fleet: you are fe-test(@[\w.-]+)?, loadout base\+browser; coordinator feat-x\./)
   assert.ok(RULE.length <= 200, `RULE ${RULE.length}`)
   for (const line of out.split('\n')) assert.ok(line.length <= 200, line)
 })

@@ -11,6 +11,7 @@
  */
 import { fileURLToPath } from 'node:url'
 import { isMain } from './lib/is-main.mjs'
+import { isCoordinatorSession, selfAddress } from './registry.mjs'
 
 export function hookOn(id, env = process.env) {
   const list = env.FLEET_LOADOUT_HOOKS
@@ -26,10 +27,14 @@ const LOADOUT_BIN = fileURLToPath(new URL('../bin/loadout', import.meta.url))
  * loadout left out; empty without a loadout. Loadouts save context, they are not a permission boundary (#397, #441):
  * every agent, coordinator or not, finds the layer with `loadout list --brief` and adds it to itself with
  * `loadout add <layer>`, which restarts the session in place with the conversation kept.
+ * Who it is (#449): `coordinator@<place>` for a coordinator (its role, or the workspace seat it holds), never a task
+ * name it may have inherited; `<task>@<place>` for an agent spawned with one. `opts`: { cwd, home, seats } for tests.
  */
-export function roleLine(env = process.env, bin = LOADOUT_BIN) {
+export function roleLine(env = process.env, bin = LOADOUT_BIN, { cwd = process.cwd(), home, seats } = {}) {
   if (!env.FLEET_LOADOUT || !hookOn('role', env)) return ''
-  const who = env.FLEET_AGENT_NAME ? `you are ${env.FLEET_AGENT_NAME}, ` : ''
+  const coordinator = isCoordinatorSession(env, { home, seats })
+  const addr = selfAddress({ coordinator, task: coordinator ? null : env.FLEET_AGENT_NAME || null, cwd })
+  const who = addr ? `you are ${addr}, ` : ''
   const coord = env.FLEET_COORDINATOR ? `; coordinator ${env.FLEET_COORDINATOR}` : ''
   // four lines, each within the 200-character start-line budget (#236)
   return [

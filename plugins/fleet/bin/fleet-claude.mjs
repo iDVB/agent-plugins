@@ -390,11 +390,18 @@ const plainSpawn = (cmd, args, env) => {
 
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
-/** What `--emit` prints: the env that differs from `base` and the full argument list, in the shell's format. */
+/**
+ * What `--emit` prints: the env that differs from `base` and the full argument list, in the shell's format. sh also
+ * unsets what the launch removed (CLAUDE_CONFIG_DIR when the account choice is the default `~/.claude`, #450; a
+ * coordinator's inherited FLEET_AGENT_NAME, #449); the
+ * fish format can't, so a fish shim keeps its own account logic for that.
+ */
 export function emitFor(format, base, env, args) {
-  const keys = Object.keys(env).filter((k) => env[k] !== base[k] && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+  const name = (k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)
+  const keys = Object.keys(env).filter((k) => env[k] !== base[k] && name(k))
   if (format === 'fish') return [String(keys.length), ...keys.map((k) => `${k}=${env[k]}`), ...args].map((t) => `${t}\0`).join('')
-  const lines = keys.map((k) => `export ${k}=${sq(env[k])}`)
+  const gone = ['CLAUDE_CONFIG_DIR', 'FLEET_AGENT_NAME'].filter((k) => base[k] !== undefined && env[k] === undefined)
+  const lines = [...gone.map((k) => `unset ${k}`), ...keys.map((k) => `export ${k}=${sq(env[k])}`)]
   lines.push(`set -- ${args.map(sq).join(' ')}`.trimEnd())
   return `${lines.join('\n')}\n`
 }

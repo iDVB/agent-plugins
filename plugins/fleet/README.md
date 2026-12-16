@@ -27,7 +27,7 @@ fleet-update                 # follow the newest release (also: fleet-update lat
 fleet-update v0.40.0         # go to, or back to, that release
 fleet-update --keep          # keep the pointer; only add what is missing (what `loadout setup write` runs)
 fleet-update --dry-run       # print exactly the commands a real run would start, change nothing
-fleet-update --cleanup       # then remove this account's per-folder (local scope) records of the three plugins
+fleet-update --cleanup       # then remove this account's per-folder records of the three plugins (one scope per folder)
 fleet-update --config-dir ~/.claude-other   # another Claude account (repeatable); default: the current one
 ```
 
@@ -41,9 +41,14 @@ keeps its version until a fresh start (a resumed one may not reload, #378).
 
 - **In an agent session** a pointer change (adding or removing a marketplace) needs the person's yes: without `--yes`
   the run stops before changing anything (exit 3) and names the command; with `--yes` it runs. One release, one yes per account.
-- **`--cleanup`** in an agent session without `--yes` skips guard records and prints their commands for the person in
-  one block (with `--yes` they go too; the user-scope guard stays on); project-scope records live in a repo's committed settings and are only listed; a record whose folder is gone
-  is left alone. A record is kept when there is no user-scope install to fall back on.
+- **One scope per folder (`--cleanup`, #313).** Since 0.40 the account's one user-scope install serves every tree, so
+  that is the intended scope; per-folder records beside it only shadow it at another version. `--cleanup` uninstalls
+  each local-scope record in its own folder (`claude plugin uninstall --scope local`, guard too), and drops
+  project-scope records and records whose folder is gone from `installed_plugins.json` itself (a project-scope
+  uninstall would rewrite the repo's committed `.claude/settings.json`). A repo whose committed settings enable the
+  plugins may plant a project record again on its next session; `loadout doctor` lists the per-folder records
+  (`plugin scopes: …`) and warns when this folder has its own. A record is kept when there is no user-scope install to
+  fall back on.
 - **Repos don't pin.** A repo names no marketplace version; the account's pointer is the only version setting.
 - **New teammate:** `loadout setup write --yes` (`/fleet:loadout setup`) also adds the marketplace and the user-scope
   installs once when they are missing (`fleet-update --keep`); `loadout setup status` shows them.
@@ -227,6 +232,7 @@ Each piece says which harnesses it covers. Claude Code first, Codex next, Gemini
 | Board pane self-refresh                                | yes                                                                                             | yes                                                                                                    | yes                                      | `refresh.mjs` redraws moved cards by status, wrapped to the pane; the watch wakes only for answers, NEW, UNTRUSTED                                                                                                                                     |
 | Board lines watch, no pane (`board watch <s> --lines`) | yes: background task                                                                            | ◐ foreground or a looped short `--every`                                                               | ◐ foreground or a looped short `--every` | Prints one fenced batch of NEW / REPLY / UNTRUSTED lines and exits (#295); Claude Code wakes when its `run_in_background` task exits                                                                                                                   |
 | Passive loadout recorder                               | Stop hook                                                                                       | Stop hook (`token_count` events)                                                                       | no                                       | Codex rows have no tool list; Antigravity has no Stop transcript (yet)                                                                                                                                                                                 |
+| Account choice at launch (`loadout account`, #450)     | ✅ `loadout exec` sets `CLAUDE_CONFIG_DIR`; `--emit=sh` unsets it for `~/.claude`                | no                                                                                                     | no                                       | Claude accounts only. The fish `--emit` format can't unset a variable, so a fish shim keeps its own account logic for the default dir |
 | Loadout launcher (`claude()`)                          | yes                                                                                             | no                                                                                                     | no                                       | no `codex()`/`agy()` function yet: start them through `loadout exec`                                                                                                                                                                                   |
 | Launcher flags, coordinator seat (#396)                | ✅ `claude -l <l>`, `--role`, `--add`, `--trim`; a plain `claude` takes the free workspace seat | no: `loadout exec <l> [--role r] -- codex`                                                             | no: `loadout exec <l> -- agy` (env only) | No `codex()`/`agy()` launcher, so no short form and no seat;           the role line prints the `loadout exec` form for Codex                                                                                                                          |
 | Loadout: this session (`loadout now`, #383)            | ✅ `/fleet:loadout now`                                                                         | ✅ `$loadout now` or the shell command; needs a `loadout exec` start                                   | ◐ env only (shell command)               | Reads the launch record `loadout exec` puts in the env; a session started otherwise shows "none". Can't see which servers connected (`/mcp`)                                                                                                           |
@@ -352,7 +358,11 @@ Loadouts save context; they are not a permission boundary. An agent that lacks a
 `loadout exec <current>+<layer> -- claude --resume <session id> [--name <task>] '<what was added>'` in the same pane
 (`codex resume <id>` for Codex), so it carries on with its conversation. Outside Herdr it prints that command for the
 person. `loadout restart` (#445) is the same on the same loadout, e.g. to load a plugin update; `--name` is only the
-task it was spawned with, never a name read back from Herdr. Coordinators start agents on any loadout.
+task it was spawned with, never a name read back from Herdr. A coordinator (its role, or the workspace seat it holds)
+comes back as `coordinator@<place>` with no `--name`, and `loadout exec` drops a task name its shell inherited (#449);
+the role line says the same. Every restart reads the Claude account choice when it runs (#450, below).
+Coordinators start agents on any loadout. `--help` or `-h` on any `loadout` command prints its usage and does nothing
+else (#449).
 
 **Layers**, farthest first; the nearest layer wins, item by item:
 
@@ -466,11 +476,28 @@ hook prints one line saying so, with the folder's loadout and the fix: `exec zsh
 fresh `claude`; or `/fleet:loadout setup` when the rc has no block. `FLEET_LAUNCHER=off` silences it; resumes and
 compactions don't print it.
 
-**Launch notes (#307).** At launch, `loadout exec` (and so the `claude()` launcher) prints one stderr line for each
-thing the loadout drops that the repo itself turns on: a `.mcp.json` server the repo's `.claude/settings.json` or
-`settings.local.json` enables (`enabledMcpjsonServers` or `enableAllProjectMcpServers`) that the loadout leaves out,
-and a repo skill (`.claude/skills/`) it turns off. Nothing is printed when nothing is dropped, and the lines never
-reach the session. `FLEET_LAUNCH_NOTES=off` in the shell hides them once you've read them.
+**Repo MCP servers (#394).** A repo's own `.mcp.json` servers are on in every loadout, however each person approved
+them (`enabledMcpjsonServers` in the repo's settings, or per person through `/mcp`): loadouts save tokens, they don't
+limit. To keep one off, list it in the repo's `never` (by its `.mcp.json` name, or a catalog name pointing at it); a
+loadout drops one for itself with a trim of its catalog name (a `*` trim leaves repo servers alone):
+
+```jsonc
+// fleet.config.json: docs-server and tracing are in .mcp.json
+{
+  "loadouts": {
+    "catalog": { "mcp": { "tracing": { "mcpJson": "tracing" } } },
+    "never": { "mcp": ["docs-server"] },                        // never in any session here
+    "define": { "lean": { "trim": { "mcp": ["tracing"] } } },   // left out of lean only
+  },
+}
+```
+
+**Launch notes (#307, #394).** At launch, `loadout exec` (and so the `claude()` launcher) prints one stderr line for each
+thing the loadout drops that the repo itself has: a `.mcp.json` server the compiled allow-list leaves out, however it
+was approved, with why and the fix (a `never`, a trim, or an entry with an unset variable), and a repo skill
+(`.claude/skills/`) it turns off. `loadout now` lists the same servers (`repo mcp "<n>" (.mcp.json): left out: …`).
+Nothing is printed when nothing is dropped, and the lines never reach the session. `FLEET_LAUNCH_NOTES=off` in the
+shell hides them once you've read them.
 
 **Rollout rule (#307).** Switch a new repo on in one tree first (its `fleet.config.json` on a branch), start one real
 session there and check it (`loadout doctor`, the launch notes, the repo's servers and skills present), and only then
@@ -539,10 +566,37 @@ loadout compile [name] [--format json|shell|settings]         # the launch args,
 loadout exec [name] [--role worker] [--coordinator c] -- claude --name <agent> …   # compile and start
 loadout add <layer>                                           # restart this session in place on <current>+<layer>, conversation kept (Herdr; #441)
 loadout restart                                               # the same restart on the same loadout (#445)
+loadout account [<id>] [--no-restart]                         # Claude accounts, each group's choice, live sessions per account; <id>: choose it, move this repo's sessions (#450)
 loadout measure [name…] [--real]                              # /context composition; --real one Haiku turn
 loadout measure --report [name…]                              # before/after per loadout from the metrics log
 loadout setup <shell|status|write|off> [--yes]               # the portable claude() rc line (/fleet:loadout)
 loadout sync codex [loadout…] [--write]                       # print (with --write: write) $CODEX_HOME/fleet-<l>.config.toml
+```
+
+**Claude accounts (`loadout account`, #450).** A Herdr pane's shell keeps the `CLAUDE_CONFIG_DIR` it started with,
+so a restart through it used to come back on the old account. Now `loadout exec` (every launch and restart) reads the
+account **choice** at that moment: the accounts are the usage `accounts.json` (`~/.config/fleet/accounts.json`); each
+`group` (none = `default`) has one choice in `~/.config/fleet/account-choice.json`. A launch whose shell points at
+another account of that group starts on the chosen one and says so on stderr; an unknown config dir, another group, or
+`FLEET_ACCOUNT=keep` is left alone; no choice for a group changes nothing.
+
+- `loadout account` lists each group, its choice, and the live sessions on each account (`fleet-msg who` shows each
+  session's account too).
+- `loadout account <id>` sets the choice, then restarts every live Claude session of this repo (all its trees) that
+  runs on another account of the group: in place, same loadout, role, task and coordinator, each when its pane is
+  idle, the caller last. `--no-restart` only sets the choice. Sessions started before 0.43.0 have no recorded account
+  and are listed for a manual `loadout restart`.
+- **The conversation moves as a copy.** Claude Code continues a session that began on another account only in a copy
+  (an interactive resume stops at "This session belongs to another account" until a person picks;
+  `--allow-account-switch` works only with `--print`). So a cross-account `--resume <id>` gets `--fork-session`: the
+  conversation continues under a new session id on the new account, the original stays on the old one. Copying the
+  transcript file doesn't help (accounts may share one `projects` folder, and the check is on the conversation).
+- **Sharing the choice with a shell switcher.** If a shell function already keeps one account name in a file, link it
+  so both read and write the same choice:
+
+```jsonc
+// ~/.config/fleet/account-choice.json
+{ "links": { "default": { "file": "~/.config/acme/claude-account", "names": { "personal": "main", "personal-2": "second" } } } }
 ```
 
 **A check CI can run (`loadout check`).** `check` runs the doctor's checks and exits 1 on config errors and unknown

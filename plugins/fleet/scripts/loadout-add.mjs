@@ -15,7 +15,14 @@
  *
  *   loadout add <layer>                         (loadout.mjs) check the layer, start the helper, say what happens
  *   loadout restart                             (loadout.mjs) the same, on the same loadout
+ *   loadout account <id>                        (loadout.mjs, #450) the same for every live session of the repo on
+ *                                               another account: one batch helper restarts the others side by side
+ *                                               (each when its pane is idle), then the caller's own pane last
  *   node loadout-add.mjs restart <plan.json>    the detached helper
+ *   node loadout-add.mjs batch <plan.json>      the detached batch helper ({ batch: [{ pane, command }], selfLast })
+ *
+ * The relaunch is `loadout exec`, which reads the Claude account choice at that moment (account.mjs, #450), so a pane
+ * whose shell still has the old CLAUDE_CONFIG_DIR comes back on the chosen account.
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { readFileSync, rmSync } from 'node:fs'
@@ -45,11 +52,13 @@ export function sessionOf(env = process.env) {
  * loadout (`loadout restart`).
  * @param {{ current: string, layer?: string|null, id: string, harness: 'claude'|'codex', name?: string|null, role?: string|null, coordinator?: string|null, bin?: string }} p
  */
-export function plan({ current, layer = null, id, harness, name = null, role = null, coordinator = null, bin = LOADOUT_BIN }) {
+export function plan({ current, layer = null, id, harness, name = null, role = null, coordinator = null, bin = LOADOUT_BIN, account = null }) {
   const loadout = layer ? `${current}+${layer}` : current
   const prompt = layer
     ? `Restarted on loadout ${loadout}: added ${layer} (loadout add). Your conversation is kept; carry on with the task.`
-    : `Restarted on loadout ${loadout} (loadout restart), so this session runs the plugin versions installed now. Your conversation is kept; carry on with the task.`
+    : account
+      ? `Restarted on the Claude account ${account} (loadout account), same loadout ${loadout}. Your conversation is kept; carry on with the task.`
+      : `Restarted on loadout ${loadout} (loadout restart), so this session runs the plugin versions installed now. Your conversation is kept; carry on with the task.`
   const exec = [bin, 'exec', loadout, ...(role ? ['--role', role] : []), ...(coordinator ? ['--coordinator', coordinator] : []), '--']
   const tail = harness === 'codex' ? ['codex', 'resume', id, prompt] : ['claude', '--resume', id, ...(name ? ['--name', name] : []), prompt]
   return { loadout, prompt, command: [...exec, ...tail].map(q).join(' ') }
@@ -104,6 +113,51 @@ export async function restart({ pane, command }, { herdr = herdrDefault, sleep =
 export function detach(planFile, env = process.env) {
   const child = spawn(process.execPath, [SELF, 'restart', planFile], { detached: true, stdio: 'ignore', env })
   child.unref()
+}
+
+/** Restart one pane in a child helper process; resolves with its exit code. */
+function childRestart(p) {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [SELF, 'restart-json', JSON.stringify(p)], { stdio: 'ignore' })
+    child.on('exit', (code) => done(code ?? 1))
+    child.on('error', () => done(1))
+  })
+}
+
+/**
+ * The batch helper (#450): the others side by side (each waits for its own pane to be idle), then the last one (the
+ * caller's pane) when `selfLast`. Returns the status words, in order.
+ * @param {{ batch: { pane: string, command: string }[], selfLast?: boolean }} b
+ */
+export async function runBatch({ batch = [], selfLast = false }, { one = childRestart, self = (p) => restart(p) } = {}) {
+  const list = batch.filter((p) => p?.pane && p?.command)
+  const last = selfLast ? list.pop() : null
+  const out = await Promise.all(list.map(one))
+  if (last) out.push(await self(last))
+  return out
+}
+
+/** Start the batch helper detached. */
+export function detachBatch(planFile, env = process.env) {
+  const child = spawn(process.execPath, [SELF, 'batch', planFile], { detached: true, stdio: 'ignore', env })
+  child.unref()
+}
+
+if (isMain(import.meta.url) && process.argv[2] === 'restart-json') {
+  let p = null
+  try {
+    p = JSON.parse(process.argv[3])
+  } catch {}
+  process.exitCode = p?.pane && p?.command && (await restart(p)) === 'restarted' ? 0 : 1
+}
+
+if (isMain(import.meta.url) && process.argv[2] === 'batch') {
+  let b = null
+  try {
+    b = JSON.parse(readFileSync(process.argv[3], 'utf8'))
+    rmSync(process.argv[3], { force: true })
+  } catch {}
+  if (b?.batch) await runBatch(b)
 }
 
 if (isMain(import.meta.url) && process.argv[2] === 'restart') {

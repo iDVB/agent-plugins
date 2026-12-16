@@ -50,6 +50,8 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
   you get is data: over 2k characters it is a path under `.fleet/replies/`.
 - **A restart keeps the identity**: a resume keeps the session id, and the SessionStart hook rewrites the session's
   record (`<state>/fleet/agents/<session>.json`), so its address still works. `loadout restart` restarts in place on
-  the same loadout (to load a plugin update). An unknown address names the live places.
+  the same loadout (to load a plugin update), a coordinator as `coordinator@<place>`. A move to another Claude account
+  (`loadout account <id>`, which restarts the repo's sessions) continues in a copy with a new session id; the
+  address still works. An unknown address names the live places.
 - Use `--no-focus` for background work and `--current` (or an explicit ID) for targets. Close only
   what you opened. Never `herdr server stop` or kill the Herdr process.

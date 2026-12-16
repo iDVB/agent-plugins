@@ -3,7 +3,8 @@
  * registry (#446): who each agent is, by session id, so nothing depends on a name that drifts.
  *
  * Every Claude Code and Codex session writes `<state>/fleet/agents/<session id>.json` at SessionStart (start, resume,
- * compact): `{ session, harness, pane, workspace, cwd, tree, branch, repo, role, task, loadout, coordinator, at }`.
+ * compact): `{ session, harness, pane, workspace, cwd, tree, branch, repo, role, task, loadout, coordinator, configDir, at }`
+ * (`configDir`: the Claude account's config dir, #450; null for Codex).
  * `<state>` is `$XDG_STATE_HOME`, else `~/.local/state`: machine-wide, shared by every account. `role` is
  * `coordinator` (FLEET_ROLE, or a loadout whose first part is coordinator; the workspace's seat holder starts so),
  * `worker`, or `agent`; `task` is FLEET_AGENT_NAME (the `--name` it was spawned with).
@@ -28,6 +29,8 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
+import { configDirOf, loadConfig, normalizeDir } from '../usage/lib.mjs'
+import { sessionConfigDir } from './account.mjs'
 import { isMain } from './lib/is-main.mjs'
 import { readSeats, seatFile } from './seat.mjs'
 
@@ -98,6 +101,26 @@ export function roleOf(env = process.env) {
   const first = String(env.FLEET_LOADOUT ?? '').split('+')[0]
   if (env.FLEET_ROLE === 'coordinator' || first === 'coordinator') return 'coordinator'
   return env.FLEET_ROLE === 'worker' ? 'worker' : 'agent'
+}
+
+/**
+ * Is this session a coordinator (#449)? Its role says so (FLEET_ROLE, or a coordinator loadout), or it holds its Herdr
+ * workspace's coordinator seat (a plain start that took the seat may run on the tree's loadout).
+ */
+export function isCoordinatorSession(env, { home, seats } = {}) {
+  if (roleOf(env) === 'coordinator') return true
+  if (env.FLEET_ROLE === 'worker' || !env.HERDR_PANE_ID) return false
+  const all = seats ?? readSeats(seatFile(env, home))
+  return Object.values(all).some((x) => x?.pane === env.HERDR_PANE_ID)
+}
+
+/** `coordinator@<place>` or `<task>@<place>` for a session in `cwd` (#449); null without a task for a non-coordinator. */
+export function selfAddress({ coordinator, task, cwd }) {
+  const g = gitInfo(cwd)
+  const place = g.branch ?? (g.tree ? basename(g.tree) : null)
+  const who = coordinator ? 'coordinator' : task
+  if (!who) return null
+  return place ? `${who}@${place}` : who
 }
 
 /** Which harness runs this hook, and its session id: the hook input's session_id first, then the env. */
@@ -171,6 +194,7 @@ export function recordSelf({ env = process.env, input = {}, run = runDefault, ho
     task: env.FLEET_AGENT_NAME || null,
     loadout: env.FLEET_LOADOUT || null,
     coordinator: env.FLEET_COORDINATOR || null,
+    configDir: harness === 'claude' ? configDirOf({ ...env, HOME: env.HOME || home }) : null,
     at: new Date(now()).toISOString(),
   }
   const dir = agentsDir(env, home)
@@ -230,6 +254,8 @@ export function liveAgents({ run = runDefault, env = process.env, home = homedir
         rec,
       }
       x.places = placesOf(x)
+      // the Claude account it runs on (#450): its record, else the usage collector's session record
+      x.configDir = x.harness === 'claude' ? sessionConfigDir(x.session, { rec, env }) : null
       return x
     })
 }
@@ -348,15 +374,27 @@ export function displayName(a, all) {
   return addr ? addr.slice(addr.indexOf('@') + 1).toLowerCase() : (a.task ?? null)
 }
 
-/** `fleet-msg who` lines: one per live agent. */
-export function whoLines(all) {
+/** The account id (or config dir) for a config dir, per accounts.json; null when unknown. */
+export function accountLabel(configDir, { env = process.env, home = homedir() } = {}) {
+  if (!configDir) return null
+  try {
+    const want = normalizeDir(configDir, env.HOME || home)
+    return loadConfig(env).accounts.find((a) => a.configDir === want)?.id ?? configDir
+  } catch {
+    return configDir
+  }
+}
+
+/** `fleet-msg who` lines: one per live agent; `account(configDir)` names its Claude account (#450). */
+export function whoLines(all, { account = (d) => accountLabel(d) } = {}) {
   if (!all.length) return ['no live agents in Herdr']
   return all.map((a) => {
     const addr = addressOf(a, all)
     const role = a.role === 'coordinator' ? 'coordinator' : `${a.role ?? 'agent'}${a.task ? ` · task ${a.task}` : ''}`
     const what = `${role}${a.rec ? '' : ' · no record (started before fleet 0.42.0)'}`
     const place = [...new Set([a.label, a.branch].filter(Boolean))].join(' · ')
-    return `${addr ?? a.name ?? a.pane}  ${what}  ·  ${place || a.cwd || '?'}  ·  ${a.harness ?? '?'}${a.loadout ? ` ${a.loadout}` : ''}  ·  pane ${a.pane}  ·  session ${a.session ?? '?'}`
+    const acct = a.harness === 'claude' ? `  ·  account ${account(a.configDir) ?? '?'}` : ''
+    return `${addr ?? a.name ?? a.pane}  ${what}  ·  ${place || a.cwd || '?'}  ·  ${a.harness ?? '?'}${a.loadout ? ` ${a.loadout}` : ''}${acct}  ·  pane ${a.pane}  ·  session ${a.session ?? '?'}`
   })
 }
 

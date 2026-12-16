@@ -136,7 +136,7 @@ function staleWhy(cached, { version, dir, home, installs }) {
  * The cached inventory for this worktree, probing when missing, stale (version, config dir or install records) or
  * asked. A failed probe is tried once more (a fresh install can still be settling), then throws.
  */
-export function inventory({ cwd = process.cwd(), home = homedir(), refresh = false, run = runHarness, configDir = process.env.CLAUDE_CONFIG_DIR } = {}) {
+export function inventory({ cwd = process.cwd(), home = homedir(), refresh = false, run = runHarness, configDir = process.env.CLAUDE_CONFIG_DIR, env } = {}) {
   const dir = claudeConfigDir({ home, configDir })
   const root = treeRoot(cwd) ?? cwd
   const file = join(root, INVENTORY_FILE)
@@ -154,7 +154,8 @@ export function inventory({ cwd = process.cwd(), home = homedir(), refresh = fal
   let r
   let probe = null
   for (let attempt = 0; attempt < 2 && !probe; attempt++) {
-    r = run('claude', ['-p', '/context', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'], { cwd: root })
+    // #450: the probe runs on the account the launch uses (`env`), not the shell's inherited one
+    r = run('claude', ['-p', '/context', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'], { cwd: root, ...(env ? { env } : {}) })
     probe = parseProbe(r.stdout)
   }
   if (!probe) throw new Error(`inventory probe failed twice (exit ${r.status}): ${r.stderr.trim().split('\n')[0] || 'no init event'}`)

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { main as launch, splitLaunchArgs } from '../bin/fleet-claude.mjs'
+import { emitFor, main as launch, splitLaunchArgs } from '../bin/fleet-claude.mjs'
 
 /** A repo with a fleet checkout; the launcher under test is that checkout's own file, so there is no hand-off. */
 function scene() {
@@ -81,5 +81,15 @@ describe('launcher loadout flags (#396)', () => {
     assert.match(r.errs.join('\n'), /--loadout coordinator ignored/)
     const e = await run(['--emit=sh', '--', '-l', 'coordinator', '-c'], { FLEET_LAUNCHER: 'off' })
     assert.equal(e.writes.join(''), "set -- '-c'\n")
+  })
+})
+
+describe('--emit=sh unsets what a launch removed (#449, #450)', () => {
+  it('unsets CLAUDE_CONFIG_DIR (the default account chosen) and an inherited FLEET_AGENT_NAME; fish keeps its pairs', () => {
+    const base = { CLAUDE_CONFIG_DIR: '/h/.claude-2', FLEET_AGENT_NAME: 'side-task', PATH: '/x', OTHER: 'y' }
+    const env = { PATH: '/x', FLEET_LOADOUT: 'coordinator' }
+    assert.equal(emitFor('sh', base, env, ['-c']), "unset CLAUDE_CONFIG_DIR\nunset FLEET_AGENT_NAME\nexport FLEET_LOADOUT='coordinator'\nset -- '-c'\n")
+    assert.equal(emitFor('sh', { PATH: '/x' }, { PATH: '/x' }, []), 'set --\n')
+    assert.equal(emitFor('fish', base, env, ['-c']), '1\0FLEET_LOADOUT=coordinator\0-c\0')
   })
 })

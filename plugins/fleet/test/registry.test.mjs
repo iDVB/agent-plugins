@@ -61,9 +61,9 @@ function machine() {
   /** A live agent in Herdr, and (unless rec is false) its session record, written by the SessionStart hook. */
   const add = ({ pane, session, cwd, env = {}, rec = true, name, harness = 'codex' }) => {
     agents.push({ pane_id: pane, workspace_id: pane.split(':')[0], tab_id: pane.replace(':p', ':t'), cwd, agent: harness, agent_status: 'idle', focused: false, agent_session: { kind: 'id', value: session }, ...(name ? { name } : {}) })
-    if (rec) recordSelf({ env: { XDG_STATE_HOME: state, HERDR_PANE_ID: pane, ...env }, input: { session_id: session, cwd }, run, now: () => Date.parse('2026-12-15T00:00:00Z') })
+    if (rec) recordSelf({ env: { HOME: root, XDG_STATE_HOME: state, HERDR_PANE_ID: pane, ...env }, input: { session_id: session, cwd }, run, now: () => Date.parse('2026-12-15T00:00:00Z') })
   }
-  const env = (pane, extra = {}) => ({ XDG_STATE_HOME: state, ...(pane ? { HERDR_PANE_ID: pane } : {}), ...extra })
+  const env = (pane, extra = {}) => ({ HOME: root, XDG_STATE_HOME: state, ...(pane ? { HERDR_PANE_ID: pane } : {}), ...extra })
   const all = (pane) => liveAgents({ run, env: env(pane) })
   return { root, main, cms, state, agents, calls, run, add, env, all }
 }
@@ -91,7 +91,7 @@ describe('registry records (start, resume, compact)', () => {
     const r = JSON.parse(readFileSync(join(m.state, 'fleet', 'agents', `${S(2)}.json`), 'utf8'))
     assert.deepEqual(
       { ...r, at: undefined },
-      { session: S(2), harness: 'claude', pane: 'w1:p2', workspace: 'w1', cwd: m.cms, tree: m.cms, branch: 'feat-cms', repo: 'acme-mono', role: 'worker', task: 'api-fix', loadout: 'base', coordinator: 'coordinator@feat-cms', at: undefined },
+      { session: S(2), harness: 'claude', pane: 'w1:p2', workspace: 'w1', cwd: m.cms, tree: m.cms, branch: 'feat-cms', repo: 'acme-mono', role: 'worker', task: 'api-fix', loadout: 'base', coordinator: 'coordinator@feat-cms', configDir: join(m.root, '.claude'), at: undefined },
     )
     assert.equal(recs.find((x) => x.session === S(4)).role, 'coordinator', 'a coordinator loadout is the coordinator role')
     assert.equal(recs.find((x) => x.session === S(3)).role, 'agent')
@@ -229,7 +229,7 @@ describe('fleet-msg with addresses', () => {
     assert.match(lines[1], /^api-fix@feat-cms  worker · task api-fix  · /)
     assert.match(lines[4], /^old-one  agent · no record/)
     const j = JSON.parse(who({ run: m.run, env: m.env('w1:p1'), json: true }))
-    assert.deepEqual(j[2], { address: 'smith-docs@feat-cms', session: S(3), role: 'agent', task: 'smith-docs', place: { workspace: 'feat-cms', branch: 'feat-cms', tree: m.cms }, harness: 'codex', loadout: 'base', pane: 'w1:p3', name: null })
+    assert.deepEqual(j[2], { address: 'smith-docs@feat-cms', session: S(3), role: 'agent', task: 'smith-docs', place: { workspace: 'feat-cms', branch: 'feat-cms', tree: m.cms }, harness: 'codex', loadout: 'base', account: null, configDir: null, pane: 'w1:p3', name: null })
   })
 
   it('the CLI runs who, and exits 1 on an ambiguous address', async () => {

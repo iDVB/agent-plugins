@@ -9,6 +9,9 @@
  */
 import { join } from 'node:path'
 
+import { allowEntry, repoMcpState } from './loadout-compile.mjs'
+import { dropWhy } from './loadout-drops.mjs'
+
 import {
   FLEET_ROOT,
   catalogLines,
@@ -83,10 +86,10 @@ export function startCommand(
 /**
  * The `now` view as lines.
  * @param {object} loaded from loadLayers
- * @param {{ env: object, show: (r: object) => string, harness?: string, bin?: string }} opts
+ * @param {{ env: object, show: (r: object) => string, harness?: string, bin?: string, mcpJson?: object|null }} opts
  * @returns {{ lines: string[], launched: boolean, changed: boolean, folderDiffers: boolean, errors: string[] }}
  */
-export function nowLines(loaded, { env, show, harness = harnessOf(env), bin } = {}) {
+export function nowLines(loaded, { env, show, harness = harnessOf(env), bin, mcpJson = null } = {}) {
   const lines = []
   const launchedName = env.FLEET_LOADOUT || null
   const role = env.FLEET_ROLE || null
@@ -128,6 +131,7 @@ export function nowLines(loaded, { env, show, harness = harnessOf(env), bin } = 
     ].join(' · '),
   )
   lines.push(...body(show(now)))
+  lines.push(...repoMcpLines(now, mcpJson, env))
   out.errors.push(...now.errors)
 
   // An edit since launch: the same name resolves to something else today (the lines above show today's version).
@@ -157,6 +161,15 @@ export function nowLines(loaded, { env, show, harness = harnessOf(env), bin } = 
   stackLines(loaded, now, { role, coordinator: env.FLEET_COORDINATOR, harness, bin, lines })
   lines.push(UNCHECKED)
   return out
+}
+
+/** #394: one line per repo `.mcp.json` server this loadout leaves out, with why and the fix; [] when none. */
+export function repoMcpLines(r, mcpJson, env = process.env) {
+  if (!mcpJson?.mcpServers) return []
+  return repoMcpState(r, mcpJson)
+    .map((m) => ({ m, entry: allowEntry(mcpJson.mcpServers[m.name], env) }))
+    .filter(({ m, entry }) => !m.on || !entry)
+    .map(({ m, entry }) => `repo mcp "${m.name}" (.mcp.json): left out: ${dropWhy(m.name, m, entry)}`)
 }
 
 const UNCHECKED =

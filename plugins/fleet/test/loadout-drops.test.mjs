@@ -5,6 +5,8 @@ import { describe, it } from 'node:test'
 
 import { launchDrops, repoEnabledServers, repoSkills } from '../scripts/loadout-drops.mjs'
 import { main } from '../scripts/loadout.mjs'
+import { repoMcpLines } from '../scripts/loadout-now.mjs'
+import { loadLayers, resolveLoadout } from '../scripts/loadout-resolve.mjs'
 import { fixture } from './loadout-resolve.test.mjs'
 
 const INV = {
@@ -35,16 +37,28 @@ const run = async (fx, argv, env = {}) => {
 }
 
 describe('launch notes: what a loadout drops that the repo turns on (#307)', () => {
-  it('one stderr line per dropped .mcp.json server and repo skill, before the launch', async () => {
+  it('one stderr line per dropped repo skill, before the launch; the .mcp.json server stays on (#394)', async () => {
     const fx = repoFixture()
     const r = await run(fx, ['exec', 'base', '--', 'claude'])
     assert.equal(r.code, 0)
     assert.ok(r.spawned)
     const notes = r.err.filter((l) => /^loadout base: /.test(l))
     assert.deepEqual(notes, [
-      'loadout base: leaves out .mcp.json server "docs-server", which this repo\'s settings enable (add it to the loadout to keep it)',
       'loadout base: turns off repo skill "platform" (.claude/skills/platform) (add it to the loadout to keep it); FLEET_LAUNCH_NOTES=off hides these lines',
     ])
+  })
+
+  it('#394: a line for every .mcp.json server a loadout drops, however it is approved, naming why and the fix', async () => {
+    // approved per person through /mcp: not in the repo's settings at all
+    const fx = repoFixture({})
+    put(join(fx.cwd, 'fleet.config.json'), { loadouts: { never: { mcp: ['docs-server'] } } })
+    const r = await run(fx, ['exec', 'base', '--', 'claude'])
+    assert.equal(r.code, 0)
+    assert.match(r.err.find((l) => /leaves out/.test(l)) ?? '', /^loadout base: leaves out \.mcp\.json server "docs-server": never \(repo\) lists it \(remove it there to keep it\)/)
+    const t = repoFixture()
+    put(join(t.cwd, 'fleet.config.json'), { loadouts: { catalog: { mcp: { docs: { mcpJson: 'docs-server' } } }, define: { lean: { trim: { mcp: ['docs'] } } } } })
+    const lean = await run(t, ['exec', 'lean', '--', 'claude'])
+    assert.match(lean.err.find((l) => /leaves out/.test(l)) ?? '', /server "docs-server", which this repo's settings enable: trimmed \(loadout lean\) \(drop that trim, or add mcp:docs to keep it\)/)
   })
 
   it('quiet when the loadout keeps them, when the repo does not enable the server, and with FLEET_LAUNCH_NOTES=off', async () => {
@@ -79,8 +93,19 @@ describe('launch notes: what a loadout drops that the repo turns on (#307)', () 
       env: {},
     })
     assert.equal(lines.length, 2)
-    assert.match(lines[0], /leaves out \.mcp\.json server "v"/)
+    assert.match(lines[0], /leaves out \.mcp\.json server "v", which this repo's settings enable: its entry has an unset variable/)
     assert.match(lines[1], /turns off repo skill "tax-return" \(\.claude\/skills\/tax\)/)
     assert.deepEqual(launchDrops({ root: null, loadout: 'base', settings: {}, env: {} }), [])
+  })
+
+  it('#394: loadout now has a line for each repo .mcp.json server the loadout leaves out', () => {
+    const fx = fixture({ user: null, repo: { never: { mcp: ['docs-server'] } } })
+    const mcpJson = { mcpServers: { 'docs-server': { url: 'https://docs.example.com/mcp' }, keep: { url: 'https://k.example.com' }, v: { url: 'https://${HOST}/mcp' } } }
+    const r = resolveLoadout(loadLayers(fx), {})
+    assert.deepEqual(repoMcpLines(r, mcpJson, {}), [
+      'repo mcp "docs-server" (.mcp.json): left out: never (repo) lists it (remove it there to keep it)',
+      'repo mcp "v" (.mcp.json): left out: its entry has an unset variable or no url/command (set the variable, or give it a default: ${VAR:-value})',
+    ])
+    assert.deepEqual(repoMcpLines(r, null, {}), [])
   })
 })

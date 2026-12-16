@@ -80,7 +80,7 @@ describe('loadout add (#441): an agent adds a layer to itself and carries on', (
     const err = []
     const detached = []
     const { herdr } = fakeHerdr()
-    const code = await main(argv, { ...fixture(), env, herdr, bin: '/f/bin/loadout', out: (s) => out.push(s), err: (s) => err.push(s), writePlan: (p) => (detached.push(p), '/tmp/plan.json'), detach: () => {}, ...extra })
+    const code = await main(argv, { ...fixture(), env, herdr, seats: {}, bin: '/f/bin/loadout', out: (s) => out.push(s), err: (s) => err.push(s), writePlan: (p) => (detached.push(p), '/tmp/plan.json'), detach: () => {}, ...extra })
     return { code, out: out.join('\n'), err: err.join('\n'), plans: detached }
   }
 

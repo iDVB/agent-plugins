@@ -103,6 +103,15 @@ describe('registry lookup', () => {
     assert.deepEqual(findSockets({ id: 's1', dirs: ['/does/not/exist'] }), [])
   })
 
+  it('#450: a session copied to another account (new id, Herdr shows the old) is found by its folder when no live agent claims it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fleet-msg-copy-'))
+    session(dir, '500.json', { sessionId: 'new-copy', cwd: '/w/tree', messagingSocketPath: '/s/new', updatedAt: 5 })
+    session(dir, '600.json', { sessionId: 'other-live', cwd: '/w/tree', messagingSocketPath: '/s/other', updatedAt: 6 })
+    assert.deepEqual(findSockets({ id: 'old-id', cwd: '/w/tree', dirs: [dir] }), [], 'no live list: no guess')
+    assert.deepEqual(findSockets({ id: 'old-id', cwd: '/w/tree', dirs: [dir], claimed: new Set(['other-live']) }), ['/s/new'])
+    assert.deepEqual(findSockets({ id: 'old-id', cwd: '/w/tree', dirs: [dir], claimed: new Set() }), [], 'two unclaimed in the folder: no guess')
+  })
+
   it('falls back by name only for exactly one match in the same folder', () => {
     const dir = fresh()
     session(dir, '1.json', {

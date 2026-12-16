@@ -52,7 +52,7 @@ import {
 } from './lib/fleet-asks.mjs'
 
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
-import { AddressError, addressOf, displayName, liveAgents, resolveAddress, whoLines } from './registry.mjs'
+import { AddressError, accountLabel, addressOf, displayName, liveAgents, resolveAddress, whoLines } from './registry.mjs'
 import { isMain } from './lib/is-main.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
@@ -148,13 +148,18 @@ export function readRecords(dirs) {
  * only when exactly one matches and its cwd equals `cwd` (Herdr's), since Claude session names
  * aren't unique.
  */
-export function findSockets({ id, name, cwd, dirs }) {
+export function findSockets({ id, name, cwd, dirs, claimed = null }) {
   const recs = readRecords(dirs)
   const newest = (a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)
   const byId = id ? recs.filter((r) => r.sessionId === id) : []
   if (byId.length) return byId.sort(newest).map((r) => r.messagingSocketPath)
   const byName = name ? recs.filter((r) => r.name === name) : []
-  return byName.length === 1 && cwd && byName[0].cwd === cwd ? [byName[0].messagingSocketPath] : []
+  if (byName.length === 1 && cwd && byName[0].cwd === cwd) return [byName[0].messagingSocketPath]
+  // #450: a session moved to another account continues in a copy with a new id, and Herdr can keep showing the old
+  // one. With the live agents' ids (`claimed`), the one record in the target's folder no live agent claims is it.
+  if (!claimed || !cwd) return []
+  const byCwd = recs.filter((r) => r.cwd === cwd && !claimed.has(r.sessionId))
+  return byCwd.length === 1 ? [byCwd[0].messagingSocketPath] : []
 }
 
 /**
@@ -289,7 +294,16 @@ async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) 
   const id = target.agent_session?.kind === 'id' ? target.agent_session.value : undefined
 
   if (kind === 'claude') {
-    const paths = findSockets({ id, name: target.name, cwd: target.cwd, dirs })
+    let paths = findSockets({ id, name: target.name, cwd: target.cwd, dirs })
+    if (!paths.length) {
+      // the session id Herdr shows may be from before a copy (#450): try the target's folder, minus every live id
+      let live = []
+      try {
+        live = herdrAgents(run)
+      } catch {}
+      const claimed = new Set(live.filter((a) => a.pane_id !== target.pane_id).map((a) => a.agent_session?.value).filter(Boolean))
+      paths = findSockets({ id, name: target.name, cwd: target.cwd, dirs, claimed })
+    }
     if (!paths.length)
       throw new Fail(
         3,
@@ -614,13 +628,14 @@ function isCoordinator(coordinator, asker, run, env) {
   }
 }
 
-/** `fleet-msg who`: each live agent's address, role or task, place, harness, loadout, pane and session. */
+/** `fleet-msg who`: each live agent's address, role or task, place, harness, loadout, Claude account (#450), pane and session. */
 export function who({ run = runDefault, env = process.env, json = false } = {}) {
   const all = liveAgents({ run, env })
   if (!all) throw new Fail(3, "can't list Herdr agents (is Herdr running? in a sandbox, re-run with approval)")
-  if (!json) return whoLines(all).join('\n')
+  const account = (d) => accountLabel(d, { env })
+  if (!json) return whoLines(all, { account }).join('\n')
   return JSON.stringify(
-    all.map((a) => ({ address: addressOf(a, all, { env }), session: a.session, role: a.role, task: a.task, place: { workspace: a.label, branch: a.branch, tree: a.tree }, harness: a.harness, loadout: a.loadout, pane: a.pane, name: a.name })),
+    all.map((a) => ({ address: addressOf(a, all, { env }), session: a.session, role: a.role, task: a.task, place: { workspace: a.label, branch: a.branch, tree: a.tree }, harness: a.harness, loadout: a.loadout, account: a.harness === 'claude' ? account(a.configDir) : null, configDir: a.configDir ?? null, pane: a.pane, name: a.name })),
     null,
     2,
   )

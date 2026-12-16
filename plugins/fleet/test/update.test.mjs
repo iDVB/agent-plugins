@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { NEUTRAL, etimeSeconds, parseArgs, readClaude, readCodex, staleSessions, tomlSection, update } from '../scripts/update.mjs'
+import { NEUTRAL, etimeSeconds, leftoverLines, parseArgs, readClaude, readCodex, staleSessions, tomlSection, update } from '../scripts/update.mjs'
 
 const M = 'mk'
 const json = (f) => JSON.parse(readFileSync(f, 'utf8'))
@@ -148,7 +148,7 @@ describe('fleet-update (Claude Code)', () => {
     assert.equal(a.state().ref, 'v1.5.0')
   })
 
-  it('--cleanup in an agent session without --yes removes local records; guard is printed for the person; project records are listed', () => {
+  it('#313 --cleanup leaves one scope per folder: uninstalls local records (guard too), drops project and gone-folder records', () => {
     const root = mkdtempSync(join(tmpdir(), 'fleet-update-trees-'))
     const t1 = join(root, 't1')
     const t2 = join(root, 't2')
@@ -163,13 +163,27 @@ describe('fleet-update (Claude Code)', () => {
       ],
     })
     a.ctx.env.CLAUDECODE = '1'
+    const before = leftoverLines(a.state(), { cwd: t1 })
+    assert.match(before[0], /^plugin scopes: user-scope fleet 1\.0\.0, guard 1\.0\.0, extras 1\.0\.0; 4 per-folder record\(s\) beside it in 3 folder\(s\), 1 for folders that are gone$/)
+    assert.match(before[1], /^warning: this folder has its own fleet local 1\.0\.0, guard local 1\.0\.0, which can shadow/)
+    assert.match(before[2], /fleet-update --keep --cleanup/)
     assert.equal(a.go('--cleanup'), 0, a.text())
     const un = a.calls.filter((c) => c.line.includes('uninstall'))
-    assert.deepEqual(un.map((c) => [c.line, c.cwd]), [[`claude plugin uninstall fleet@${M} --scope local`, t1]])
-    assert.match(a.text(), new RegExp(`guard refuses agent uninstalls|guard refuses uninstalls`))
-    assert.ok(a.text().includes(`cd ${t1} && CLAUDE_CONFIG_DIR=${a.dir} claude plugin uninstall guard@${M} --scope local`))
-    assert.match(a.text(), /extras@mk in .*t2 is a project-scope record/)
-    assert.match(a.text(), /extras@mk in .*gone: the folder is gone/)
+    assert.deepEqual(un.map((c) => [c.line, c.cwd]), [[`claude plugin uninstall fleet@${M} --scope local`, t1], [`claude plugin uninstall guard@${M} --scope local`, t1]])
+    assert.ok(!un.some((c) => c.line.includes('--scope project')), 'a project uninstall would rewrite the committed settings')
+    assert.match(a.text(), /dropped 2 record\(s\) from installed_plugins\.json .*extras@mk project in .*t2; extras@mk local in .*gone \(gone\)/)
+    assert.deepEqual(a.state().locals, [])
+    assert.deepEqual(a.state().user, { fleet: '2.0.0', guard: '2.0.0', extras: '2.0.0' })
+    assert.deepEqual(leftoverLines(a.state(), { cwd: t1 }), [])
+  })
+
+  it('#313 --cleanup --dry-run says what it would uninstall and drop, and changes nothing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-update-dry-'))
+    const a = account({ locals: [{ plugin: 'fleet', path: root }, { plugin: 'extras', path: root, scope: 'project' }] })
+    assert.equal(a.go('--dry-run', '--cleanup'), 0)
+    assert.match(a.text(), /would run: claude plugin uninstall fleet@mk --scope local in /)
+    assert.match(a.text(), /would drop from .*installed_plugins\.json: extras@mk project in /)
+    assert.equal(a.state().locals.length, 2)
   })
 
   it('--cleanup with --yes (or run by the person) removes a local guard record too; the user-scope guard stays', () => {

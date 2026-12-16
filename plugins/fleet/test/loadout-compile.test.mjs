@@ -37,7 +37,7 @@ const compileIn = (fx, session = {}, opts = {}) => {
 }
 
 describe('Claude compiler', () => {
-  it('compiles the base to an off-list: plugins, skills, tools, no servers, no connectors', () => {
+  it('compiles the base to an off-list: plugins, skills, tools, only the repo\'s .mcp.json server (#394), no connectors', () => {
     const c = compileIn(fixture({ user: null, repo: null }), {}, { agentName: 'fe-test', coordinator: 'coord' })
     assert.deepEqual(c.errors, [])
     const s = c.settings
@@ -46,11 +46,12 @@ describe('Claude compiler', () => {
     assert.equal(FLEET_LOADOUT_BY, 'base')
     assert.match(FLEET_LOADOUT_SIG, /^[0-9a-f]{12}$/)
     assert.deepEqual(launchEnv, { FLEET_LOADOUT: 'base', FLEET_LOADOUT_HOOKS: 'role,trials', FLEET_AGENT_NAME: 'fe-test', FLEET_COORDINATOR: 'coord' })
-    assert.deepEqual(c.mcpServers, [])
+    assert.deepEqual(c.mcpServers, ['docs-server'])
     assert.deepEqual(s.enabledPlugins, { 'memory-plugin@example': false, 'fleet@market': true, 'guard@market': true, 'extras@market': false })
     assert.deepEqual(s.skillOverrides, { whatnow: 'off', platform: 'off', 'code-review': 'off', simplify: 'off', 'workflow-authoring': 'off', loop: 'off' })
     assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ReportFindings']).sort())
-    assert.deepEqual(s.allowedMcpServers, [])
+    assert.deepEqual(s.allowedMcpServers, [{ serverUrl: 'https://docs.example.com/mcp' }])
+    assert.deepEqual(c.repoMcp, [{ name: 'docs-server', on: true, by: 'repo .mcp.json (on by default, #394)', catalog: null }])
     assert.equal(s.disableClaudeAiConnectors, true)
     assert.deepEqual(c.args.slice(2), ['--no-chrome'])
     assert.equal(c.args[0], '--settings')
@@ -222,7 +223,7 @@ describe('Claude compiler', () => {
     let c = compileIn(fx, { loadout: 'work' }, { env: { HUB_URL: 'https://hub.example.com' } })
     const i = c.args.indexOf('--mcp-config')
     assert.deepEqual(JSON.parse(c.args[i + 1]), { mcpServers: { 'hub-dev': { type: 'http', url: '${HUB_URL}/dev' } } })
-    assert.deepEqual(c.settings.allowedMcpServers.at(-1), { serverUrl: 'https://hub.example.com/dev' })
+    assert.ok(c.settings.allowedMcpServers.some((e) => e.serverUrl === 'https://hub.example.com/dev'), JSON.stringify(c.settings.allowedMcpServers))
     c = compileIn(fx, { loadout: 'work' }, { env: {} })
     assert.ok(c.warnings.some((w) => /portal URL variable unset/.test(w)))
   })
@@ -233,6 +234,32 @@ describe('Claude compiler', () => {
     assert.equal(c.env.FLEET_LOADOUT, 'dev')
     assert.deepEqual(c.args, [])
     assert.ok(c.warnings.some((w) => /not applied on codex/.test(w)))
+  })
+})
+
+describe('repo .mcp.json servers are on unless a never or a trim names them (#394)', () => {
+  const mcpJson = { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' }, other: { command: 'node', args: ['x.mjs'] } } }
+  const compileWith = (repo, session = {}) => compileIn(fixture({ user: null, repo }), session, { mcpJson })
+
+  it('on in every loadout by default, an http one by URL and a stdio one by command', () => {
+    const c = compileWith(null)
+    assert.deepEqual(c.settings.allowedMcpServers, [{ serverUrl: 'https://docs.example.com/mcp' }, { serverCommand: ['node', 'x.mjs'] }])
+    assert.deepEqual(c.mcpServers, ['docs-server', 'other'])
+  })
+
+  it("the repo's never keeps one off, by its .mcp.json name or the catalog name pointing at it", () => {
+    let c = compileWith({ never: { mcp: ['other'] } })
+    assert.deepEqual(c.settings.allowedMcpServers, [{ serverUrl: 'https://docs.example.com/mcp' }])
+    assert.deepEqual(c.repoMcp.find((m) => m.name === 'other'), { name: 'other', on: false, by: 'never (repo)', catalog: null })
+    c = compileWith({ catalog: { mcp: { 'cf-docs': { mcpJson: 'docs-server' } } }, never: { mcp: ['cf-docs'] } })
+    assert.deepEqual(c.settings.allowedMcpServers, [{ serverCommand: ['node', 'x.mjs'] }])
+    assert.equal(c.repoMcp.find((m) => m.name === 'docs-server').catalog, 'cf-docs')
+  })
+
+  it('a trim by name keeps it off in that loadout; a wildcard trim does not touch repo servers', () => {
+    const repo = { catalog: { mcp: { 'cf-docs': { mcpJson: 'docs-server' } } }, define: { lean: { trim: { mcp: ['cf-docs'] } }, wide: { trim: { mcp: ['*'] } } } }
+    assert.deepEqual(compileWith(repo, { loadout: 'lean' }).settings.allowedMcpServers, [{ serverCommand: ['node', 'x.mjs'] }])
+    assert.equal(compileWith(repo, { loadout: 'wide' }).settings.allowedMcpServers.length, 2)
   })
 })
 
@@ -468,7 +495,7 @@ describe('loadout exec, compile and measure', () => {
     const mcpJson = { mcpServers: { 'docs-server': { type: 'http', url: 'https://docs.example.com/mcp' } } }
     const d = doctorMcp(loadLayers(fixture({ repo })), inv, { mcpJson })
     assert.ok(d.notes.includes('mcp dev: docs-server, memory'), d.notes.join('\n'))
-    assert.ok(d.notes.includes('mcp d: Named_Server, claude_ai_drive, memory'), d.notes.join('\n'))
+    assert.ok(d.notes.includes('mcp d: Named_Server, claude_ai_drive, docs-server, memory'), d.notes.join('\n'))
     assert.equal(d.warnings.length, 1, d.warnings.join('\n'))
     assert.match(d.warnings[0], /^mcp "drive" \(d\): no server on this path matches it \(guessed: claude_ai_drive\); set "server".*no loadout lists: claude\.ai Google Drive\)$/)
     assert.ok(doctorInventory(loadLayers(fixture({ repo })), inv, { mcpJson }).warnings.some((w) => /mcp "drive"/.test(w)))
