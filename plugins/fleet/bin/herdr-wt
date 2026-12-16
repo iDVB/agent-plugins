@@ -382,6 +382,17 @@ if (( start_agent )); then
   for _ in {1..30}; do
     if res=$(herdr agent start "$agent_name" --kind "$kind" --pane "$pane_id" "${extra[@]}" 2>&1); then break; fi
     [[ "$res" == *agent_pane_busy* ]] && { sleep 0.5; continue; }
+    # A slow start (#466): Herdr gives up waiting, yet the agent comes up. Carry on (seat, loadout) once it shows in
+    # the pane; die only if it never does.
+    if [[ "$res" == *"timed out waiting for agent startup"* ]]; then
+      started=""
+      for _ in {1..30}; do
+        herdr agent list 2>/dev/null | jq -e --arg p "$pane_id" '.result.agents[] | select(.pane_id == $p)' >/dev/null \
+          && { started=1; break; }
+        sleep 1
+      done
+      [[ -n "$started" ]] && { note "Herdr timed out waiting, but agent '$agent_name' is up in $pane_id"; res=""; break; }
+    fi
     die "$res"
   done
   [[ "$res" == *agent_pane_busy* ]] && die "pane $pane_id never became an available shell"

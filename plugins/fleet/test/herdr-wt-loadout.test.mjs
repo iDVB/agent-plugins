@@ -10,7 +10,7 @@ const HERDR_WT = fileURLToPath(new URL('../bin/herdr-wt', import.meta.url))
 const hasZsh = spawnSync('zsh', ['-c', 'true']).status === 0 && spawnSync('jq', ['--version']).status === 0
 
 /** A temp repo plus stub `herdr` (logs each call) and `claude` (version + a /context init event). */
-function setup({ repoConfig = null, strayInput = false } = {}) {
+function setup({ repoConfig = null, strayInput = false, slowStart = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'herdr-wt-'))
   const repo = join(root, 'repo')
   const stubs = join(root, 'stubs')
@@ -35,7 +35,8 @@ printf '%s\\n' "$*" >> '${log}'
 case "$1 $2" in
   "worktree open") echo '{"result":{"workspace":{"workspace_id":"w1"},"root_pane":{"pane_id":"w1:p1"},"already_open":false}}' ;;
   "pane get") echo '{"result":{"pane":{"workspace_id":"w1"}}}' ;;
-  "agent list") echo '{"result":{"agents":[]}}' ;;
+  "agent start") if [ -n '${slowStart ?? ''}' ]; then echo 'error: timed out waiting for agent startup' >&2; exit 1; fi; echo '{}' ;;
+  "agent list") if [ '${slowStart ?? ''}' = up ] && grep -q '^agent start' '${log}'; then echo '{"result":{"agents":[{"pane_id":"w1:p1"}]}}'; else echo '{"result":{"agents":[]}}'; fi ;;
   "pane read") if [ -n '${strayInput ? 1 : ''}' ] && ! grep -q 'send-keys' '${log}'; then echo '% d'; else echo '% '; fi ;;
   *) echo '{}' ;;
 esac
@@ -74,6 +75,14 @@ describe('herdr-wt --loadout', { skip: !hasZsh && 'needs zsh and jq' }, () => {
     assert.match(start, / --chrome --name feat-demo --model m1$/)
     assert.ok(t.calls().includes('pane report-metadata w1:p1 --source fleet-loadout --token loadout=base+browser'))
     assert.match(r.stderr, /started on loadout base\+browser/)
+  })
+
+  it("Herdr's startup timeout with the agent up still records the loadout token (#466)", () => {
+    const t = setup({ slowStart: 'up' })
+    const r = t.run('demo', '--loadout', 'base', '--', '--model', 'm1')
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stderr, /Herdr timed out waiting, but agent 'feat-demo' is up in w1:p1/)
+    assert.ok(t.calls().includes('pane report-metadata w1:p1 --source fleet-loadout --token loadout=base'))
   })
 
   it('an unbound tree starts its first claude agent on coordinator without binding the tree (#350)', () => {

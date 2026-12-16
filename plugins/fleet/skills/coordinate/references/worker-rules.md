@@ -105,3 +105,7 @@ in place.
 Waiting on GitHub (CI, a workflow, a merge): every session shares one GitHub account and its burst limit (#462).
 Wait in one background command at a 60-second interval (`gh pr checks <n> --watch --interval 60`,
 `gh run watch <id> --interval 60`), never a 10–20 s loop, and never two waits on the same thing.
+
+Checking a web page: look with Claude in Chrome (`loadout add browser` if you lack it; ask the person once per
+session before using their Chrome). A script (Playwright) only for runs that must repeat exactly or run headless,
+through the repo's own committed helper; never attach a secret or token to requests by hand in a throwaway script.
