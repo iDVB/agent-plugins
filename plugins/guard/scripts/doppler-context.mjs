@@ -34,9 +34,9 @@ export function context(start) {
     `Doppler repo${scope}: never print a secret value; run under ${helper ? `\`${helper} run --\` or ` : ''}\`doppler run --\`. Load guard:doppler for secrets, deploys or auth errors.`,
   ]
   if (setup.config && PROD.test(setup.config)) {
-    // #214: no opt-out or prod allowance for the pack (config only adds protection); the fix is the repo's.
+    // #214: the fix is the repo's.
     lines.push(
-      `- WARNING: doppler.yaml points this folder at ${setup.config}, a prod config: a plain \`doppler run\` here reads prod secrets, and the guard denies agents every prod read. Tell the person once: the fix is to point the root doppler.yaml at a dev config, so prod becomes an explicit \`--config ${setup.config}\` the person runs (\`! <cmd>\`). Until then, agents name a dev config on every command (\`--config dev\`).`,
+      `- WARNING: doppler.yaml points this folder at ${setup.config}, a prod config: a plain \`doppler run\` here reads prod secrets, and agents never read prod. Tell the person once: the fix is to point the root doppler.yaml at a dev config, so prod becomes an explicit \`--config ${setup.config}\` the person runs (\`! <cmd>\`). Until then, agents name a dev config on every command (\`--config dev\`).`,
     )
   }
   return lines.join('\n')

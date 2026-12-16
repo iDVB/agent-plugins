@@ -9,7 +9,7 @@ Save as `.fleet/briefs/<name>.md` (gitignored). `<name>` = the tab, Herdr agent 
 
 You are `<name>`, working in `<absolute worktree path>` on branch `<branch>`.
 Coordinator: Claude session `<coordinator session name>`.
-Loadout: `<loadout>[+add-on]` (missing a skill, MCP or plugin? ask the coordinator to restart you wider).
+Loadout: `<loadout>[+add-on]` (missing a skill, MCP or plugin? `loadout add <layer>` restarts you with it).
 Follow `<fleet>/skills/coordinate/references/worker-rules.md`
 <and `.fleet/briefs/_shared.md` for this round>.
 Do not spawn agents or subagents; ask the coordinator for another tab if you need parallel help.

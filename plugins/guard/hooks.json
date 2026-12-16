@@ -1,15 +1,15 @@
 {
   "guard-session": {
     "SessionStart": [
-      { "type": "command", "command": "node ./scripts/antigravity-hook.mjs session", "timeout": 20 }
+      { "type": "command", "command": "node ./scripts/antigravity-hook.mjs session", "timeout": 10 }
     ]
   },
-  "guard-secret-agent": {
+  "guard-asks": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_to_file|replace_file_content|multi_replace_file_content|view_file|view_file_outline|view_code_item|grep_search|list_dir|find_by_name|mcp_.*",
+        "matcher": "run_command|mcp_.*[Gg]it[Hh]ub.*",
         "hooks": [
-          { "type": "command", "command": "node ./scripts/antigravity-hook.mjs pre", "timeout": 15 }
+          { "type": "command", "command": "node ./scripts/antigravity-hook.mjs pre", "timeout": 10 }
         ]
       }
     ]

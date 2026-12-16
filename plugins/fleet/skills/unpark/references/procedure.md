@@ -43,7 +43,7 @@ herdr agent rename "$p" <name>
 
 `<loadout>` is the row's **loadout** column; `<fleet>` is `${CLAUDE_PLUGIN_ROOT}` written out as an absolute path.
 A blank column (or a table without one) starts plain: `FLEET_ROLE=worker claude --name <name> …` and no
-`report-metadata`. Never widen a row's loadout on restart; if the worker needs more, it asks once it is running.
+`report-metadata`. Restart on the row's loadout; if the worker needs more, it runs `loadout add <layer>` once it is running.
 
 **`resume: session` rows** (mid-task, small): same tab, but bring back its own conversation, so nothing it was
 holding is lost. Keep the `loadout exec … --` prefix and replace `claude --name <name>` with `claude --resume <name> --name <name>` and the first prompt

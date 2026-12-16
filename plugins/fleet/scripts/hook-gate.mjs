@@ -23,25 +23,20 @@ const LOADOUT_BIN = fileURLToPath(new URL('../bin/loadout', import.meta.url))
 
 /**
  * One line naming this agent, its loadout and its coordinator, and what to do when a task needs something the
- * loadout left out; empty without a loadout. Loadouts save context, they are not a permission boundary (#397): a
- * worker asks its coordinator; a session that may start agents (`FLEET_SPAWN`) finds the loadout that has the
- * capability and starts an agent tab on it; any other session tells the person which loadout to start.
+ * loadout left out; empty without a loadout. Loadouts save context, they are not a permission boundary (#397, #441):
+ * every agent, coordinator or not, finds the layer with `loadout list --brief` and adds it to itself with
+ * `loadout add <layer>`, which restarts the session in place with the conversation kept.
  */
 export function roleLine(env = process.env, bin = LOADOUT_BIN) {
   if (!env.FLEET_LOADOUT || !hookOn('role', env)) return ''
   const who = env.FLEET_AGENT_NAME ? `you are ${env.FLEET_AGENT_NAME}, ` : ''
   const coord = env.FLEET_COORDINATOR ? `; coordinator ${env.FLEET_COORDINATOR}` : ''
-  const head = `Fleet: ${who}loadout ${env.FLEET_LOADOUT}${coord}.`
-  if (env.FLEET_COORDINATOR || env.FLEET_ROLE === 'worker')
-    return `${head} Missing a skill, MCP or plugin? Ask the coordinator; never widen your own.`.slice(0, 200)
-  const find = `Loadouts save context, they don't limit what you may do: when a task needs a skill, MCP or plugin you lack (e.g. sending a Slack message), \`${bin} list --brief\` names the loadout that has it;`
-  // #396: the short launcher form is the one way to name a loadout; Codex has no launcher, so it keeps the long one.
-  const codex =
-    env.FLEET_HARNESS === 'codex' || (!env.FLEET_HARNESS && !env.CLAUDECODE && Boolean(env.CODEX_THREAD_ID || env.CODEX_SANDBOX))
-  const start = (l) => (codex ? `${bin} exec ${l} -- codex` : `claude -l ${l}`)
-  if (env.FLEET_SPAWN)
-    return `${head} ${find} start an agent tab on it and hand it that task; don't refuse or ask the person to do it. Restart this session as itself: \`${codex ? start(env.FLEET_LOADOUT) : `claude -l ${env.FLEET_LOADOUT} -c`}\`.`
-  return `${head} ${find} tell the person to start a session on it (\`${start('+<that loadout>')}\`).`
+  // three lines, each within the 200-character start-line budget (#236)
+  return [
+    `Fleet: ${who}loadout ${env.FLEET_LOADOUT}${coord}.`,
+    `Missing a skill, MCP or plugin? \`${bin} list --brief\` names the layer;`,
+    `\`${bin} add <layer>\` restarts you with it in place, conversation kept. Don't ask around or work around it.`,
+  ].join('\n')
 }
 
 /**

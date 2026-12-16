@@ -66,12 +66,11 @@ describe('loadout now (#383)', () => {
     )
     assert.match(text, /^chain: base → dev → coordinator$/m)
     assert.match(text, /^hooks: .*usage/m)
-    assert.match(text, /^may start: dev, mail$/m)
     assert.match(text, /^ {2}\+mail: add-on: the mail server \(when: mail questions\)$/m)
     assert.doesNotMatch(text, /^ {2}\+dev:/m, 'a loadout already in the chain is not offered')
     assert.match(
       text,
-      /start fresh with one added: \/fleet\/bin\/loadout exec 'coordinator\+<loadout>' --role coordinator --coordinator boss -- claude/,
+      /add one to this session, conversation kept: \/fleet\/bin\/loadout add <loadout>/,
     )
     assert.doesNotMatch(text, /changed since launch|now picks/)
     assert.match(text, /^not checked: which tools and MCP servers actually connected/m)
@@ -151,7 +150,7 @@ describe('loadout now (#383)', () => {
     assert.equal(harnessOf({ CLAUDECODE: '1' }), 'claude')
     const fx = fixture()
     const { text } = await now(fx, { ...launchEnv(fx, {}), CODEX_THREAD_ID: 't1' })
-    assert.match(text, /exec 'dev\+<loadout>' -- codex$/m)
+    assert.match(text, /bin\/loadout add <loadout> \(#441\)$/m)
     assert.match((await now(fx, {}, ['--harness', 'codex'])).text, /exec dev -- codex$/m)
     assert.equal(startCommand('a b', { bin: '/x', launcher: false }), "/x exec 'a b' -- claude")
   })

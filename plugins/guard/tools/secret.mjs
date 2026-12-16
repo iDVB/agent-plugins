@@ -24,7 +24,7 @@
  * Writes (set, create, delete; import, which refuses prod) use, in order: on a prod/platform config locally, a temporary user login the
  * person approves in the browser (lib/doppler-session.mjs, revoked before exit; nothing persists); on a dev
  * config, this checkout's read/write token from `secret login` (its write scope); else the folder's own
- * token. The agent guard asks the person before every write.
+ * token.
  *
  * Defaults come from the repo's fleet.config.json `doppler` block: `project` (else $DOPPLER_PROJECT, else
  * the folder's own Doppler setup), `devConfig` (default `dev`) and `workplace` (for the temporary login).
@@ -166,7 +166,7 @@ function defaultConfig(project) {
 /**
  * `{ project, config }` from the flags. Reads of a prod/platform config are refused locally (refuseLocalProd);
  * a write (`{ write: true }`) to one is allowed and marked `prod`, because it goes through a temporary login
- * the person approves in the browser (writeSession), after the agent guard's yes/no.
+ * the person approves in the browser (writeSession).
  */
 function target({ write = false } = {}) {
   const project = flag('project', process.env.DOPPLER_PROJECT || DOPPLER.project || PAIR?.project) || null
@@ -221,7 +221,7 @@ function namesIn(project, config) {
 // Token handoff: the agent fills a dashboard's token form and stops before Create; the human clicks
 // Create and copies the token; then this reads the clipboard in-process and hands it to `doppler
 // secrets set` on stdin. The value is never printed, never an argv element, and never seen by the agent
-// that ran the command. The agent guard refuses every other clipboard read (pbpaste, osascript, xclip…).
+// that ran the command.
 //
 // `create` is `set` that never overwrites: it writes only when Doppler read the config and the name isn't
 // there. It can also generate the value itself (--generate kek|token), so a new key never passes through

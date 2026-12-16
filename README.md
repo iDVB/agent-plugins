@@ -18,7 +18,7 @@ sit beside them; Claude Code's is `.claude-plugin/marketplace.json`.
 | Plugin | What |
 | --- | --- |
 | [`fleet`](plugins/fleet/README.md) | Run several coding agents at once in Herdr tabs |
-| [`guard`](plugins/guard/README.md) | Guard rails around secrets, merges, settings, the browser and Cloudflare MCP; a Doppler skill; `secret`, `agent-gh`, `cred-audit` |
+| [`guard`](plugins/guard/README.md) | Asks before a merge into main and a repo delete or visibility change; redacts secret values in tool output; a Doppler skill; `secret`, `agent-gh`, `cred-audit` |
 | [`extras`](plugins/extras/README.md) | Optional skills: `talk` (spoken replies) and `idea` |
 
 This repo is published from a private monorepo; changes made here directly are overwritten.

@@ -73,7 +73,6 @@ describe('loadout resolver', () => {
     assert.equal(r.name, 'coordinator')
     assert.deepEqual(r.chain, ['dev', 'coordinator'])
     assert.ok(on(r, 'hooks').includes('usage'))
-    assert.deepEqual(r.spawn, ['dev', 'big', 'security'])
   })
 
   it('a launch name that is a roles key resolves through roles (repo, then user, then base), above a tree use', () => {
@@ -106,33 +105,11 @@ describe('loadout resolver', () => {
     assert.equal(resolveIn(fx, { loadout: 'finance' }).name, 'finance')
   })
 
-  it('zones (#258): each loadout in the chain and each add-on adds its own; validated', () => {
-    const repo = { ...REPO, define: { ...REPO.define, dev: { ...REPO.define.dev, zones: ['code'] }, big: { ...REPO.define.big, zones: ['logs', 'code'] }, mail: { zones: ['mail'] }, bad: { zones: 'mail' }, bad2: { zones: ['a b'] } } }
-    const fx = fixture({ repo })
-    assert.deepEqual(resolveIn(fx, { loadout: 'big' }).zones, ['code', 'logs'])
-    assert.deepEqual(resolveIn(fx, { loadout: 'big+mail' }).zones, ['code', 'logs', 'mail'])
-    assert.deepEqual(resolveIn(fixture(), { loadout: 'dev' }).zones, [])
-    const errors = resolveIn(fx, { loadout: 'dev' }).errors
-    assert.ok(errors.some((e) => /loadout bad .*\.zones: a list of zone names/.test(e)), errors.join('\n'))
-    assert.ok(errors.some((e) => /loadout bad2 .*\.zones: a list of zone names/.test(e)))
-    assert.match(showText(resolveIn(fx, { loadout: 'big+mail' })), /^zones: code, logs, mail$/m)
-  })
-
-  it('doctor warns about a zone no config defines (#258)', () => {
-    const repo = { ...REPO, define: { ...REPO.define, mail: { zones: ['mail', 'ghost'] } } }
-    const loaded = loadLayers(fixture({ repo }))
-    assert.deepEqual([...loaded.zoneNames], [])
-    loaded.zoneNames.add('mail')
-    const { warnings } = doctorConfig(loaded)
-    assert.ok(warnings.some((w) => /loadout mail: zone "ghost" is not defined/.test(w)), warnings.join('\n'))
-    assert.ok(!warnings.some((w) => /zone "mail"/.test(w)))
-  })
-
-  it('loadLayers reads zone names from the top-level zones of the repo and user config (#258)', () => {
-    const fx = fixture()
-    write(join(fx.cwd, 'fleet.config.json'), { loadouts: REPO, zones: { mail: { paths: ['~/Mail'] } } })
-    write(join(fx.home, '.config', 'fleet', 'config.json'), { loadouts: USER, zones: { finance: { paths: ['~/Money'] }, mail: {} } })
-    assert.deepEqual([...loadLayers(fx).zoneNames].sort(), ['finance', 'mail'])
+  it('spawn and zones are still accepted and limit nothing (#440)', () => {
+    const repo = { ...REPO, define: { ...REPO.define, mail: { zones: ['mail'], spawn: ['ghost'] } } }
+    const r = resolveIn(fixture({ repo }), { loadout: 'mail' })
+    assert.deepEqual(r.errors, [])
+    assert.ok(!('zones' in r) && !('spawn' in r))
   })
 
   it('asks.from defaults to coordinator, takes the nearest def that sets it, and is validated', () => {
@@ -318,7 +295,6 @@ describe('loadout catalog and doctor', () => {
     assert.ok(errors.some((e) => /roles.worker: unknown loadout "ghost"/.test(e)))
     assert.ok(warnings.some((w) => /"nowhere" is in no catalog/.test(w)))
     assert.ok(warnings.some((w) => /names "missing", which .mcp.json does not define/.test(w)))
-    assert.ok(warnings.some((w) => /spawn names unknown loadout "ghost"/.test(w)))
   })
 
   it('the CLI shows a loadout with the layer that set each item', async () => {

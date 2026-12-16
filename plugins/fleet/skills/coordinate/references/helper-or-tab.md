@@ -9,9 +9,9 @@ point here.
 | only reads, needs nothing beyond its parent's loadout, and returns one result that fits in a message                                                                                                | a **native helper**: an `Explore`, `web-fetch` or `claude-code-guide` subagent in the same session |
 
 Why tabs for the rest: a subagent inherits its parent's plugins, settings and environment (so no loadout of its
-own, and the guard applies the parent's spawn list and zones), it stops when its parent session ends, and it is
+own), it stops when its parent session ends, and it is
 not in Herdr's sidebar.
 
-A helper may run in the background (Claude Code's default); it ends with the parent session. This plugin's
-subagent hook denies every other subagent type inside Herdr. Workers may start helpers too; they never open tabs,
+A helper may run in the background (Claude Code's default); it ends with the parent session. Every other
+subagent type inside Herdr is off by rule (no hook since #440). Workers may start helpers too; they never open tabs,
 they ask the coordinator for one.

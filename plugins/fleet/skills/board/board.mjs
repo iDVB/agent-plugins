@@ -947,7 +947,7 @@ async function cmdWatch(ctx, { argv, flags }) {
   return r.status ?? EXIT.error
 }
 
-/** The person runs this once (the agent guard denies it to agents): keys for signed pane replies. */
+/** The person runs this once (agents never do): keys for signed pane replies. */
 function cmdReplySetup(ctx, { flags }) {
   const r = (ctx.setupKeys ?? setupKeys)({ force: Boolean(flags.force) })
   ctx.out(

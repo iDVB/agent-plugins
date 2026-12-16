@@ -19,7 +19,7 @@ and the commands to hand over: [`references/write.md`](references/write.md). Rea
 4. **Ask.** AskUserQuestion, one question per group (accept / move items / rename). Nothing is written before this.
 5. **Write.** Draft every file in `.fleet/diet/`, then hand the person one command block that starts with
    `cd <abs path>` and copies the drafts in: repo loadouts to `fleet.config.json` → `loadouts`, personal ones under
-   `~/.config/fleet/`. The guard denies agents those writes; never retry them another way, and never edit this
+   `~/.config/fleet/`. Those files are the person's; never write them yourself, and never edit this
    plugin's `loadouts/`. After they run it: `L doctor` and `L show <name> --why` for each loadout.
 6. **Check.** `L measure <default> <each add-on> --real`, then print before → after per loadout.
 

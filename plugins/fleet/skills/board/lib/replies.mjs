@@ -24,7 +24,7 @@ export const MAX_TEXT = 1000
 
 const configDir = (home = os.homedir()) => path.join(home, '.config', 'fleet')
 export const publicKeyPath = (home) => path.join(configDir(home), 'board-reply.pub')
-/** Linux without secret-tool only: a weaker 0600 file in its own folder (a credential store to the guard). */
+/** Linux without secret-tool only: a weaker 0600 file in its own folder (a credential store: agents keep out). */
 export const keyFilePath = (home) => path.join(configDir(home), 'board-reply-key', 'private.key')
 
 /** `.fleet/board/feat-x.json` → `.fleet/board/feat-x.replies.jsonl` */
@@ -230,7 +230,7 @@ export function setupKeys({
     fs.chmodSync(file, 0o600)
     where = file
     note =
-      'no keyring found: the key is a 0600 file, weaker than a keyring (any process running as you can read it; the agent guard denies agents)'
+      'no keyring found: the key is a 0600 file, weaker than a keyring (any process running as you can read it)'
   }
   fs.mkdirSync(path.dirname(pub), { recursive: true })
   fs.writeFileSync(pub, publicPem, { mode: 0o644 })

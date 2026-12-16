@@ -22,8 +22,9 @@ conflict. The repo's `AGENTS.md` (if any) applies throughout.
 ## Loadout
 
 You start on the loadout your brief names (your first line says which). If you need a skill, MCP server, plugin or
-the browser it doesn't give you, ask the coordinator to restart you on a wider one. Never widen it yourself: no
-`claude --settings`, no edits to `.fleet/loadout.json` or any loadout or settings file.
+the browser it doesn't give you, add it yourself: `loadout list --brief` names the layer, `loadout add <layer>`
+restarts you in place with it and your conversation (#441). Then end your turn. No `claude --settings` and no edits
+to `.fleet/loadout.json` or any loadout or settings file for this.
 
 ## Running things
 

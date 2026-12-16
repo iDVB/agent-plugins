@@ -37,12 +37,12 @@ any of its panes brings you back with your loadout and name once your session ha
 - **Choose:** the smallest loadout that covers the brief; stack add-ons for extras rather than picking a wider
   one: front-end testing `+browser` (claude-in-chrome), a security review `+security`. Write it in the brief
   (`Loadout: dev+browser`) so park and unpark can restart the agent on it.
-- **Missing a capability:** the agent asks you (its role line says so). Restart it on a wider loadout with the
-  same name and brief; an agent never widens its own loadout or edits a loadout file.
-- **The coordinator lacks it:** loadouts are a context budget, not a permission boundary. When you need a skill,
-  MCP or plugin your own loadout leaves out, read `loadout list --brief` (each line says `when` to use it), start
-  a short-lived agent tab on the smallest loadout that has it, hand it the one task, read its report and close the
-  tab. Never refuse the task or ask the person to do it because your loadout lacks the tool.
+- **Any loadout:** start an agent on whatever loadout its task needs; there is no spawn list (#440).
+- **Missing a capability (#441):** loadouts are a context budget, not a permission boundary. Any agent, you
+  included, finds the layer with `loadout list --brief` (each line says `when` to use it) and runs
+  `loadout add <layer>`: inside Herdr the session ends its turn, exits and comes back in the same pane with the
+  same name on `<current>+<layer>`, its conversation kept (`--resume <session id>`). Never refuse the task or ask
+  the person to do it because a loadout lacks the tool. Nobody edits a loadout file for this.
 - **`exec`** compiles the loadout into one inline `--settings` (nothing written) and starts claude with
   `FLEET_LOADOUT`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR` set, so the agent's first line names its
   loadout and coordinator. `--role worker` replaces the old `FLEET_ROLE=worker` prefix. It refuses `--settings`,
@@ -63,7 +63,7 @@ pane has focus. Create the tab, read the id it prints, then pass that id as writ
   single quotes, so keep single quotes out of it (write session names bare or in double quotes).
 - **Fallback** when `pane run` can't be used: `herdr agent start <name> --kind claude --pane "$p"
 --timeout 20000 -- $(loadout compile <loadout> --role worker --name <name> --coordinator <you> --format shell)
---name <name> --model <model-id> --autocompact 200000 '<first prompt>'` (keep the `$(loadout compile …)` substitution: the guard denies `--settings` typed literally). It **times out** (it waits for an idle prompt
+--name <name> --model <model-id> --autocompact 200000 '<first prompt>'` (keep the `$(loadout compile …)` substitution). It **times out** (it waits for an idle prompt
   and the agent is already working) and leaves the Herdr name unset. Treat it as started when
   `herdr agent list` shows a `working` agent on `$p`, then `herdr agent rename "$p" <name>`. Last
   resort for an agent that takes no positional prompt: `herdr agent prompt <name> "<prompt>" --wait`

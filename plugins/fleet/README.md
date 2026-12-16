@@ -40,8 +40,7 @@ changed, it lists the running `claude`/`codex` sessions that started before it (
 keeps its version until a fresh start (a resumed one may not reload, #378).
 
 - **In an agent session** a pointer change (adding or removing a marketplace) needs the person's yes: without `--yes`
-  the run stops before changing anything (exit 3) and names the command; with `--yes` it runs, and the guard asks the
-  person once on every real `fleet-update` run (a dry run or help passes). One release, one yes per account.
+  the run stops before changing anything (exit 3) and names the command; with `--yes` it runs. One release, one yes per account.
 - **`--cleanup`** in an agent session without `--yes` skips guard records and prints their commands for the person in
   one block (with `--yes` they go too; the user-scope guard stays on); project-scope records live in a repo's committed settings and are only listed; a record whose folder is gone
   is left alone. A record is kept when there is no user-scope install to fall back on.
@@ -207,8 +206,7 @@ Then trust the plugin's hooks once in a Codex session with `/hooks` (Codex skips
 so trust again after **every** update: it trusts a plugin's hooks by a hash of the whole plugin, and until you do,
 the guard doesn't run in Codex and says nothing). `loadout doctor` shows whether Codex trusts the fleet plugins'
 hooks, and `loadout exec … -- codex` refuses to start (exit 3) while it doesn't; `--allow-untrusted-hooks` starts
-anyway. After each release: `codex plugin add` the plugins, open Codex and choose "Trust all and continue", then run
-`node plugins/guard/scripts/codex-live-check.mjs` (without `--bypass-hook-trust`) to see the hooks fire.
+anyway. After each release: `codex plugin add` the plugins, open Codex and choose "Trust all and continue".
 
 ## Harness support
 
@@ -348,6 +346,12 @@ that machine's accounts; token counts still work.
 A **loadout** is a named bundle of what a session loads: `plugins`, `skills`, `mcp` servers, text `hooks` and
 built-in `tools`, plus `browser`, `memory` and non-secret `env` selectors. Each session gets one resolved loadout at
 launch. Nothing is written to a settings file: on Claude Code the whole loadout goes in one inline `--settings` value.
+
+Loadouts save context; they are not a permission boundary. An agent that lacks a skill, MCP server or plugin runs
+`loadout add <layer>` (#441): inside Herdr a detached helper waits for its turn to end, types `/exit`, and starts
+`loadout exec <current>+<layer> -- claude --resume <session id> --name <name> '<what was added>'` in the same pane
+(`codex resume <id>` for Codex), so it carries on with its conversation. Outside Herdr it prints that command for the
+person. Coordinators start agents on any loadout.
 
 **Layers**, farthest first; the nearest layer wins, item by item:
 
@@ -491,28 +495,27 @@ stops the launch, so the launcher falls back to the plain shim.
 - **Items.** `plugins` by catalog name (`catalog.plugins.<name>` = `plugin@marketplace`), else the installed plugin
   of that name. `skills` by the exact listed name; `=name-only`, `=user-invocable-only` or `=off` set the mode.
   `mcp` by catalog name: `{ "match": { "serverUrl": "https://…/*" } }` (an existing server; add `"connector": true`
-  for a claude.ai connector; `FLEET_MCP` takes its real server name from the inventory, matching the catalog name
+  for a claude.ai connector; `loadout doctor` lists its real server name from the inventory, matching the catalog name
   without case or punctuation against `claude.ai <Name>` or the server name, so set `"server"` or `match.name` only
   when they don't match; `loadout doctor` says which), `{ "mcpJson": "<name in .mcp.json>" }`, or `{ "bundle": "<name>" }` (a server on the
   `portal.url` gateway). `hooks` are the text ids of the hook gate above. `tools` are built-in tool names; the base
   turns `*` on and trims the rarely used ones. Names may end in `*`.
 - **Definitions** take `describe`, `when`, `cost` (shown in `loadout list --brief`), `extends`, `add`, `trim`,
-  `browser`, `memory` (`shared`, `off` or a folder), `env`, `rules.exclude` (CLAUDE.md globs), `spawn` (which
-  loadouts a session on it may start), `zones` (the guard zones a session on it holds, #258; each loadout in the
-  `extends` chain and each `+add-on` adds its own, so `dev+mail` holds `mail`; zones themselves are top-level `zones`
-  in the repo or user config, see the guard README) and `asks.from` (who may ask it through `fleet-msg ask`: `coordinator`, `*` or
-  loadout names; default `coordinator`, meaning the asked agent's own coordinator).
+  `browser`, `memory` (`shared`, `off` or a folder), `env`, `rules.exclude` (CLAUDE.md globs) and `asks.from` (who may ask it through `fleet-msg ask`: `coordinator`, `*` or
+  loadout names; default `coordinator`, meaning the asked agent's own coordinator). `spawn` and `zones` are still
+  accepted and limit nothing since 0.41 (#440): loadouts save context, they are not a boundary.
 - **`env`** carries selectors only: names ending in `TOKEN`, `KEY`, `SECRET`, `PASSWORD` and the like are refused.
 
 ```bash
 loadout now [--harness claude|codex]                          # this session: its loadout and how chosen, role, coordinator, add-ons, what stacks on it, edits since launch (/fleet:loadout now)
 loadout show [dev+browser] [--role worker] [--why] [--json]   # resolved loadout; --why names the layer per item, the always-on built-ins and user-layer skills not in this tree
-loadout list --brief                                          # one line per loadout, for coordinators
-loadout doctor                                                # config errors, names that match nothing, each loadout's FLEET_MCP, the Claude config dir in use
+loadout list --brief                                          # one line per loadout, for any agent
+loadout doctor                                                # config errors, names that match nothing, each loadout's MCP servers, the Claude config dir in use
 loadout inventory [--refresh]                                 # what this path can load (cached in .fleet/cache/)
 loadout check [--ci]                                          # doctor as a gate: exit 1 on errors or names matching nothing
 loadout compile [name] [--format json|shell|settings]         # the launch args, nothing written
 loadout exec [name] [--role worker] [--coordinator c] -- claude --name <agent> …   # compile and start
+loadout add <layer>                                           # restart this session in place on <current>+<layer>, conversation kept (Herdr; #441)
 loadout measure [name…] [--real]                              # /context composition; --real one Haiku turn
 loadout measure --report [name…]                              # before/after per loadout from the metrics log
 loadout setup <shell|status|write|off> [--yes]               # the portable claude() rc line (/fleet:loadout)
@@ -548,9 +551,7 @@ installed plugin it changes (below), `skillOverrides` for every skill not added,
 `${VAR:-default}` and `${VAR-default}` expand as in the shell, and a server still holding an unset variable stays
 blocked: `loadout doctor` names it and the variable, #360),
 `disableClaudeAiConnectors` unless a catalog entry is a `connector`, and `env`: `FLEET_LOADOUT`,
-`FLEET_LOADOUT_HOOKS`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR`, `FLEET_SPAWN`, `FLEET_ZONES` (the
-zones it holds; empty holds none), `FLEET_MCP` (the MCP server names, in tool-name form, the guard lets it call; sent
-only with an inventory, so not for Codex or Antigravity) and the layers' selectors. It never
+`FLEET_LOADOUT_HOOKS`, `FLEET_ROLE`, `FLEET_AGENT_NAME`, `FLEET_COORDINATOR` and the layers' selectors. It never
 emits `disableAllHooks`, `--bare`, `--safe-mode`, `--setting-sources`, `--strict-mcp-config` or a permission mode,
 and `exec` refuses those flags (and `--settings`) from the caller. A skill that teaches a tool stays on while its
 tool does (`workflow-authoring` with `Workflow`). Skills inside a plugin follow their plugin; `skillOverrides` can't
@@ -583,7 +584,7 @@ servers (a catalog entry matches a server by `codex: "<name>"`, its key, `mcpJso
 a portal bundle becomes a `url` server). The inventory comes from `codex debug prompt-input` (free, no model call),
 `codex mcp list --json` (names and transports only) and `config.toml`. `loadout sync codex [loadout…]` compiles
 them from the base, user and repo layers and prints each file with its content; only `--write` writes, and the
-person runs it (the guard denies agent writes there). It names `fleet-*` files no loadout here owns and leaves them.
+person runs it. It names `fleet-*` files no loadout here owns and leaves them.
 `exec -- codex` starts `codex --profile fleet-<main>` when the file holds exactly what sync would write now, plus
 `-c` overrides for add-ons, tree and session patches (inline-table forms; the dotted `plugins."x@y".enabled` form is
 silently ignored by Codex); otherwise it passes the whole loadout as `-c` and warns. Codex ignores a missing profile

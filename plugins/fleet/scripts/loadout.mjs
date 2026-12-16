@@ -12,6 +12,8 @@
  *   loadout compile [name] [--format json|shell|settings] [--name agent] [--coordinator c]
  *   loadout exec [name] [--role R] [--name agent] [--coordinator c] [--allow-untrusted-hooks] -- <claude|codex|agy> [args…]
  *                                          on Codex, refuses (exit 3) while Codex doesn't trust the fleet plugins' hooks
+ *   loadout add <layer>                    restart this session in place on <current>+<layer>, conversation kept (#441;
+ *                                          loadout-add.mjs)
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
  *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
@@ -24,7 +26,8 @@
  * except `sync codex --write`, which the person runs.
  */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { checkLines, connectorErrors, usedPlugins } from './loadout-check.mjs'
@@ -32,6 +35,7 @@ import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
 import { launchDrops } from './loadout-drops.mjs'
+import { detach, herdrDefault, paneAgentName, paneInfo, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
 import { nowLines } from './loadout-now.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
@@ -95,8 +99,6 @@ export function showText(r, { why = false, inv = null } = {}) {
   lines.push(`browser: ${r.browser.value ? 'on' : 'off'}${why ? ` (${r.browser.by})` : ''} · memory: ${r.memory.value}${why ? ` (${r.memory.by})` : ''}`)
   const env = Object.entries(r.env)
   if (env.length) lines.push(`env: ${env.map(([k, v]) => `${k}=${v.value}${why ? ` (${v.by})` : ''}`).join(', ')}`)
-  if (r.spawn.length) lines.push(`may start: ${r.spawn.join(', ')}`)
-  if (r.zones?.length) lines.push(`zones: ${r.zones.join(', ')}`)
   if (why && r.account) lines.push(accountLine(r.account))
   const always = why ? alwaysOnLine(inv) : null
   if (always) lines.push(always)
@@ -155,11 +157,6 @@ export function doctorConfig(loaded, { mcpJson = null } = {}) {
     for (const [role, n] of Object.entries(l.roles ?? {}))
       for (const part of String(n).split('+').filter(Boolean)) if (!known(part)) errors.add(`${layer}.roles.${role}: unknown loadout "${part}"`)
   }
-  for (const [name, { def }] of loaded.defs)
-    for (const s of def.spawn ?? []) if (!known(s)) warnings.add(`loadout ${name}: spawn names unknown loadout "${s}"`)
-  for (const [name, { def }] of loaded.defs)
-    for (const z of Array.isArray(def.zones) ? def.zones : [])
-      if (loaded.zoneNames && !loaded.zoneNames.has(z)) warnings.add(`loadout ${name}: zone "${z}" is not defined (top-level \`zones\` in the repo or user config), so it guards nothing`)
   // Resolve every loadout once: errors and warnings in any of them show up here.
   for (const n of names) {
     const r = resolveLoadout(loaded, { loadout: n, literal: true })
@@ -324,6 +321,50 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
   return spawn(rest[0], [...c.args, ...rest.slice(1)], { ...process.env, ...c.env })
 }
 
+// ---------- add (#441) ----------
+
+/**
+ * `loadout add <layer>`: restart this session in place on `<current>+<layer>`, conversation kept (loadout-add.mjs).
+ * ctx: { env, herdr(args) → stdout, detach(planFile, env), writePlan(plan) → file }.
+ */
+COMMANDS.add = ({ opts, ctx }) => {
+  const env = ctx.env ?? process.env
+  const layer = opts.loadout
+  if (!layer || layer.includes('+')) throw new Error('usage: loadout add <layer> (one layer; `loadout list --brief` names them)')
+  const current = env.FLEET_LOADOUT || 'base'
+  const r = resolveLoadout(loadLayers(ctx), { loadout: `${current}+${layer}`, role: env.FLEET_ROLE, add: [], trim: [] })
+  if (r.errors.length) {
+    for (const e of r.errors) ctx.err(`loadout: error: ${e}`)
+    return 1
+  }
+  if (current.split('+').includes(layer)) {
+    ctx.out(`${layer} is already in this session's loadout (${current}); nothing to add.`)
+    return 0
+  }
+  const herdr = ctx.herdr ?? herdrDefault
+  const pane = env.HERDR_PANE_ID || null
+  const session = sessionOfEnv(env)
+  const id = session.id ?? (pane ? (paneInfo(pane, herdr)?.agent_session?.value ?? null) : null)
+  const name = env.FLEET_AGENT_NAME || (pane ? paneAgentName(pane, herdr) : null)
+  if (!id) throw new Error("can't tell this session's id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID unset), so it can't be resumed; ask the person to restart you")
+  const p = planAdd({ current, layer, id, harness: session.harness, name, role: env.FLEET_ROLE || null, coordinator: env.FLEET_COORDINATOR || null, bin: ctx.bin })
+  if (!pane) {
+    ctx.out(`Not inside Herdr, so this session can't restart itself. Ask the person to exit this session and run:\n  ${p.command}`)
+    return 3
+  }
+  const file = (ctx.writePlan ?? writePlanFile)({ pane, command: p.command, loadout: p.loadout })
+  ;(ctx.detach ?? detach)(file, env)
+  ctx.out(`Restarting on ${p.loadout} when this turn ends: the session exits and comes back in this pane${name ? ` as ${name}` : ''} with the conversation kept. End your turn now; the first prompt after the restart says what was added.`)
+  return 0
+}
+
+function writePlanFile(plan) {
+  const dir = mkdtempSync(join(tmpdir(), 'loadout-add-'))
+  const file = join(dir, 'plan.json')
+  writeFileSync(file, JSON.stringify(plan))
+  return file
+}
+
 // ---------- inventory / measure ----------
 
 COMMANDS.inventory = ({ opts, ctx }) => {
@@ -451,8 +492,7 @@ COMMANDS.sync = ({ opts, positional, ctx }) => {
 COMMANDS.setup = setup
 
 /**
- * The MCP server names each loadout sends the guard (`FLEET_MCP`, #258), and the catalog `match` entries no inventory
- * server matches: FLEET_MCP then holds a guessed name, and the guard would deny the real server's tools.
+ * The MCP server names each loadout loads (a note per loadout), and plugin servers the allow-list can't carry (#360).
  */
 export function doctorMcp(loaded, inv, { mcpJson = null, env = process.env } = {}) {
   const warnings = []
@@ -464,7 +504,7 @@ export function doctorMcp(loaded, inv, { mcpJson = null, env = process.env } = {
     const r = resolveLoadout(loaded, { loadout: n, literal: true })
     if (r.errors.length) continue
     const c = compileClaude(r, inv, { mcpJson, env })
-    const list = (c.env.FLEET_MCP ?? '').split(',').filter(Boolean)
+    const list = c.mcpServers ?? []
     // a plugin server the allow-list can't carry (#360): its tools are listed, but the session never starts it
     for (const w of c.warnings) {
       const m = /^mcp (plugin:[^:]+:\S+): (.+); it stays blocked$/.exec(w)
@@ -486,7 +526,7 @@ export function doctorMcp(loaded, inv, { mcpJson = null, env = process.env } = {
   const unlisted = inv.mcp.filter((m) => m.source !== 'plugin' && !String(m.name).startsWith('plugin:') && !listed.has(toolForm(m.name))).map((m) => m.name)
   for (const [name, { names, loadouts }] of misses)
     warnings.push(
-      `mcp "${name}" (${loadouts.join(', ')}): no server on this path matches it, so FLEET_MCP guesses "${names.join(', ')}" and the guard may deny its tools; set "server" (or match.name) in its catalog entry to the real name${unlisted.length ? ` (servers no loadout lists: ${unlisted.join(', ')})` : ''}`,
+      `mcp "${name}" (${loadouts.join(', ')}): no server on this path matches it (guessed: ${names.join(', ')}); set "server" (or match.name) in its catalog entry to the real name${unlisted.length ? ` (servers no loadout lists: ${unlisted.join(', ')})` : ''}`,
     )
   for (const [name, { why, loadouts }] of blocked)
     warnings.push(`mcp ${name} (${loadouts.join(', ')}): blocked, ${why}; sessions launched with a loadout won't start it (set the variable, or give it a default: \${VAR:-value})`)

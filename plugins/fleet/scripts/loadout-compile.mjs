@@ -115,7 +115,7 @@ export function inventoryServer(key, entry, inv) {
 export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData']
 
 /**
- * The tool-name server names (`mcp__<server>__…`) of one catalog entry, for FLEET_MCP: a `match` entry's real inventory
+ * The tool-name server names (`mcp__<server>__…`) of one catalog entry (doctor lists them): a `match` entry's real inventory
  * server first, else `server`, else `mcpJson` or the key (`claude_ai_<key>` for a connector).
  */
 export function catalogServerNames(key, entry, inv) {
@@ -151,10 +151,6 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   // env: the gate variables (#236) and the layers' selectors
   const hooksOn = r.items.hooks.filter((h) => h.on).map((h) => h.name)
   const out = { FLEET_LOADOUT: r.name, FLEET_LOADOUT_HOOKS: hooksOn.includes('*') ? '*' : hooksOn.join(',') }
-  // the loadouts this session may start (`*`: any); the guard checks `loadout exec <l>` against it (#240)
-  out.FLEET_SPAWN = (r.spawn ?? []).includes('*') ? '*' : (r.spawn ?? []).join(',')
-  // the zones this session holds (#258); empty holds none, and the guard denies every zone's paths and servers
-  out.FLEET_ZONES = (r.zones ?? []).join(',')
   // the launch record `loadout now` reads (#383): which layer chose the loadout, what it resolved to, the launch flags
   out.FLEET_LOADOUT_BY = r.chosenBy
   out.FLEET_LOADOUT_SIG = loadoutSig(r)
@@ -254,7 +250,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   const allow = []
   const bundles = {}
   let connector = false
-  // the server names the guard sees in tool names (mcp__<server>__<tool>), for FLEET_MCP (#258)
+  // the server names in tool names (mcp__<server>__<tool>), for doctor's per-loadout list
   const servers = new Set()
   const push = (e) => e && !allow.some((a) => JSON.stringify(a) === JSON.stringify(e)) && allow.push(e)
   for (const item of r.items.mcp) {
@@ -301,12 +297,9 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
     }
   }
   settings.allowedMcpServers = allow
-  // FLEET_MCP: the guard denies any other server's tools. Only with an inventory (Claude Code): without one the plugin
-  // servers are unknown, so Codex and env-only launches leave the guard's MCP check off
   if (r.browser.value) servers.add('claude-in-chrome')
   // the Artifact tools reach the model as the built-in server's tools (mcp__claude-artifacts__publish, …) (#436)
   if (ARTIFACT_TOOLS.some((t) => itemState(r, 'tools', t).on)) servers.add('claude-artifacts')
-  if (inv !== EMPTY_INV) out.FLEET_MCP = [...servers].sort().join(',')
   if (!connector) settings.disableClaudeAiConnectors = true
 
   // memory and rules
@@ -318,7 +311,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   const merged = extraSettings ? mergeExtraSettings(settings, extraSettings.value, extraSettings.file, warnings) : settings
   const args = ['--settings', JSON.stringify(merged), r.browser.value ? '--chrome' : '--no-chrome']
   if (Object.keys(bundles).length) args.push('--mcp-config', JSON.stringify({ mcpServers: bundles }))
-  return { settings: merged, args, env: out, warnings, errors }
+  return { settings: merged, args, env: out, warnings, errors, mcpServers: [...servers].sort() }
 }
 
 /**

@@ -28,7 +28,10 @@ describe('plugin skills switched off by a loadout (#228)', () => {
     })
     assert.equal(r.stdout.trim(), "Fleet: fleet:board is off in this repo; use the repo's own skill for that instead.")
     const both = spawnSync('node', [GATE], { encoding: 'utf8', env: env({ FLEET_LOADOUT: 'base', FLEET_AGENT_NAME: 'a1', FLEET_SKILLS_OFF: 'fleet:board' }) })
-    assert.deepEqual(both.stdout.trim().split('\n').map((l) => l.slice(0, 20)), ['Fleet: you are a1, l', 'Fleet: fleet:board i'])
+    const lines = both.stdout.trim().split('\n')
+    assert.equal(lines.length, 4, both.stdout) // the three-line role line (#441), then the skills-off line
+    assert.equal(lines[0].slice(0, 20), 'Fleet: you are a1, l')
+    assert.equal(lines[3].slice(0, 20), 'Fleet: fleet:board i')
   })
 
   it('bin/board refuses when fleet:board is off and runs otherwise', () => {

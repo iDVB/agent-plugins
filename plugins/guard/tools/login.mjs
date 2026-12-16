@@ -12,7 +12,7 @@
  *     lib/app-tokens.mjs for the config.
  *   - READ/WRITE service tokens for <project>/<devConfig> and each of those app dev configs, each installed at
  *     its write scope inside this checkout's git dir (lib/doppler-session.mjs), so `secret set|create|delete`
- *     can write dev configs (after the agent guard's yes/no) while plain `doppler` here stays read-only.
+ *     can write dev configs while plain `doppler` here stays read-only.
  *     Skip with --no-write-tokens. Prod is never written with a stored token: those writes log in per write.
  *   - a repo with a Doppler project per service (`doppler.projects`, no repo-wide dev config needed): one
  *     READ-ONLY token per listed project/config, at that pair's `path` folder or at a read scope in this checkout's

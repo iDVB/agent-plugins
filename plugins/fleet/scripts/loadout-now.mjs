@@ -5,7 +5,7 @@
  *
  * The launch record is the env `loadout exec` sets (loadout-compile.mjs): FLEET_LOADOUT (the name), FLEET_LOADOUT_BY
  * (which layer chose it), FLEET_LOADOUT_SIG (a fingerprint of what it resolved to), FLEET_LOADOUT_ADD/TRIM (launch
- * flags), FLEET_ROLE, FLEET_AGENT_NAME, FLEET_COORDINATOR, FLEET_ZONES, FLEET_SPAWN.
+ * flags), FLEET_ROLE, FLEET_AGENT_NAME, FLEET_COORDINATOR.
  */
 import { join } from 'node:path'
 
@@ -173,7 +173,5 @@ function stackLines(loaded, r, { role, coordinator, harness, bin, lines }) {
     return
   }
   lines.push('can stack on it (one line each):', ...others.map((l) => `  +${l}`))
-  lines.push(
-    `start fresh with one added: ${startCommand(`${r.name}+<loadout>`, { role, coordinator, harness, bin })}`,
-  )
+  lines.push(`add one to this session, conversation kept: ${bin ?? join(FLEET_ROOT, 'bin', 'loadout')} add <loadout> (#441)`)
 }

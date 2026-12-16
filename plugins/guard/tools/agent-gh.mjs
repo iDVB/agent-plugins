@@ -33,7 +33,7 @@
  * and ssh key are not used either.
  *
  * When the App or its key can't be read this exits 3, "not set up yet". It never falls back to the human's
- * login (that would defeat it): agents then use plain gh/git, which the agent guard still covers.
+ * login (that would defeat it): agents then use plain gh/git.
  */
 import { createSign } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
@@ -78,7 +78,7 @@ function notSetUp(app, detail) {
   const where = app ? `Doppler ${app.project}/${app.config}` : 'Doppler'
   die(
     `${app ? `the ${app.name} GitHub App` : 'the agent GitHub App'} is not set up yet (${detail}).\n` +
-      '  Until it is: use plain gh/git for reads, PRs and feature-branch pushes (the agent guard still covers approve/merge/main/settings).\n' +
+      '  Until it is: use plain gh/git for reads, PRs and feature-branch pushes.\n' +
       `  Human setup: ${app?.docs ? `${app.docs}; ` : ''}fleet.config.json github.agentApp names the App, ${where} holds its key,\n` +
       '  then `agent-gh setup` in your own terminal installs the read-only token on this laptop.',
     3,

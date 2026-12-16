@@ -4,8 +4,8 @@ Loadouts are allowlists: the compiler turns off whatever the resolved loadout do
 entry; `never` is a hard block for when the person asks for one. Layer rules and the patch grammar: the fleet
 README, § Loadouts.
 
-You draft every file; the person copies it in. The guard denies agents writes to `fleet.config.json`, settings
-files (`.claude/settings*.json`), `~/.claude.json` and `~/.config/**`: on a denial, stop; never try another route.
+You draft every file; the person copies it in. `fleet.config.json`, settings files
+(`.claude/settings*.json`), `~/.claude.json` and `~/.config/**` are the person's: never write them yourself.
 
 | Group | Repo item | Personal item |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ raw ids: add `catalog.plugins.<name>` / `catalog.mcp.<name>` (`{ "mcpJson": "<se
 2. Draft `.fleet/diet/fleet.config.draft.json`: a copy of the repo's file with only `loadouts` changed (edit the text;
    don't re-serialize the rest). Same as `.fleet/diet/user-config.draft.json` for `~/.config/fleet/config.json` if
    `always`, `catalog` or `never` change, and one `.fleet/diet/<name>.json` per personal add-on. Never name a draft
-   after the real file (`fleet.config.json`, `.config/fleet/config.json`): the guard refuses those, and fleet reads a
+   after the real file (`fleet.config.json`, `.config/fleet/config.json`): fleet reads a
    `fleet.config.json` it finds above the working folder as live config. Never touch this plugin's `loadouts/` folder
    (it ships data-free).
 3. Show `git diff --no-index <current> <draft>` for each changed file, then hand the person one block to run:

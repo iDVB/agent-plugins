@@ -140,9 +140,9 @@ still arrives as a `REPLY` on the next poll).
 
 **Trust:** the watch reports a pane line only when its signature over `{n, text, ts, nonce}` verifies with the
 pinned public key, its nonce is new and it is under 10 minutes old; anything else is `UNTRUSTED PANE REPLY #n`,
-without its text, and is **not acted on**. The agent guard denies agents `board reply-setup`, reading the key
-(Keychain, keyring, key file) and writing the public key. That is policy, not a sandbox: any process running as the
-person could still read the Keychain item or type into the pane, so the guard is what keeps agents out.
+without its text, and is **not acted on**. Agents never run `board reply-setup`, read the key
+(Keychain, keyring, key file) or write the public key. That is a rule, not a sandbox: the guard no longer polices it
+(#440), and any process running as the person could read the Keychain item or type into the pane.
 
 ## Turn it off (`/board off`)
 

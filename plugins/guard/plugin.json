@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "guard",
-  "version": "0.19.1",
-  "description": "Guard rails for coding agents: secret guard (blocks value-printing commands, redacts tool output), agent guard (merges, approvals and workflow dispatches wait for the person; denies settings, credential-store and clipboard access), Cloudflare MCP guard, the Doppler skill and tools. Claude Code reads .claude-plugin/plugin.json; Codex reads this file.",
+  "version": "0.20.0",
+  "description": "A helper for coding agents, not a security boundary: asks before a merge into main and before deleting a GitHub repo or changing its visibility (never denies), redacts secret values in tool output, the Doppler skill, and the secret, agent-gh and cred-audit tools. Claude Code reads .claude-plugin/plugin.json; Codex reads this file.",
   "license": "MIT",
   "extensions": {
     "com.openai": {

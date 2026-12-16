@@ -1,15 +1,9 @@
 {
-  "description": "guard for Codex: secret guard and agent guard (self-test, block value-printing commands, block merges, approvals and workflow dispatches for the person to run (Codex has no ask), deny a command that can print a secret with its output-filtered form to run instead (Codex can't rewrite a shell call), deny settings/credential/clipboard access, check apply_patch writes, redact shell and MCP output by blocking it with the redacted text), Cloudflare MCP guard (cloudflare pack), Doppler hint at session start. Claude Code uses hooks.json.",
+  "description": "guard for Codex: before merging a PR into main or deleting a repo or changing its visibility, sends the agent to the person (Codex has no yes/no hook answer); redacts secret values in shell and MCP output (withholds the result and hands back the redacted text); Doppler hint at session start. Claude Code uses hooks.json.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"$PLUGIN_ROOT/secret-guard/selftest.sh\" --harness codex",
-            "timeout": 20,
-            "statusMessage": "guard: self-test"
-          },
           {
             "type": "command",
             "command": "node \"$PLUGIN_ROOT/scripts/doppler-context.mjs\"; exit 0",
@@ -21,24 +15,13 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|exec_command|shell|local_shell|unified_exec|write_stdin|apply_patch|Edit|Write|mcp__.*",
+        "matcher": "Bash|exec_command|shell|local_shell|unified_exec|mcp__.*[Gg]it[Hh]ub.*",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$PLUGIN_ROOT/secret-guard/pretooluse.mjs\" --harness codex",
-            "timeout": 15,
-            "statusMessage": "guard: secret and agent guard"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__.*[Cc]loudflare.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$PLUGIN_ROOT/scripts/cloudflare-mcp-guard.mjs\" --harness codex",
-            "timeout": 5,
-            "statusMessage": "guard: Cloudflare MCP guard"
+            "command": "node \"$PLUGIN_ROOT/secret-guard/pretooluse.mjs\" --harness codex; exit 0",
+            "timeout": 10,
+            "statusMessage": "guard: merge and repo asks"
           }
         ]
       }
@@ -49,8 +32,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$PLUGIN_ROOT/secret-guard/posttooluse.mjs\" --harness codex",
-            "timeout": 15,
+            "command": "node \"$PLUGIN_ROOT/secret-guard/posttooluse.mjs\" --harness codex; exit 0",
+            "timeout": 10,
             "statusMessage": "guard: secret output check"
           }
         ]

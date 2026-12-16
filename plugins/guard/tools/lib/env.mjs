@@ -39,8 +39,7 @@ export function isInteractiveHuman(env = process.env) {
 }
 
 /**
- * GitHub Actions, and not an agent harness. `CI=true` alone does not count (anyone can set it), and the
- * agent guard refuses GITHUB_ACTIONS/GITHUB_* assignments on an agent's command line.
+ * GitHub Actions, and not an agent harness. `CI=true` alone does not count (anyone can set it).
  */
 export const isCI = (env = process.env) => env.GITHUB_ACTIONS === 'true' && agentEnvVar(env) === null
 

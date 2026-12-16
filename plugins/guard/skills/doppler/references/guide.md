@@ -30,8 +30,8 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
 ## Never see a value
 
 - **Never read, print, copy or paste a secret value.** No `doppler secrets get --plain`, `doppler secrets download`,
-  `doppler secrets` (it prints a value table), `echo $TOKEN`, `env`, or reading a `.env` file. The guard blocks most
-  of these; don't look for another spelling.
+  `doppler secrets` (it prints a value table), `echo $TOKEN`, `env`, or reading a `.env` file. The guard only
+  redacts values it recognises in tool output after the fact; it doesn't stop these, you do.
 - Check a secret exists by name only: the helper's `ls` / `check` if it has them, else
   `doppler secrets --only-names`.
 - Commands that need secrets run **under `doppler run`**, so the values go to that child process only:
@@ -43,14 +43,13 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
 ## Dev, never prod
 
 - Agents use **dev configs only** (`devConfigs`). Prod configs (`prodConfigs`) are the person's: never name one in a
-  `doppler` or helper command, never set `DOPPLER_CONFIG` to one, never set `STAGE=prod`. The guard denies these.
+  `doppler` or helper command, never set `DOPPLER_CONFIG` to one, never set `STAGE=prod`.
   Need something from prod? Ask the person. The one exception is a **write through this plugin's `secret`** (below):
-  the person says yes to the guard's prompt, then approves a temporary login in the browser.
+  the person approves a temporary login in the browser.
 - Dev holds dev-grade values only: nothing copied from prod, and no references to a prod config
   (`${project.prd.NAME}`).
-- **`doppler.yaml` pointing at prod.** The guard's doppler pack turns on with any `doppler.yaml` and has no
-  opt-out and no prod allowance: config only ever adds protection, and agents never read prod. When the root
-  `doppler.yaml` names a prod config, a plain `doppler run` reads prod and every agent read of it is denied. The fix
+- **`doppler.yaml` pointing at prod.** Agents never read prod. When the root `doppler.yaml` names a prod config,
+  a plain `doppler run` reads prod. The fix
   is the repo's: point the root `doppler.yaml` at a dev config (`setup: { project: <p>, config: dev }`), so prod is
   always an explicit `--config prd` that the person runs (in Claude Code, `! <cmd>`); docs that show prod commands
   say so. Until it is changed, agents pass `--config <dev config>` on every Doppler or helper command and tell the
@@ -59,7 +58,7 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
 ## Logins: service tokens per checkout, never a user login
 
 - **Never run `doppler login`** or `doppler setup` at the root: a user login can read prod, and the global login may
-  belong to a different account. The guard denies `doppler login`.
+  belong to a different account.
 - Each checkout or worktree gets **read-only service tokens** from the person, once: they run `loginCommand` (or make
   a service token in the dashboard) in their own terminal. This plugin's `secret login` also installs a **read/write**
   token per dev config at a scope inside the checkout's git dir; only `secret set|create|delete|import` use it.
@@ -75,8 +74,7 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
   Without a helper, ask the person to paste it into the Doppler dashboard themselves. Never run `pbpaste` and never
   hand them a `pbpaste | doppler …` command.
 - **Writes with this plugin's `secret`** (`set NAME --from-clipboard`, `create NAME --generate kek|token`,
-  `delete NAME`, `create-project NAME [--configs dev,prd]`): the guard asks the person once per write; run it
-  yourself after that, don't hand it over.
+  `delete NAME`, `create-project NAME [--configs dev,prd]`): run it yourself, don't hand it over.
   - A dev config writes with the checkout's read/write token. "No read/write token": the person runs `secret login`.
   - A prod/platform config (`--project P --config prd`) and `create-project` run a **temporary Doppler login**: the
     browser opens, the person approves it, the write happens, the login is revoked (also on error or Ctrl-C). Nothing
@@ -90,8 +88,8 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
   stdin, each read back and fingerprint-checked; it prints only NAME, length and fingerprint. Existing names are
   skipped (`--overwrite` replaces them); `--dry-run` shows what it would set. Dev configs only: prod is refused (use
   `set` per name). Don't `cat` the file first: the import is how you move it without seeing it.
-- Never put a value on a command line (`doppler secrets set NAME value`, `NAME=value`): the guard refuses it. Plain
-  `doppler secrets set NAME --silent` with the value on stdin asks first, like the helper.
+- Never put a value on a command line (`doppler secrets set NAME value`, `NAME=value`): the command text lands in the
+  transcript. Plain `doppler secrets set NAME --silent` takes the value on stdin, like the helper.
 - **References:** a value like `${other_project.config.NAME}` is a reference, not a copy; it follows the source when
   that rotates. Before deleting, renaming or moving a secret, check whether anything references it (the dashboard
   shows referrers); a copy would go stale on the next rotation, so publish with a reference instead.

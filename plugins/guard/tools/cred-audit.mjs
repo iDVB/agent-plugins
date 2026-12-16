@@ -20,7 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { loadPlatformContext } from '../secret-guard/lib/agent-guard.mjs'
+import { loadPlatformContext } from './lib/platform-context.mjs'
 import { dopplerSettings, repoSettings } from './lib/env.mjs'
 
 const HOME = homedir()
@@ -53,7 +53,7 @@ const platform = (() => {
 const d = dopplerSettings(settings)
 const workplace = d.workplace ?? platform?.dopplerWorkplace ?? null
 const context = loadPlatformContext(process.cwd())
-/** The prod Cloudflare account ids and prod state bucket URLs (guard config prod.* and platform.config.json). */
+/** The prod Cloudflare account ids and prod state bucket URLs (fleet.config.json prod.* and platform.config.json). */
 const prodLane = () => ({ ids: context.prodAccountIds.map((x) => x.toLowerCase()), buckets: context.prodPulumiBackends })
 const devAccountIds = () => context.devAccountIds.map((x) => x.toLowerCase())
 const bucketOf = (url) => (/^([a-z0-9]+:\/\/[^/?#]*)/i.exec(String(url))?.[1] ?? '').toLowerCase()
