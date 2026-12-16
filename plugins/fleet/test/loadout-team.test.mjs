@@ -68,3 +68,4 @@ test('install adds the marketplace once, then installs at user scope', () => {
   assert.deepEqual(calls, ['plugin marketplace add acme/plugins', 'plugin install acme-tools@acme --scope user', 'plugin install more@acme --scope user'])
   assert.ok(lines.every((l) => l.includes('installed at user scope')))
 })
+

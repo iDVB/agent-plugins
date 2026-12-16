@@ -23,9 +23,9 @@ describe('guard manifests', () => {
     assert.equal(entry?.version, claude.version, '.claude-plugin/marketplace.json guard version')
   })
 
-  it('the Codex manifest points at hooks/codex.json, which exists', () => {
-    assert.equal(codex.extensions?.['com.openai']?.hooks, './hooks/codex.json')
-    assert.ok(existsSync(join(GUARD, 'hooks', 'codex.json')))
+  it("the Codex manifest declares no hooks: guard's Codex hooks live in the codex-hooks plugin (#472)", () => {
+    assert.equal(codex.extensions?.['com.openai']?.hooks, undefined)
+    assert.ok(existsSync(join(ROOT, 'plugins', 'codex-hooks', 'hooks', 'codex.json')))
   })
 
   it('the Codex marketplace lists guard from its folder', () => {

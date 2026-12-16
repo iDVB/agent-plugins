@@ -105,7 +105,19 @@ export function codexInventory({ cwd = process.cwd(), home = codexHome(), run = 
     plugins: existsSync(cfg) ? parseCodexPlugins(readFileSync(cfg, 'utf8')) : [],
     skills: parseCodexSkills(pi.stdout || pi.stderr),
     mcp: mcp.status === 0 ? parseCodexMcp(mcp.stdout) : [],
+    configured: existsSync(cfg) ? configuredServers(readFileSync(cfg, 'utf8')) : null,
   }
+}
+
+/**
+ * MCP servers config.toml itself defines (`[mcp_servers.<name>]`). Codex also lists servers its plugins bring (such
+ * as codex_app); an override for one of those defines a server with no transport and Codex refuses to start, so a
+ * loadout only switches configured servers; a plugin's servers follow the plugin.
+ */
+export function configuredServers(toml) {
+  const out = new Set()
+  for (const m of String(toml).matchAll(/^\s*\[mcp_servers\.("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\]\s*$/gm)) out.add(m[1].startsWith('"') ? JSON.parse(m[1]) : m[1])
+  return [...out]
 }
 
 // ---------- compile ----------
@@ -160,7 +172,8 @@ export function codexState(r, inv, { env = process.env } = {}) {
   // MCP: configured servers on only when an added catalog entry names them; portal bundles added by URL
   const mcp = {}
   const onItems = r.items.mcp.filter((i) => i.on && !i.name.startsWith('plugin:'))
-  for (const s of inv.mcp) mcp[s.name] = { enabled: onItems.some((i) => entryMatches(i.name, r.catalog.mcp[i.name], s, env)) }
+  const switchable = inv.configured ? inv.mcp.filter((s) => inv.configured.includes(s.name)) : inv.mcp
+  for (const s of switchable) mcp[s.name] = { enabled: onItems.some((i) => entryMatches(i.name, r.catalog.mcp[i.name], s, env)) }
   for (const i of onItems) {
     const entry = r.catalog.mcp[i.name]
     if (!entry) warnings.push(`mcp "${i.name}" is in no catalog; left out`)

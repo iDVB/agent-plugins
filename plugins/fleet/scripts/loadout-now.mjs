@@ -147,7 +147,13 @@ export function nowLines(loaded, { env, show, harness = harnessOf(env), bin, mcp
     )
   }
   // The folder now picks another loadout (a `use` or `roles` edit since launch, or a different name given at launch).
-  if (!folder.errors.length && folder.name !== launchedName) {
+  // `loadout add <layer>` restarts on the folder's pick plus the add-on: that is no config change.
+  const launchedParts = String(launchedName).split('+')
+  const folderParts = String(folder.name).split('+')
+  const addedOnly = folder.name !== launchedName && folderParts.every((p) => launchedParts.includes(p))
+  if (!folder.errors.length && addedOnly)
+    lines.push(`this folder picks ${folder.name}; this session added ${launchedParts.filter((p) => !folderParts.includes(p)).join('+')} (loadout add)`)
+  else if (!folder.errors.length && folder.name !== launchedName) {
     out.folderDiffers = true
     if (env.FLEET_LOADOUT_BY === 'session')
       lines.push(

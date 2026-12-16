@@ -102,7 +102,10 @@ export function showText(r, { why = false, inv = null } = {}) {
     const on = r.items[kind].filter((i) => i.on)
     const off = r.items[kind].filter((i) => !i.on)
     const fmt = (i) => `${i.name}${i.mode && i.mode !== 'on' ? `=${i.mode}` : ''}${why ? ` (${i.by})` : ''}`
-    let text = on.map(fmt).join(', ') || '—'
+    const names = on.map(fmt)
+    // The browser switch brings the claude-in-chrome server; list it with the others so the MCP line is complete.
+    if (kind === 'mcp' && r.browser.value && !on.some((i) => i.name === 'claude-in-chrome')) names.push(`claude-in-chrome${why ? ' (browser: on)' : ''}`)
+    let text = names.join(', ') || '—'
     if (off.length && (why || on.some((i) => i.name.includes('*')))) text += `; off: ${off.map(fmt).join(', ')}`
     lines.push(`${kind}: ${text}`)
   }
@@ -225,7 +228,8 @@ COMMANDS.doctor = async ({ ctx }) => {
   const trust = trustFor(ctx)
   const { errors, warnings } = doctorConfig(loaded, { mcpJson: ctx.readMcpJson?.() ?? null })
   // A team repo (#395): user-layer items that name the repo's own things belong in the repo.
-  warnings.push(...teamWarnings(loaded, repoFacts(repoRootOf(loaded.files.repo))))
+  const facts = repoFacts(repoRootOf(loaded.files.repo))
+  warnings.push(...teamWarnings(loaded, facts))
   const extra = ctx.doctorInventory?.(loaded) ?? { errors: [], warnings: [], notes: [] }
   const lines = [
     `layers: ${['base', 'user', 'repo', 'tree'].map((l) => `${l} ${loaded.files[l] ? 'yes' : '—'}`).join(', ')}`,
@@ -742,7 +746,10 @@ export function doctorInventory(loaded, inv, { mcpJson = null } = {}) {
   const unSkills = own.filter((s) => !mentioned('skills', s))
   const viaCatalog = (p) => Object.entries(catalog.plugins).some(([n, id]) => id === p.id && mentioned('plugins', n))
   const unPlugins = [...plugins.values()].filter((p) => !mentioned('plugins', p.name) && !mentioned('plugins', p.id) && !viaCatalog(p))
-  const unServers = inv.mcp.filter((m) => m.source !== 'plugin' && m.status !== 'disabled' && !Object.values(catalog.mcp).some((e) => e?.match?.name === m.name || e?.mcpJson === m.name))
+  // A catalog entry that matches by URL or command (a connector such as Slack) is tied to its inventory server the way
+  // the compiler ties it (inventoryServer), not only by match.name or mcpJson.
+  const classified = new Set(Object.entries(catalog.mcp).map(([k, e]) => inventoryServer(k, e, inv)).filter(Boolean))
+  const unServers = inv.mcp.filter((m) => m.source !== 'plugin' && m.status !== 'disabled' && !classified.has(m.name) && !Object.values(catalog.mcp).some((e) => e?.match?.name === m.name || e?.mcpJson === m.name))
   if (unSkills.length) notes.push(`unclassified skills (off in every loadout until one adds them): ${unSkills.join(', ')}`)
   if (unPlugins.length) notes.push(`unclassified plugins (off unless added): ${unPlugins.map((p) => (pluginOrigin(p.id) === 'account-synced' ? `${p.id} (account-synced)` : p.id)).join(', ')}`)
   const always = alwaysOnLine(inv)

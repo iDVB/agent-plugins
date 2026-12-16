@@ -6,6 +6,7 @@ import { describe, it } from 'node:test'
 
 import {
   codexState,
+  configuredServers,
   compileCodexLaunch,
   overrideArgs,
   ownedCodexFlags,
@@ -244,5 +245,19 @@ describe('loadout sync codex / exec -- codex', () => {
     assert.equal(r.code, 0)
     assert.deepEqual(calls[0], [])
     assert.match(r.err, /codex is not installed.*not applied on codex; env only/)
+  })
+})
+
+describe('Codex servers a plugin brings (reported on 0.43.5)', () => {
+  it('reads the servers config.toml defines', () => {
+    const toml = '[mcp_servers.node_repl]\ncommand = "x"\n\n[mcp_servers.node_repl.env]\nA = "1"\n\n[mcp_servers."odd name"]\nurl = "u"\n'
+    assert.deepEqual(configuredServers(toml), ['node_repl', 'odd name'])
+  })
+  it('never overrides a server config.toml does not define (codex_app: "invalid transport")', () => {
+    const inv = { plugins: [], skills: [], mcp: [{ name: 'codex_app', command: ['x'] }, { name: 'node_repl', command: ['y'] }], configured: ['node_repl'] }
+    const r = { errors: [], items: { plugins: [], skills: [], mcp: [] }, catalog: { plugins: {}, mcp: {} } }
+    const st = codexState(r, inv)
+    assert.deepEqual(Object.keys(st.mcp), ['node_repl'])
+    assert.ok(!overrideArgs(st).join(' ').includes('codex_app'))
   })
 })

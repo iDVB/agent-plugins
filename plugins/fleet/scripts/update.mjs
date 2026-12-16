@@ -44,6 +44,8 @@ import { fileURLToPath } from 'node:url'
 import { isMain } from './lib/is-main.mjs'
 
 export const PLUGINS = ['fleet', 'guard', 'extras']
+/** Codex also gets codex-hooks: the three plugins' Codex hooks in one plugin that doesn't change per release (#472). */
+export const CODEX_PLUGINS = [...PLUGINS, 'codex-hooks']
 export const DEFAULT_SOURCE = 'iDVB/agent-plugins'
 const HERE = dirname(fileURLToPath(import.meta.url))
 
@@ -172,11 +174,11 @@ export function claudePluginSteps(state, market) {
   return PLUGINS.map((p) => (state.user[p] === undefined ? ['plugin', 'install', `${p}@${market}`, '--scope', 'user'] : ['plugin', 'update', `${p}@${market}`, '--scope', 'user']))
 }
 
-export function claudeCheck(state, { want, label }) {
+export function claudeCheck(state, { want, label, plugins = PLUGINS }) {
   const bad = []
   if (!state.present) bad.push(`${label}: the marketplace is not added`)
   else if ((state.ref ?? null) !== (want ?? null)) bad.push(`${label}: pointer is ${state.ref ?? 'the default branch'}, wanted ${want ?? 'the default branch'}`)
-  for (const p of PLUGINS) {
+  for (const p of plugins) {
     const offered = offeredVersion(state.root, p)
     if (state.user[p] === undefined) bad.push(`${label}: ${p} has no user-scope install`)
     else if (offered && state.user[p] !== offered) bad.push(`${label}: ${p} user-scope install is ${state.user[p]}, the marketplace has ${offered}`)
@@ -216,7 +218,7 @@ export function readCodex(home, market, root = null) {
   const sec = tomlSection(text, `marketplaces.${market}`)
   const present = Object.keys(sec).length > 0
   const user = {}
-  for (const p of PLUGINS) {
+  for (const p of CODEX_PLUGINS) {
     const enabled = new RegExp(`^\\s*\\[plugins\\."${p}@${market.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\]`, 'm').test(text)
     let versions = []
     try {
@@ -236,7 +238,7 @@ export function codexPointerSteps(state, { market, want, source }) {
   return { steps: [['plugin', 'marketplace', 'remove', market], add(state.source ?? source)], fresh: true }
 }
 
-export const codexPluginSteps = (market) => PLUGINS.map((p) => ['plugin', 'add', `${p}@${market}`])
+export const codexPluginSteps = (market) => CODEX_PLUGINS.map((p) => ['plugin', 'add', `${p}@${market}`])
 
 // ---------- running sessions ----------
 
@@ -373,7 +375,8 @@ export function update(o, ctx) {
         pointer: (s) => codexPointerSteps(s, { market, want: wantFor(s), source }),
         refresh: [['plugin', 'marketplace', 'upgrade', market]],
         plugins: () => codexPluginSteps(market),
-        check: (s, label, w) => claudeCheck(s, { want: w, label }),
+        list: CODEX_PLUGINS,
+        check: (s, label, w) => claudeCheck(s, { want: w, label, plugins: CODEX_PLUGINS }),
         exec: (args, cwd = NEUTRAL) => run('codex', args, { env, cwd }),
       })
   }
@@ -393,7 +396,8 @@ export function update(o, ctx) {
   for (const t of targets) {
     const before = t.read()
     const w = wantFor(before)
-    out(`${t.label}: pointer ${before.present ? ptr(before.ref) : 'marketplace not added'} → ${ptr(w)}; ${PLUGINS.map((p) => `${p} ${fmt(before.user[p])}`).join(', ')}`)
+    const list = t.list ?? PLUGINS
+    out(`${t.label}: pointer ${before.present ? ptr(before.ref) : 'marketplace not added'} → ${ptr(w)}; ${list.map((p) => `${p} ${fmt(before.user[p])}`).join(', ')}`)
     const { steps, fresh } = t.pointer(before)
     const bin = t.kind
     if (o.dryRun) {
@@ -420,11 +424,14 @@ export function update(o, ctx) {
       }
     }
     const after = t.read()
-    out(`  after: pointer ${after.present ? ptr(after.ref) : 'marketplace not added'}; ${PLUGINS.map((p) => `${p} ${fmt(after.user[p])}`).join(', ')}`)
+    out(`  after: pointer ${after.present ? ptr(after.ref) : 'marketplace not added'}; ${list.map((p) => `${p} ${fmt(after.user[p])}`).join(', ')}`)
     const bad = t.check(after, t.label, w)
     for (const b of bad) out(`  MISMATCH ${b}`)
     if (!ok || bad.length) failed = true
-    for (const p of PLUGINS) if (before.user[p] !== after.user[p]) changed.push(`${t.kind} ${p}`)
+    for (const p of list) if (before.user[p] !== after.user[p]) changed.push(`${t.kind} ${p}`)
+    // Codex trusts hooks by the plugin's contents: only codex-hooks carries them, so only its change needs a trust (#472).
+    if (t.kind === 'codex' && before.user['codex-hooks'] !== after.user['codex-hooks'])
+      out('  codex: the hooks plugin changed; open codex once and choose "Trust all and continue", then restart Codex sessions (until then Codex skips the guard)')
 
     if (o.cleanup && t.kind === 'claude') failed = cleanup(after, t, { out }) || failed
   }

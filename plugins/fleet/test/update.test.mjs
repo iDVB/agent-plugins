@@ -210,12 +210,12 @@ describe('fleet-update (Codex)', () => {
     const mroot = join(root, 'snap')
     const conf = join(home, 'config.toml')
     const write = (ref) =>
-      put(conf, `[marketplaces.${M}]\nsource_type = "git"\nsource = "https://example.com/o/r.git"\n${ref ? `ref = "${ref}"\n` : ''}\n${['fleet', 'guard', 'extras'].map((p) => `[plugins."${p}@${M}"]\nenabled = true\n`).join('\n')}`)
+      put(conf, `[marketplaces.${M}]\nsource_type = "git"\nsource = "https://example.com/o/r.git"\n${ref ? `ref = "${ref}"\n` : ''}\n${['fleet', 'guard', 'extras', 'codex-hooks'].map((p) => `[plugins."${p}@${M}"]\nenabled = true\n`).join('\n')}`)
     write(null)
-    for (const p of ['fleet', 'guard', 'extras']) mkdirSync(join(home, 'plugins', 'cache', M, p, '1.0.0'), { recursive: true })
+    for (const p of ['fleet', 'guard', 'extras', 'codex-hooks']) mkdirSync(join(home, 'plugins', 'cache', M, p, '1.0.0'), { recursive: true })
     const offer = (v) => {
-      for (const p of ['fleet', 'guard', 'extras']) put(join(mroot, 'plugins', p, 'plugin.json'), { name: p, version: v })
-      put(join(mroot, '.claude-plugin', 'marketplace.json'), { name: M, plugins: ['fleet', 'guard', 'extras'].map((name) => ({ name, source: `./plugins/${name}` })) })
+      for (const p of ['fleet', 'guard', 'extras', 'codex-hooks']) put(join(mroot, 'plugins', p, 'plugin.json'), { name: p, version: v })
+      put(join(mroot, '.claude-plugin', 'marketplace.json'), { name: M, plugins: ['fleet', 'guard', 'extras', 'codex-hooks'].map((name) => ({ name, source: `./plugins/${name}` })) })
     }
     offer('2.0.0')
     const calls = []
@@ -241,7 +241,7 @@ describe('fleet-update (Codex)', () => {
     calls.length = 0
     lines.length = 0
     assert.equal(update(parseArgs(['--codex-only']), ctx), 0, lines.join('\n'))
-    assert.deepEqual(calls, [`codex plugin marketplace remove ${M}`, `codex plugin marketplace add https://example.com/o/r.git`, `codex plugin marketplace upgrade ${M}`, ...['fleet', 'guard', 'extras'].map((p) => `codex plugin add ${p}@${M}`)])
+    assert.deepEqual(calls, [`codex plugin marketplace remove ${M}`, `codex plugin marketplace add https://example.com/o/r.git`, `codex plugin marketplace upgrade ${M}`, ...['fleet', 'guard', 'extras', 'codex-hooks'].map((p) => `codex plugin add ${p}@${M}`)])
     assert.equal(readCodex(home, M, mroot).user.fleet, '2.0.0')
   })
 

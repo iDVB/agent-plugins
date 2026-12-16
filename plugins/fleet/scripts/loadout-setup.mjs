@@ -13,15 +13,17 @@
  * Without --yes, write and off only show what they would change. The rc block sits between marker lines; an older
  * fleet `claude()` line (a hard-coded `…/plugins/fleet/bin/loadout exec` one) is replaced in place.
  */
+import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { installRepoPlugins, missingRepoPlugins, repoFacts, repoRootOf, teamWarnings } from './loadout-team.mjs'
-import { PLUGINS, claudeDir, codexDir, ownMarketplace, parseArgs as updateArgs, readClaude, readCodex, update } from './update.mjs'
+import { CODEX_PLUGINS, PLUGINS, claudeDir, codexDir, ownMarketplace, parseArgs as updateArgs, readClaude, readCodex, update } from './update.mjs'
 
 export const BEGIN = '# >>> fleet loadout >>>'
 export const END = '# <<< fleet loadout <<<'
+const HERE = dirname(fileURLToPath(import.meta.url))
 export const LAUNCHER_SRC = resolve(
   fileURLToPath(import.meta.url),
   '..',
@@ -148,11 +150,11 @@ const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '')
  */
 export function pluginNeeds({ env = process.env, home = homedir(), market = ownMarketplace() } = {}) {
   if (!market) return null
-  const lack = (st) => (st.present ? PLUGINS.filter((p) => st.user[p] === undefined) : ['marketplace', ...PLUGINS.filter((p) => st.user[p] === undefined)])
+  const lack = (st, list = PLUGINS) => (st.present ? list.filter((p) => st.user[p] === undefined) : ['marketplace', ...list.filter((p) => st.user[p] === undefined)])
   const cs = readClaude(claudeDir(env, home), market)
   const ch = codexDir(env, home)
   const xs = existsSync(join(ch, 'config.toml')) ? readCodex(ch, market) : null
-  return { market, claude: { state: cs, missing: lack(cs) }, codex: xs && { state: xs, missing: lack(xs) } }
+  return { market, claude: { state: cs, missing: lack(cs) }, codex: xs && { state: xs, missing: lack(xs, CODEX_PLUGINS) } }
 }
 
 const needsLine = (n) => {
@@ -302,7 +304,8 @@ export async function setup({ positional, opts, ctx }) {
       ctx.out(
         [
           `team repo: ${facts.root}`,
-          'would: write the claude() launcher and add fleet, guard and extras at user scope (setup write), then',
+          'would: write the claude() launcher and add fleet, guard and extras at user scope (setup write), set up the',
+          'usage footer (status line with lo:<loadout>, usage and version; the Herdr sidebar line), then',
           missing.length ? `install the repo's plugins at user scope: ${missing.join(', ')}` : "the repo's other plugins: all installed",
           'run again with --yes to do it',
         ].join('\n'),
@@ -310,6 +313,9 @@ export async function setup({ positional, opts, ctx }) {
       return 0
     }
     const rc = await setup({ positional: ['write'], opts: { ...opts, loadout: 'write' }, ctx })
+    // The footer (usage/setup.mjs apply): safe to rerun; it changes only what differs.
+    const usage = (ctx.usageApply ?? (() => spawnSync(process.execPath, [join(HERE, '..', 'usage', 'setup.mjs'), 'apply', '--yes'], { encoding: 'utf8', env })))()
+    ctx.out(usage.status === 0 ? 'footer: set up' : `footer: usage setup exited ${usage.status}: ${(usage.stderr || usage.stdout || '').trim().split('\n').pop()}`)
     const lines = missing.length ? (ctx.installRepoPlugins ?? installRepoPlugins)(facts, missing, { env }) : ["plugins: the repo's plugins are all installed"]
     const warns = teamWarnings(loaded, facts)
     ctx.out(

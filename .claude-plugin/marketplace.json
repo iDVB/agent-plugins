@@ -10,19 +10,19 @@
       "name": "fleet",
       "description": "Herdr fleet workflow: coordinate, park, unpark, tree, board, fleet-msg messaging, Herdr guards",
       "source": "./plugins/fleet",
-      "version": "0.44.0"
+      "version": "0.45.0"
     },
     {
       "name": "guard",
       "description": "Asks before a merge into main and a repo delete or visibility change, redacts secret values in tool output; the Doppler skill and the secret, agent-gh and cred-audit tools",
       "source": "./plugins/guard",
-      "version": "0.21.0"
+      "version": "0.22.0"
     },
     {
       "name": "extras",
       "description": "Optional skills: talk (spoken replies) and idea (ideas into the plan doc)",
       "source": "./plugins/extras",
-      "version": "0.2.2"
+      "version": "0.2.3"
     }
   ]
 }

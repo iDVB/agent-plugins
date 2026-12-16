@@ -1,6 +1,6 @@
 {
   "name": "extras",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Optional agent extras: talk (spoken replies through a local voice server, with a speech-stop hook on each prompt) and idea (record an idea in the plan doc, optionally get an agent's opinion on it).",
   "license": "MIT"
 }

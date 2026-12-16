@@ -104,6 +104,21 @@ describe('loadout now (#383)', () => {
     assert.doesNotMatch(text, /changed since launch: /)
   })
 
+  it('a session restarted with `loadout add` is not reported as a config change', async () => {
+    const fx = fixture()
+    const env = { ...launchEnv(fx, { loadout: 'dev+mail' }), FLEET_LOADOUT_BY: 'role' }
+    const { text } = await now(fx, env)
+    assert.match(text, /^this folder picks dev; this session added mail \(loadout add\)$/m)
+    assert.doesNotMatch(text, /the config changed since launch/)
+  })
+
+  it('browser on lists claude-in-chrome on the mcp line', async () => {
+    const fx = fixture()
+    write(join(fx.cwd, 'fleet.config.json'), { loadouts: { ...REPO, define: { ...REPO.define, dev: { ...REPO.define.dev, browser: true } } } })
+    const { text } = await now(fx, launchEnv(fx, {}))
+    assert.match(text, /^mcp: .*claude-in-chrome/m)
+  })
+
   it('a name given at launch is not reported as a config change', async () => {
     const fx = fixture()
     const { text } = await now(fx, launchEnv(fx, { loadout: 'mail' }))

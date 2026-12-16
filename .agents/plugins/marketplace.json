@@ -36,6 +36,17 @@
         "installation": "AVAILABLE"
       },
       "category": "Productivity"
+    },
+    {
+      "name": "codex-hooks",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-hooks"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
     }
   ]
 }

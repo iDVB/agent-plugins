@@ -470,6 +470,15 @@ describe('loadout exec, compile and measure', () => {
     assert.match(out.join('\n'), /^not in this tree \(user layer, no warning\): gone-skill$/m)
   })
 
+  it('a connector catalog entry matched by URL (Slack) is not listed as unclassified', () => {
+    const user = { ...USER, catalog: { mcp: { slack: { match: { serverUrl: 'https://mcp.slack.com/mcp' }, connector: true } } } }
+    const inv = { ...INV, mcp: [...INV.mcp, { name: 'claude.ai Slack', source: 'claudeai', status: 'connected' }, { name: 'claude.ai Other', source: 'claudeai', status: 'connected' }] }
+    const d = doctorInventory(loadLayers(fixture({ user })), inv)
+    const line = d.notes.find((n) => n.startsWith('unclassified servers')) ?? ''
+    assert.ok(!line.includes('claude.ai Slack'), line)
+    assert.ok(line.includes('claude.ai Other'), line)
+  })
+
   it('doctor names built-ins as always on and tags synced plugins (#311)', () => {
     const inv = { ...INV, plugins: [...INV.plugins, { name: 'notes', id: 'notes@synced', path: null }] }
     const d = doctorInventory(loadLayers(fixture()), inv)

@@ -1,0 +1,112 @@
+{
+  "description": "The Codex hooks of fleet, guard and extras (#472), in one plugin that doesn't change between releases: trust it once. Each hook runs the newest installed plugin's script through run.mjs. Claude Code doesn't use this plugin.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" fleet scripts/trials.mjs; exit 0",
+            "timeout": 5,
+            "statusMessage": "fleet: active trials"
+          },
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" fleet scripts/context-checkpoint.mjs session; exit 0",
+            "timeout": 10,
+            "statusMessage": "fleet: context checkpoint (session start)"
+          },
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" fleet scripts/registry.mjs session; exit 0",
+            "timeout": 5,
+            "statusMessage": "fleet: agent registry"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" guard scripts/doppler-context.mjs; exit 0",
+            "timeout": 5,
+            "statusMessage": "guard: Doppler hint"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|exec_command|shell|local_shell|unified_exec|container\\.exec|write_stdin)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" fleet scripts/herdr-input-guard.mjs; exit 0",
+            "timeout": 5,
+            "statusMessage": "fleet: Herdr pane-input guard"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|exec_command|shell|local_shell|unified_exec|mcp__.*[Gg]it[Hh]ub.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" guard secret-guard/pretooluse.mjs --harness codex; exit 0",
+            "timeout": 10,
+            "statusMessage": "guard: merge and repo asks"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" fleet scripts/context-checkpoint.mjs precompact; exit 0",
+            "timeout": 10,
+            "statusMessage": "fleet: context checkpoint (before compaction)"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" fleet scripts/context-checkpoint.mjs stop; exit 0",
+            "timeout": 10,
+            "statusMessage": "fleet: context checkpoint"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|exec_command|shell|local_shell|unified_exec|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" guard secret-guard/posttooluse.mjs --harness codex; exit 0",
+            "timeout": 10,
+            "statusMessage": "guard: secret output check"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$PLUGIN_ROOT/run.mjs\" extras scripts/voice/stop-hook.mjs; exit 0",
+            "timeout": 2,
+            "statusMessage": "extras: stop speech"
+          }
+        ]
+      }
+    ]
+  }
+}
