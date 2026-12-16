@@ -72,3 +72,9 @@ for an agent on a harness without the hook.
 
 For a contested design decision, write your own position first, then have a Codex agent research
 the same question independently — [`second-opinion.md`](second-opinion.md).
+
+## Waiting on GitHub
+
+Waiting on GitHub (CI, a workflow, a merge): every session shares one GitHub account and its burst limit (#462).
+Wait in one background command at a 60-second interval (`gh pr checks <n> --watch --interval 60`,
+`gh run watch <id> --interval 60`), never a 10–20 s loop, and never two waits on the same thing.

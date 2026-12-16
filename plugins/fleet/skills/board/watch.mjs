@@ -27,6 +27,7 @@ import { hasFilters, matches } from './lib/filters.mjs'
 import { ghTransport } from './lib/github.mjs'
 import { isOwnWrite, ownWritesPath, readOwnWrites } from './lib/own-writes.mjs'
 import { checkReplies, readPublicKey, repliesPath } from './lib/replies.mjs'
+import { RateLimited, shared } from './lib/shared-poll.mjs'
 import { patchState, readState } from './lib/state.mjs'
 import {
   APPROVE_COMMAND,
@@ -121,12 +122,24 @@ export async function withRetry(
     delays = RETRY_DELAYS_MS,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     log = (l) => console.error(l),
+    now = () => Date.now(),
   } = {},
 ) {
+  let lastPause = null
   for (let failures = 1; ; failures++) {
     try {
       return await fn()
     } catch (err) {
+      // A rate limit never ends the watch (#462): wait out the machine-wide pause, and it doesn't count as a failure.
+      if (err instanceof RateLimited) {
+        failures--
+        const wait = Math.max(err.until - now(), 1000)
+        if (err.until !== lastPause)
+          log(`board watch: ${err.message}; waiting ${Math.ceil(wait / 60_000)}m`)
+        lastPause = err.until
+        await sleep(wait)
+        continue
+      }
       const why = errorLine(err)
       if (failures >= max)
         throw new Error(
@@ -145,7 +158,7 @@ export async function withRetry(
 }
 
 /** Issues and PRs in the repo updated since `since` (GitHub's issues list covers both). */
-export const ghUpdatedSince = (repo, since) =>
+export const ghIssuesSince = (repo, since) =>
   JSON.parse(
     execFileSync(
       'gh',
@@ -158,6 +171,36 @@ export const ghUpdatedSince = (repo, since) =>
       { encoding: 'utf8' },
     ),
   ).flat()
+
+/** How far back the shared issue list reaches, so watches with slightly different `since` share one call. */
+export const SHARED_WINDOW_MS = 3_600_000
+
+/**
+ * `ghIssuesSince` through the machine's one poller (#462): one call per `ttlMs` for every watch on this repo.
+ * Returns the items updated since `since`, plus `at` (when GitHub was read) for the next `since`.
+ */
+export async function sharedUpdatedSince(
+  repo,
+  since,
+  { ttlMs, fetch = ghIssuesSince, now = () => Date.now(), ...rest } = {},
+) {
+  const { value, at } = await shared(`issues-${repo}`, {
+    ttlMs,
+    now,
+    ...rest,
+    accept: (v) => v.windowStart <= since,
+    fetch: () => {
+      const windowStart = new Date(
+        Math.min(Date.parse(since), now() - SHARED_WINDOW_MS),
+      ).toISOString()
+      return { windowStart, items: fetch(repo, windowStart) }
+    },
+  })
+  return { items: value.items.filter((i) => i.updated_at >= since), at }
+}
+
+/** Kept for callers that want the plain list. */
+export const ghUpdatedSince = ghIssuesSince
 
 /**
  * One poll. Wakes the model (returns `lines`) only for what it must act on: a NEW issue under the labels, or an
@@ -385,13 +428,19 @@ async function main(args) {
         repo,
         createTrust(t, { repo, reporters: settings.reporters, appName: settings.appName }),
       )
-    // A minute's margin for clock skew against GitHub's timestamps; `seen` keeps it from reporting twice.
-    const pollStart = new Date(Date.now() - SKEW_MS).toISOString()
+    // A minute's margin for clock skew against GitHub's timestamps; `seen` keeps it from reporting twice. The list
+    // may come from another watch's call (#462), so the next `since` starts from when GitHub was actually read.
+    let pollStart = new Date(Date.now() - SKEW_MS).toISOString()
+    const updatedSince = async (r, since) => {
+      const { items, at } = await sharedUpdatedSince(r, since, { ttlMs: every * 900 })
+      pollStart = new Date(at - SKEW_MS).toISOString()
+      return items
+    }
     // One failed call (a network blip) retries with backoff instead of ending the watch (#381).
     const { lines, quiet, ghReplies } = await withRetry(() =>
       check(s, {
         repo,
-        updatedSince: ghUpdatedSince,
+        updatedSince,
         cardFor: (n) => fetchCard(t, repo, n, settings.appName),
         trust: trusts.get(repo),
         own: readOwnWrites(ownWritesPath(root)),

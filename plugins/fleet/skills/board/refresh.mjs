@@ -12,6 +12,7 @@ import { isMain } from '../../scripts/lib/is-main.mjs'
 import { boardSettings, findConfig, keyOf } from './lib/config.mjs'
 import { matches } from './lib/filters.mjs'
 import { createClient, ghTransport } from './lib/github.mjs'
+import { RateLimited, shared } from './lib/shared-poll.mjs'
 import { patchState, readState } from './lib/state.mjs'
 import { createTrust, isTrustedRole, oneLine } from './lib/trust.mjs'
 
@@ -179,7 +180,18 @@ async function main(args) {
     process.exit(2)
   }
   const t = ghTransport()
-  const client = createClient({ read: t })
+  const raw = createClient({ read: t })
+  // One poller per machine (#462): every pane on this board reads the same snapshot.
+  const client = {
+    project: (o, n) => raw.project(o, n),
+    listItems: async (p) =>
+      (
+        await shared(`project-${settings.owner}-${settings.number}`, {
+          ttlMs: every * 900,
+          fetch: () => raw.listItems(p),
+        })
+      ).value,
+  }
   let project = null
   let repo = null
   let trust = null
@@ -200,6 +212,11 @@ async function main(args) {
     } catch (e) {
       console.error(`refresh failed: ${String(e.message).split('\n')[0]}`)
       if (once) process.exit(1)
+      // A rate limit pauses every poller on the machine; wait it out instead of hammering GitHub.
+      if (e instanceof RateLimited) {
+        await new Promise((r) => setTimeout(r, Math.max(e.until - Date.now(), every * 1000)))
+        continue
+      }
     }
     if (once) process.exit(0)
     await new Promise((r) => setTimeout(r, every * 1000))

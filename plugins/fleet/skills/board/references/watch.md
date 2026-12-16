@@ -69,7 +69,9 @@ Remember the labels in the state file so a later `/board` with no arguments keep
 
    A failed GitHub call (a network blip) is logged to stderr and retried with backoff (5 s, 15 s, 30 s, then 60 s);
    only six failed polls in a row end it, exit 1, with `board watch: gave up after 6 failed polls in a row; last
-   error: …`. Fix the cause, then start it again.
+   error: …`. Fix the cause, then start it again. A GitHub rate limit (403 "rate limit" or 429) never ends it: every
+   watch and pane on the machine pauses together (GitHub's Retry-After, else 1 minute doubling to 15) and logs it
+   once. All watches and panes on a machine share one poll per interval through `<state>/fleet/board/` (#462).
 
    A card that only moves (status, assignee, closed) is redrawn by the pane and never reported. A trusted person's
    comment on GitHub shows on the card as `↩ @x commented on GitHub` instead of waking you, unless that card has an

@@ -101,3 +101,7 @@ at. Then stop; the coordinator closes your tab.
 
 Ordered to park? Follow `<fleet>/skills/park/references/worker-park.md`. A full context needs no park: you compact
 in place.
+
+Waiting on GitHub (CI, a workflow, a merge): every session shares one GitHub account and its burst limit (#462).
+Wait in one background command at a 60-second interval (`gh pr checks <n> --watch --interval 60`,
+`gh run watch <id> --interval 60`), never a 10–20 s loop, and never two waits on the same thing.
