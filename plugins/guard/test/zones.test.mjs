@@ -86,6 +86,9 @@ describe('MCP servers: zones and FLEET_MCP (#258)', () => {
     assert.equal(access('mcp__other__q', env({ FLEET_MCP: 'docs' }))?.id, 'loadout-mcp')
     assert.equal(access('mcp__docs__q', env({ FLEET_MCP: '' }))?.id, 'loadout-mcp')
     assert.match(access('mcp__other__q', env({ FLEET_MCP: '' })).why, /no servers/)
+    // the +artifact loadout lists the built-in claude-artifacts server (#436)
+    assert.equal(access('mcp__claude-artifacts__publish', env({ FLEET_MCP: 'claude-artifacts,claude-in-chrome' })), null)
+    assert.equal(access('mcp__claude-artifacts__publish', env({ FLEET_MCP: 'claude-in-chrome' }))?.id, 'loadout-mcp')
     // listed by its display name: compared in tool-name form
     assert.equal(access('mcp__claude_ai_Google_Drive__x', env({ FLEET_MCP: 'claude.ai Google Drive' })), null)
   })

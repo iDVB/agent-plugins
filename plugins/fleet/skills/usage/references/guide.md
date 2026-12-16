@@ -18,6 +18,10 @@ The account is the one **recorded** for the focused pane's session. A pane with 
 a rule in `accounts.json`, then the account last used in that folder, then the default.
 `"footer": { "show": "all" }` shows every account at once instead (`P 27%·14%  W 3%·8%`).
 
+**Loadout in the status line.** A session started with a loadout gets ` | lo:<layers>` on the end of the first
+line of its Claude Code status line (`lo:coordinator`, `lo:base,comms`; `--add` extras follow the layers).
+`"statusLine": { "loadout": false }` in `accounts.json` turns it off.
+
 **Sidebar (optional).** Inside Herdr every Claude pane also reports `$account` and `$usage` for its own
 row. They show once a row under `[ui.sidebar.agents]` in Herdr's `config.toml` names them, for example
 `rows = [["state_icon", "workspace", "tab"], ["agent", "$account", "$usage"]]`. That edit is the person's:

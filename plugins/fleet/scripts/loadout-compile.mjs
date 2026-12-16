@@ -111,6 +111,9 @@ export function inventoryServer(key, entry, inv) {
   return null
 }
 
+/** Built-in tools Claude Code serves as the `claude-artifacts` MCP server. */
+export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData']
+
 /**
  * The tool-name server names (`mcp__<server>__…`) of one catalog entry, for FLEET_MCP: a `match` entry's real inventory
  * server first, else `server`, else `mcpJson` or the key (`claude_ai_<key>` for a connector).
@@ -301,6 +304,8 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   // FLEET_MCP: the guard denies any other server's tools. Only with an inventory (Claude Code): without one the plugin
   // servers are unknown, so Codex and env-only launches leave the guard's MCP check off
   if (r.browser.value) servers.add('claude-in-chrome')
+  // the Artifact tools reach the model as the built-in server's tools (mcp__claude-artifacts__publish, …) (#436)
+  if (ARTIFACT_TOOLS.some((t) => itemState(r, 'tools', t).on)) servers.add('claude-artifacts')
   if (inv !== EMPTY_INV) out.FLEET_MCP = [...servers].sort().join(',')
   if (!connector) settings.disableClaudeAiConnectors = true
 

@@ -48,10 +48,12 @@ import {
 } from './lib/fleet-asks.mjs'
 
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
-import { readName } from './pane-name.mjs'
+import { readName, syncOnce } from './pane-name.mjs'
 import { isMain } from './lib/is-main.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
+/** A Herdr pane id (`w2F:p6S`): Herdr resolves it like a name, so an agent that has none can still be reached (#438). */
+export const PANE = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/
 export const MAX_TEXT = 8000
 
 class Fail extends Error {
@@ -59,6 +61,11 @@ class Fail extends Error {
     super(message)
     this.code = code
   }
+}
+
+/** A recipient: a Herdr agent name or a pane id. */
+function checkRecipient(to, what) {
+  if (!PANE.test(to ?? '')) checkName(to, what)
 }
 
 function checkName(name, what) {
@@ -227,12 +234,23 @@ function whoAmI({ from, run, env, dirs }) {
   } catch {
     // Herdr unreachable: the target lookup already worked, so this is rare
   }
+  // an unnamed sender gets its name now (pane-name.mjs gives a default one), so the message carries a reply address;
+  // if Herdr won't rename it, its pane id is the address (#438)
+  if (me && !me.name && from === undefined) {
+    try {
+      const r = syncOnce({ env, run })
+      const named = /^(?:restored|named):(.+)$/.exec(r)?.[1]
+      if (named) me = { ...me, name: named }
+    } catch {
+      // the pane id below still works
+    }
+  }
   const sid = me?.agent_session?.kind === 'id' ? me.agent_session.value : undefined
   const claudeName =
     me?.agent === 'claude' && sid
       ? readRecords(dirs).find((r) => r.sessionId === sid)?.name
       : undefined
-  return { from: from ?? me?.name ?? undefined, harness: me?.agent, claudeName }
+  return { from: from ?? me?.name ?? me?.pane_id ?? undefined, harness: me?.agent, claudeName }
 }
 
 /**
@@ -249,7 +267,7 @@ export async function send({
   dirs = sessionDirs(),
   env = process.env,
 }) {
-  checkName(to, 'recipient')
+  checkRecipient(to, 'recipient')
   if (from !== undefined) checkName(from, '--from')
   const body = checkText(text)
   const target = getTarget(run, to)
@@ -405,7 +423,7 @@ export async function ask({
 }) {
   if (!LOADOUT.test(loadout ?? ''))
     throw new Fail(1, `--loadout must be a loadout name, got: ${loadout ?? '(none)'}`)
-  if (to !== undefined) checkName(to, '--to')
+  if (to !== undefined) checkRecipient(to, '--to')
   if (from !== undefined) checkName(from, '--from')
   if (wait !== undefined && !(Number.isFinite(wait) && wait > 0 && wait <= MAX_WAIT))
     throw new Fail(1, `--wait takes seconds, 1 to ${MAX_WAIT}`)

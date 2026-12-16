@@ -175,6 +175,8 @@ export function normalizeConfig(raw, home = homedir()) {
       show: raw?.footer?.show === 'all' ? 'all' : DEFAULT_FOOTER.show,
       staleAfterMinutes: Number.isFinite(stale) && stale > 0 ? stale : DEFAULT_FOOTER.staleAfterMinutes,
     },
+    // the Claude Code status line: `loadout: false` leaves the session's loadout off its first line
+    statusLine: { loadout: raw?.statusLine?.loadout !== false },
   }
 }
 

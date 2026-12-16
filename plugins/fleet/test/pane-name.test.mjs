@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { main, readName, recordPath, syncOnce, waitAndSync } from '../scripts/pane-name.mjs'
+import { defaultName, main, readName, recordPath, syncOnce, waitAndSync } from '../scripts/pane-name.mjs'
 import { readSeats, seatFile, writeSeat } from '../scripts/seat.mjs'
 
 /** A git-tree folder (treeRoot looks for .git). */
@@ -82,14 +82,15 @@ describe('pane-name', () => {
     writeFileSync(recordPath(cwd, 'w1:p2'), JSON.stringify({ name: 'smith', pane: 'w1:p2', cwd: other }))
     const { run } = fakeHerdr([{ pane_id: 'w1:p2', agent: 'claude', cwd }])
     assert.equal(readName(cwd, 'w1:p2'), null)
-    assert.equal(syncOnce({ env: env(), run, now }), 'none')
+    // the stale record is not used: the agent gets a default name instead (#438)
+    assert.match(syncOnce({ env: env(), run, now }), /^named:pane-name-[a-z0-9]+-claude$/)
   })
 
   it('falls back to the launcher name (FLEET_AGENT_NAME)', () => {
     const cwd = tree()
     const { run } = fakeHerdr([{ pane_id: 'w1:p2', agent: 'codex', cwd }])
     assert.equal(syncOnce({ env: env({ FLEET_AGENT_NAME: 'jones' }), run, now }), 'restored:jones')
-    assert.equal(syncOnce({ env: env({ FLEET_AGENT_NAME: 'Not A Name' }), run: fakeHerdr([{ pane_id: 'w1:p2', cwd }]).run, now }), 'none')
+    assert.match(syncOnce({ env: env({ FLEET_AGENT_NAME: 'Not A Name' }), run: fakeHerdr([{ pane_id: 'w1:p2', cwd }]).run, now }), /^named:/)
   })
 
   it('the name it was started with beats an older record for the pane', () => {
@@ -150,5 +151,26 @@ describe('pane-name', () => {
       assert.match(cmds('SessionStart'), /pane-name\.mjs" session/, f)
       assert.match(cmds('Stop'), /pane-name\.mjs" stop/, f)
     }
+  })
+
+  it('never leaves an agent unnamed: <workspace>-<role>, numbered when taken (#438)', () => {
+    const cwd = tree()
+    const ws = (label) => (cmd, args) => {
+      if (args[0] === 'workspace') return JSON.stringify({ result: { workspaces: [{ workspace_id: 'w1', label }] } })
+      throw new Error('unexpected')
+    }
+    const me = { pane_id: 'w1:p2', workspace_id: 'w1', agent: 'claude', cwd }
+    const lo = (v, more = {}) => ({ FLEET_LOADOUT: v, ...more })
+    assert.equal(defaultName({ env: lo('coordinator'), me, run: ws('feat-acme') }), 'acme-coordinator')
+    assert.equal(defaultName({ env: lo('base', { FLEET_ROLE: 'coordinator' }), me, run: ws('feat-acme') }), 'acme-coordinator')
+    assert.equal(defaultName({ env: lo('base+artifact'), me, run: ws('PERSONAL SB') }), 'personal-sb-base')
+    assert.equal(defaultName({ env: {}, me, run: ws('feat-acme') }), 'acme-claude')
+    const list = [{ pane_id: 'w9:p1', name: 'acme-claude' }, { pane_id: 'w9:p2', name: 'acme-claude-2' }]
+    assert.equal(defaultName({ env: {}, me, list, run: ws('feat-acme') }), 'acme-claude-3')
+    // its own current name is not "taken"
+    assert.equal(defaultName({ env: {}, me, list: [{ ...me, name: 'acme-claude' }], run: ws('feat-acme') }), 'acme-claude')
+    // a label that would start with a digit still gives a valid name; Herdr unreachable falls back to the folder
+    assert.match(defaultName({ env: {}, me, run: ws('2027 plans') }), /^[a-z][a-z0-9_-]{0,31}$/)
+    assert.match(defaultName({ env: {}, me, run: () => { throw new Error('down') } }), /^pane-name-[a-z0-9]+-claude$/)
   })
 })

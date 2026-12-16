@@ -82,6 +82,14 @@ describe('Claude compiler', () => {
     assert.equal(held.env.FLEET_ZONES, 'mail,finance')
   })
 
+  it('lets the Artifact tools through the guard as the claude-artifacts server, only when the loadout keeps them (#436)', () => {
+    const art = { define: { art: { add: { tools: ['Artifact', 'ArtifactComments', 'ArtifactData'] } } } }
+    const on = compileIn(fixture({ repo: art }), { loadout: 'art' }).settings.env.FLEET_MCP.split(',')
+    assert.ok(on.includes('claude-artifacts'), on.join(','))
+    const off = compileIn(fixture(), { role: 'worker' }).settings.env.FLEET_MCP.split(',')
+    assert.ok(!off.includes('claude-artifacts'), off.join(','))
+  })
+
   it("lists a plugin's own servers as plugin_<plugin>_<server> (#258)", () => {
     const dir = join(TMP, 'plug-mem')
     mkdirSync(dir, { recursive: true })

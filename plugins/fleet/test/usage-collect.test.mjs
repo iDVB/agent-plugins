@@ -4,7 +4,7 @@ import { readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from '
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
-import { record, reportPane } from '../usage/collect.mjs'
+import { loadoutSegment, record, reportPane, withSegment } from '../usage/collect.mjs'
 import { PANE_ACCOUNT_TTL_MS, acctFile, paneReports, readJson, readSession, seenFile, writeJson, writeSession } from '../usage/lib.mjs'
 import { HOUR, MIN, USAGE_DIR, call, sandbox, settle } from './usage-fixtures.mjs'
 
@@ -102,6 +102,36 @@ describe('usage collector', () => {
     // the manifest holds nothing for the other account, so it gets the default line
     assert.equal(collect(box, other, { session_id: 'sess-p' }).out, '5h -- · wk --')
     await settle(box)
+  })
+
+  it("puts the session's loadout on the end of the first line, unless accounts.json turns it off", async () => {
+    const box = sandbox()
+    const work = box.account('work')
+    const strip = (t) => t.replace(/\u001b\[[0-9;]*m/g, '')
+    box.writeManifest({ wrapped: { [work.key]: "printf 'branch:main\\nstats\\n'; exit 2" } })
+    const lo = { FLEET_LOADOUT: 'base+comms', FLEET_LOADOUT_ADD: 'browser' }
+    const res = collect(box, work, { session_id: 'sess-w' }, lo)
+    assert.equal(strip(res.out), 'branch:main | lo:base,comms,browser\nstats\n')
+    assert.equal(res.code, 2)
+    // no loadout: the wrapped output, byte for byte
+    assert.equal(collect(box, work, { session_id: 'sess-w' }).out, 'branch:main\nstats\n')
+    // nothing wrapped: on the default line
+    box.writeManifest({ wrapped: {} })
+    assert.match(strip(collect(box, work, { session_id: 'sess-w' }, { FLEET_LOADOUT: 'coordinator' }).out), /^work .+ \| lo:coordinator$/)
+    writeFileSync(box.configFile, JSON.stringify({ statusLine: { loadout: false } }))
+    assert.equal(strip(collect(box, work, { session_id: 'sess-w' }, { FLEET_LOADOUT: 'coordinator' }).out).includes('lo:'), false)
+    await settle(box)
+  })
+
+  it('formats the loadout segment and places it on the first line', () => {
+    const strip = (t) => t.replace(/\u001b\[[0-9;]*m/g, '')
+    assert.equal(strip(loadoutSegment({ FLEET_LOADOUT: 'coordinator' })), 'lo:coordinator')
+    assert.equal(strip(loadoutSegment({ FLEET_LOADOUT: 'base', FLEET_LOADOUT_ADD: 'browser,base' })), 'lo:base,browser')
+    assert.equal(loadoutSegment({}), '')
+    assert.equal(strip(withSegment('one line  ', 'S')), 'one line | S')
+    assert.equal(strip(withSegment('a\r\nb', 'S')), 'a | S\r\nb')
+    assert.equal(withSegment('', 'S'), 'S\n')
+    assert.equal(withSegment('x\n', ''), 'x\n')
   })
 
   it('does not wrap itself again, and survives a wrapped command that fails or ignores its input', () => {

@@ -14,7 +14,9 @@
  * when they changed and without waiting for it;
  *
  * then runs the status line it wraps (kept per account in the runtime manifest) with the same stdin, its
- * output passed through untouched. With nothing to wrap it prints a one-line default.
+ * output passed through untouched except for one thing: in a session started with a loadout, ` | lo:<layers>`
+ * goes on the end of its first line (`"statusLine": { "loadout": false }` in accounts.json turns that off).
+ * With nothing to wrap it prints a one-line default.
  *
  * It reads no credential and makes no network call, and it only ever writes under its own account's key.
  * A failure to record never costs the status line a paint.
@@ -83,6 +85,33 @@ export function defaultLine({ key, configDir, state }, { env = process.env, now 
   return accountLine(account, { state, now, staleMs: config.footer.staleAfterMinutes * 60_000 })
 }
 
+const DIM = '\x1b[2m'
+const MAGENTA = '\x1b[35m'
+const RESET = '\x1b[0m'
+
+/**
+ * The session's loadout as a status line segment (`lo:coordinator`, `lo:base,comms`), or '' without one.
+ * The launcher sets FLEET_LOADOUT (layers joined by `+`) and FLEET_LOADOUT_ADD (`--add` extras, comma list).
+ */
+export function loadoutSegment(env = process.env) {
+  const words = (v, sep) => (typeof v === 'string' ? v.split(sep).map((s) => s.trim()).filter(Boolean) : [])
+  const parts = words(env.FLEET_LOADOUT, '+')
+  if (!parts.length) return ''
+  for (const a of words(env.FLEET_LOADOUT_ADD, ',')) if (!parts.includes(a)) parts.push(a)
+  return `${DIM}lo:${RESET}${MAGENTA}${parts.join(',')}${RESET}`
+}
+
+/** `out` with `segment` on the end of its first line; `out` itself when there is no segment. */
+export function withSegment(out, segment) {
+  if (!segment) return out
+  if (!out) return `${segment}\n`
+  const nl = out.indexOf('\n')
+  const end = nl === -1 ? out.length : nl > 0 && out[nl - 1] === '\r' ? nl - 1 : nl
+  const first = out.slice(0, end)
+  const sep = first.replace(/\x1b\[[0-9;]*m/g, '').trim() ? ` ${DIM}|${RESET} ` : ''
+  return `${first.replace(/\s+$/, '')}${sep}${segment}${out.slice(end)}`
+}
+
 /** Start herdr and leave it: the status line never waits for the sidebar. */
 function startDetached(herdr, args, env) {
   try {
@@ -119,17 +148,31 @@ export function reportPane(mine, input, { env = process.env, now = Date.now(), m
   return calls
 }
 
-/** Run the wrapped status line with the same stdin. Resolves to its exit code, or null if it could not start. */
-function runWrapped(command, raw, env) {
+/**
+ * Run the wrapped status line with the same stdin. Resolves to its exit code, or null if it could not start.
+ * With a segment to add, its output is caught and written once it ends, the segment on its first line;
+ * without one it goes straight through.
+ */
+function runWrapped(command, raw, env, segment = '') {
   return new Promise((done) => {
     let child
+    let out = ''
     try {
-      child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', 'inherit', 'inherit'], env: { ...env, FLEET_USAGE_WRAPPED: '1' } })
+      child = spawn('/bin/sh', ['-c', command], { stdio: ['pipe', segment ? 'pipe' : 'inherit', 'inherit'], env: { ...env, FLEET_USAGE_WRAPPED: '1' } })
     } catch {
       return done(null)
     }
+    if (segment) {
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk) => {
+        out += chunk
+      })
+    }
     child.on('error', () => done(null))
-    child.on('close', (code) => done(code ?? 0))
+    child.on('close', (code) => {
+      if (segment) process.stdout.write(withSegment(out, segment))
+      done(code ?? 0)
+    })
     child.stdin.on('error', () => {
       // the wrapped command did not read its input
     })
@@ -156,8 +199,14 @@ export async function main(env = process.env) {
   const key = accountKey(configDirOf(env), p.home)
   const manifest = readJson(manifestFile(p.runtime))
   const wrapped = manifest?.wrapped?.[key]
+  let segment = ''
+  try {
+    if (loadConfig(env).statusLine.loadout) segment = loadoutSegment(env)
+  } catch {
+    // no segment then
+  }
   // FLEET_USAGE_WRAPPED: we are already inside a wrapped command, so wrapping again would loop
-  const running = typeof wrapped === 'string' && wrapped.trim() && !env.FLEET_USAGE_WRAPPED ? runWrapped(wrapped, raw, env) : null
+  const running = typeof wrapped === 'string' && wrapped.trim() && !env.FLEET_USAGE_WRAPPED ? runWrapped(wrapped, raw, env, segment) : null
 
   let mine = null
   try {
@@ -170,7 +219,7 @@ export async function main(env = process.env) {
   const code = running ? await running : null
   if (code !== null) return code
   try {
-    if (mine) process.stdout.write(defaultLine(mine, { env }))
+    if (mine) process.stdout.write(withSegment(defaultLine(mine, { env }), segment))
   } catch {
     // an empty status line is better than an error in it
   }
