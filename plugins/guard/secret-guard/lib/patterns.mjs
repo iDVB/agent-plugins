@@ -29,6 +29,8 @@ export const STRUCTURAL = [
   { id: 'contentful-cma', cls: 'CONTENTFUL_TOKEN', re: /\bCFPAT-[A-Za-z0-9_-]{20,}/g },
   { id: 'hubspot-token', cls: 'HUBSPOT_TOKEN', re: /\bpat-(?:na|eu)\d?-[0-9a-fA-F-]{20,}/g },
   { id: 'auth0-mgmt', cls: 'AUTH0_TOKEN', re: /\bey[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{30,}/g },
+  // Cloudflare's prefixed tokens (Access service-token secrets and friends, #464).
+  { id: 'cloudflare-prefixed', cls: 'CLOUDFLARE_TOKEN', re: /\bcf(?:ast|at|ut|k)_[A-Za-z0-9_-]{20,}/g },
   { id: 'algolia-key', cls: 'ALGOLIA_KEY', re: /\b(?:algolia|ALGOLIA)[A-Za-z0-9_]*[=:\s]+[0-9a-f]{32}\b/g },
 ]
 
@@ -65,6 +67,13 @@ export const CONTEXTUAL = [
     // box-drawing characters make this unambiguous, so the name list can be broad here
     // without the false positives a bare KEY=value rule would produce in source code.
     re: /([│|]\s*[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|APIKEY|KEY|CLIENT_SECRET|ACCESS|PRIVATE|CREDENTIAL|AUTH|DSN|SALT|SIGNING|WEBHOOK)[A-Z0-9_]*\s*[│|]\s+)([^\s│|][^│|]{7,}?)(\s*[│|])/g,
+    group: 2,
+  },
+  {
+    // Credential headers as an error or a request dump prints them, any case, quoted or not (#464).
+    id: 'credential-header',
+    cls: 'AUTH_HEADER',
+    re: /((?:^|[\s{,'"])['"]?(?:cf-access-client-secret|cf-access-token|cf-access-jwt-assertion|x-api-key|x-auth-token|x-access-token|proxy-authorization|cookie|set-cookie)['"]?\s*[:=]\s*['"]?)([^\s'",;}]{12,})/gi,
     group: 2,
   },
   {

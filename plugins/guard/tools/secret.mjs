@@ -44,9 +44,28 @@ import { fileURLToPath } from 'node:url'
 import { dopplerShape, scopesWithTokens, tempLogin, tokenScopedExactlyTo, writeScope } from './lib/doppler-session.mjs'
 import { agentEnvVar, dopplerSettings, firstError, forbiddenConfig, isCI, isInteractiveHuman, repoSettings, settingsRoot } from './lib/env.mjs'
 import { defaultPair, readArgs } from './lib/login-plan.mjs'
+import { lineRedactor, valueVariants } from '../secret-guard/lib/stream.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REDACTOR = join(HERE, '..', 'secret-guard', 'redact.mjs')
+
+/** Every value `doppler run` will inject for this target (Doppler's own DOPPLER_* names excluded), or null. */
+function injectedValues(project, config, session) {
+  const r = spawnSync('doppler', ['secrets', 'download', '--no-file', '--format', 'json', ...where(project, config), ...session.args], {
+    encoding: 'utf8',
+    env: session.env,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 16 * 1024 * 1024,
+  })
+  if (r.status !== 0) return null
+  try {
+    return Object.entries(JSON.parse(r.stdout))
+      .filter(([k, v]) => !k.startsWith('DOPPLER_') && typeof v === 'string')
+      .map(([, v]) => v)
+  } catch {
+    return null
+  }
+}
 const SETTINGS = repoSettings()
 const DOPPLER = dopplerSettings(SETTINGS)
 const FORBIDDEN = forbiddenConfig(SETTINGS)
@@ -712,17 +731,36 @@ if (cmd === 'run') {
   const { project, config } = target()
   if (after.length === 0) die('secret run: nothing to run after --')
 
-  // doppler injects; the redactor guarantees that whatever the child prints about its own
-  // configuration cannot carry a value back out.
-  const child = spawn('doppler', ['run', ...where(project, config), ...readSession(project, config).args, '--', ...after], {
+  // doppler injects; every value it injects is scrubbed by exact match from the child's stdout and stderr (#464), on
+  // top of the shape rules, so an error that dumps request headers or the environment cannot carry a value out. The
+  // values stay in this process: they are never printed, written to disk or handed to another process.
+  const session = readSession(project, config)
+  const injected = injectedValues(project, config, session)
+  if (!injected) process.stderr.write('[secret-guard] could not list the injected values; output is redacted by shape only.\n')
+  const child = spawn('doppler', ['run', ...where(project, config), ...session.args, '--', ...after], {
     stdio: ['inherit', 'pipe', 'pipe'],
   })
-  for (const stream of ['stdout', 'stderr']) {
-    const filter = spawn('node', [REDACTOR], { stdio: ['pipe', stream === 'stdout' ? 'inherit' : 'pipe', 'inherit'] })
-    if (stream === 'stderr') filter.stdout.pipe(process.stderr)
-    child[stream].pipe(filter.stdin)
+  const extraValues = valueVariants(injected ?? [])
+  let open = 2
+  let exitCode = null
+  const done = () => {
+    if (open === 0 && exitCode !== null) process.exit(exitCode)
   }
-  child.on('exit', (code, signal) => process.exit(signal ? 1 : (code ?? 1)))
+  for (const stream of ['stdout', 'stderr']) {
+    const out = process[stream]
+    const r = lineRedactor((t) => out.write(t), { extraValues })
+    child[stream].setEncoding('utf8')
+    child[stream].on('data', (c) => r.push(c))
+    child[stream].on('end', () => {
+      r.end()
+      open--
+      done()
+    })
+  }
+  child.on('exit', (code, signal) => {
+    exitCode = signal ? 1 : (code ?? 1)
+    done()
+  })
   process.on('SIGINT', () => child.kill('SIGINT'))
 } else if (cmd === 'verify') {
   // ------------------------------------------------------------------------- verify

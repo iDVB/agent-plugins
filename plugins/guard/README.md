@@ -34,7 +34,7 @@ codex plugin add guard@idvb
 | Hook | What |
 | --- | --- |
 | Ask (PreToolUse) | Merging a PR whose base is `main`: `gh pr merge` (also via `agent-gh`, `secret run --`, `doppler run --`), `gh api -X PUT …/pulls/N/merge`, the GraphQL `mergePullRequest` / `enablePullRequestAutoMerge` mutation, a GitHub MCP server's `merge_pull_request`. The base is read from the PR (`gh pr view`); another base passes silently, a base it can't read asks. And `gh repo delete`, `gh repo edit --visibility`. Nothing else: quoted text, commit messages and comments never count |
-| Redact (PostToolUse) | Credential-shaped values in tool output (Bash, Read, Grep, Glob, WebFetch, MCP) are replaced before the model reads them. Never blocks |
+| Redact (PostToolUse) | Credential-shaped values in tool output (Bash, Read, Grep, Glob, WebFetch, MCP) are replaced before the model reads them (any-case credential headers such as `cf-access-client-secret` included). `secret run` also scrubs, by exact match, every value it injected from the command's stdout and stderr (#464). Never blocks |
 | Doppler hint (SessionStart) | In a repo with a `doppler.yaml`: a short reminder and the `doppler` skill (with a warning if the file points at a prod config) |
 
 It never answers `deny` or `allow`, and its own errors pass: it fails open.
