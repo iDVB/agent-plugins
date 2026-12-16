@@ -386,9 +386,9 @@ if (( start_agent )); then
   done
   [[ "$res" == *agent_pane_busy* ]] && die "pane $pane_id never became an available shell"
   # The first agent in a new tree holds its workspace's coordinator seat (scripts/seat.mjs): a plain `claude`
-  # restart anywhere in the workspace comes back as it, with its name and loadout.
+  # restart anywhere in the workspace comes back as it, on its loadout; `coordinator@<place>` finds the seat holder.
   if [[ "$kind" == claude ]]; then
-    seat_args=(claim --pane "$pane_id" --cwd "$wt_path" --name "$agent_name")
+    seat_args=(claim --pane "$pane_id" --cwd "$wt_path")
     [[ -f "$bind_file" && -n "$lo_name" ]] && seat_args+=(--loadout "$lo_name")
     node "${script_path:A:h:h}/scripts/seat.mjs" "${seat_args[@]}" >/dev/null 2>&1 \
       || note "could not record the coordinator seat"

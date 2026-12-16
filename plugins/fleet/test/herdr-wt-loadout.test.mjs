@@ -101,7 +101,7 @@ describe('herdr-wt --loadout', { skip: !hasZsh && 'needs zsh and jq' }, () => {
     assert.equal(t.run('seat').status, 0)
     let seat = t.seats().w1
     assert.equal(seat.pane, 'w1:p1')
-    assert.equal(seat.name, 'feat-seat')
+    assert.equal(seat.name, undefined, 'no name in the seat (#445)')
     assert.deepEqual(seat.flags, ['--role', 'coordinator'])
     const b = setup()
     assert.equal(b.run('bound', '--loadout', 'base+browser').status, 0)

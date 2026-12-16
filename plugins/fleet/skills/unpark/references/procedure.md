@@ -36,7 +36,7 @@ coordinate §5: one name everywhere, first prompt as the positional argument, co
 
 ```bash
 p=$(herdr tab create --workspace <ws> --cwd <worktree> --label <name> --no-focus | jq -r '.result.root_pane.pane_id')
-herdr pane run "$p" "<fleet>/bin/loadout exec <loadout> --role worker --coordinator <coordinator session name> -- claude --name <name> --model <model> --autocompact 200000 'Resume: read ${CLAUDE_PLUGIN_ROOT}/skills/coordinate/references/worker-rules.md, .fleet/briefs/_shared.md if present, <brief>, then .fleet/park/<name>.md. Continue from Resume here. Report to the coordinator with SendMessage to <coordinator session name>, never herdr prompt.'"
+herdr pane run "$p" "<fleet>/bin/loadout exec <loadout> --role worker --coordinator coordinator@<place> -- claude --name <name> --model <model> --autocompact 200000 'Resume: read ${CLAUDE_PLUGIN_ROOT}/skills/coordinate/references/worker-rules.md, .fleet/briefs/_shared.md if present, <brief>, then .fleet/park/<name>.md. Continue from Resume here. Report to the coordinator with SendMessage to <coordinator session name>, never herdr prompt.'"
 herdr pane report-metadata "$p" --source fleet-loadout --token loadout=<loadout>
 herdr agent rename "$p" <name>
 ```

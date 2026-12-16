@@ -14,6 +14,7 @@
  *                                          on Codex, refuses (exit 3) while Codex doesn't trust the fleet plugins' hooks
  *   loadout add <layer>                    restart this session in place on <current>+<layer>, conversation kept (#441;
  *                                          loadout-add.mjs)
+ *   loadout restart                        the same restart on the same loadout, e.g. to load a plugin update (#445)
  *   loadout inventory [--refresh]          what this path can load (cached in .fleet/cache/)
  *   loadout measure [name…] [--real] [--no-log] [--model m]
  *   loadout measure --report [name…]       before/after per loadout from the metrics log (loadout-record.mjs)
@@ -35,7 +36,7 @@ import { codexHookTrust, TRUST_FIX } from './loadout-codex-trust.mjs'
 import { codexHome, codexInventory, codexState, existingProfiles, ownedCodexFlags, profilePath, profileToml } from './loadout-codex.mjs'
 import { alwaysOnLine, userSkillsNotHere, catalogServerNames, compileClaude, compileCodex, compileEnvOnly, inventoryServer, ownedFlagsIn, pluginOrigin, toolForm, withoutTree } from './loadout-compile.mjs'
 import { launchDrops } from './loadout-drops.mjs'
-import { detach, herdrDefault, paneAgentName, paneInfo, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
+import { detach, herdrDefault, paneInfo, plan as planAdd, sessionOf as sessionOfEnv } from './loadout-add.mjs'
 import { nowLines } from './loadout-now.mjs'
 import { cachedInventory, claudeConfigDir, compositionProbe, inventory, logMetric, METRICS_FILE, REAL_MODEL, realTurn } from './loadout-inventory.mjs'
 import { readMetrics, report } from './loadout-record.mjs'
@@ -341,11 +342,23 @@ COMMANDS.add = ({ opts, ctx }) => {
     ctx.out(`${layer} is already in this session's loadout (${current}); nothing to add.`)
     return 0
   }
+  return restartInPlace({ env, ctx, current, layer })
+}
+
+/** `loadout restart` (#445): the same in-place restart on the same loadout, conversation kept. */
+COMMANDS.restart = ({ opts, ctx }) => {
+  if (opts.loadout) throw new Error('usage: loadout restart (no arguments: the same loadout; `loadout add <layer>` adds one)')
+  const env = ctx.env ?? process.env
+  return restartInPlace({ env, ctx, current: env.FLEET_LOADOUT || 'base', layer: null })
+}
+
+function restartInPlace({ env, ctx, current, layer }) {
   const herdr = ctx.herdr ?? herdrDefault
   const pane = env.HERDR_PANE_ID || null
   const session = sessionOfEnv(env)
   const id = session.id ?? (pane ? (paneInfo(pane, herdr)?.agent_session?.value ?? null) : null)
-  const name = env.FLEET_AGENT_NAME || (pane ? paneAgentName(pane, herdr) : null)
+  // the task it was spawned with, never a name read back from Herdr (#445)
+  const name = env.FLEET_AGENT_NAME || null
   if (!id) throw new Error("can't tell this session's id (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID unset), so it can't be resumed; ask the person to restart you")
   const p = planAdd({ current, layer, id, harness: session.harness, name, role: env.FLEET_ROLE || null, coordinator: env.FLEET_COORDINATOR || null, bin: ctx.bin })
   if (!pane) {
@@ -354,7 +367,7 @@ COMMANDS.add = ({ opts, ctx }) => {
   }
   const file = (ctx.writePlan ?? writePlanFile)({ pane, command: p.command, loadout: p.loadout })
   ;(ctx.detach ?? detach)(file, env)
-  ctx.out(`Restarting on ${p.loadout} when this turn ends: the session exits and comes back in this pane${name ? ` as ${name}` : ''} with the conversation kept. End your turn now; the first prompt after the restart says what was added.`)
+  ctx.out(`Restarting on ${p.loadout} when this turn ends: the session exits and comes back in this pane${name ? ` as ${name}` : ''} with the conversation kept. End your turn now; the first prompt after the restart says ${layer ? 'what was added' : 'it restarted'}.`)
   return 0
 }
 

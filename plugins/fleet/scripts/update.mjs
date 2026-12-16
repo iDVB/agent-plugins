@@ -394,7 +394,7 @@ export function update(o, ctx) {
     if (stale.length) {
       out(`restart to load the new versions (${changed.join(', ')} changed); these sessions started before this run:`)
       for (const s of stale) out(`  ${s.cmd} pid ${s.pid}, started ${s.started.toISOString().slice(0, 16).replace('T', ' ')}${s.cwd ? `, in ${s.cwd}` : ''}`)
-      out('  a fresh start loads the new version; a resumed one (-c) may not. Each start reads the account it runs on.')
+      out('  in Herdr, a session runs `loadout restart` to load it (same loadout and pane, conversation kept); outside, start it fresh. Each start reads the account it runs on.')
     } else out(`changed: ${changed.join(', ')}; no running session started before this run`)
   } else out('nothing changed: every plugin was already at the marketplace version')
   return failed ? 1 : 0

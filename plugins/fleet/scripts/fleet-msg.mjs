@@ -8,7 +8,11 @@
  *   fleet-msg reply <id> <answer...|->     answer an ask (run by the asked agent)
  *   fleet-msg selftest     post a marker line to this session's own inbox socket
  *
- * <to> is a Herdr agent name. `herdr agent get` says which harness it runs and its native session id:
+ *   fleet-msg who [--json]  every live agent: its address, role or task, place, harness, loadout, pane, session
+ *
+ * <to> is an address (registry.mjs, #446): coordinator@<place>, <place> (its coordinator), <task>@<place>, a bare
+ * <task>, `coordinator` (your own place's), a pane id or a session id; an old Herdr name works last. It resolves
+ * live (Herdr's agent list ∩ the session registry); delivery goes by the target's session id:
  *   claude -> one JSON line on the session's inbox socket (found in <claude dir>/sessions/<pid>.json)
  *   codex  -> `codex queue --thread <id> --message <text>`
  *   other  -> exit 2; with --allow-typing, `herdr agent prompt`, only when idle or done and unfocused
@@ -48,12 +52,12 @@ import {
 } from './lib/fleet-asks.mjs'
 
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
-import { readName, syncOnce } from './pane-name.mjs'
+import { AddressError, addressOf, displayName, liveAgents, resolveAddress, whoLines } from './registry.mjs'
 import { isMain } from './lib/is-main.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
-/** A Herdr pane id (`w2F:p6S`): Herdr resolves it like a name, so an agent that has none can still be reached (#438). */
-export const PANE = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/
+/** An address as typed: a word, `who@place`, a pane id or a session id (registry.mjs says what each means). */
+export const ADDRESS = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,96}$/
 export const MAX_TEXT = 8000
 
 class Fail extends Error {
@@ -63,18 +67,12 @@ class Fail extends Error {
   }
 }
 
-/** A recipient: a Herdr agent name or a pane id. */
 function checkRecipient(to, what) {
-  if (!PANE.test(to ?? '')) checkName(to, what)
+  if (!ADDRESS.test(to ?? ''))
+    throw new Fail(1, `${what} must be an address (coordinator@<place>, <task>@<place>, a pane or session id), got: ${to ?? '(none)'}`)
 }
 
-function checkName(name, what) {
-  if (!NAME.test(name ?? ''))
-    throw new Fail(
-      1,
-      `${what} must be a Herdr agent name ([a-z][a-z0-9_-]{0,31}), got: ${name ?? '(none)'}`,
-    )
-}
+const checkName = checkRecipient
 
 export function checkText(text) {
   if (!text || !text.trim()) throw new Fail(1, 'empty message')
@@ -92,18 +90,21 @@ export function route(agent) {
 }
 
 /**
- * One line before the text: who sent it, from what, how to reply. `from` is the sender's Herdr name
- * (none: no reply command); `claudeName` is its Claude session name, for the SendMessage hint.
+ * One line before the text: who sent it, from what, how to reply. `from` is the sender's address
+ * (`coordinator@feat-cms`, `<task>@<place>`), `session` its session id (the reply address when it has no other);
+ * `claudeName` is its Claude session name, for the SendMessage hint.
  */
-export function envelope({ from, fromHarness, toHarness, claudeName }) {
-  const who = `${from ?? 'an unnamed agent'}${fromHarness ? ` (${fromHarness})` : ''}`
+export function envelope({ from, session, fromHarness, toHarness, claudeName }) {
+  const tags = [fromHarness, session && `session ${session}`].filter(Boolean).join(', ')
+  const who = `${from ?? 'an agent'}${tags ? ` (${tags})` : ''}`
+  const to = from ?? session
   const hint =
     claudeName && fromHarness === 'claude' && toHarness === 'claude'
       ? ` or SendMessage to "${claudeName}"`
       : ''
-  return from
-    ? `[fleet-msg from ${who}; reply: fleet-msg send ${from} "<text>"${hint}]`
-    : `[fleet-msg from ${who}; it has no Herdr name, so no reply address]`
+  return to
+    ? `[fleet-msg from ${who}; reply: fleet-msg send ${to} "<text>"${hint}]`
+    : `[fleet-msg from ${who}; no reply address (sent from outside Herdr)]`
 }
 
 /** Claude config dirs' sessions/ folders ($CLAUDE_CONFIG_DIR, then ~/.claude*). */
@@ -188,7 +189,7 @@ function herdrAgents(run) {
   return Array.isArray(list) ? list : []
 }
 
-function getTarget(run, to) {
+function herdrGet(run, to) {
   let out
   try {
     out = JSON.parse(run('herdr', ['agent', 'get', to]))
@@ -199,58 +200,47 @@ function getTarget(run, to) {
         3,
         `can't reach Herdr (${why}). In a sandbox (Codex), re-run this command with approval to leave the sandbox.`,
       )
-    throw new Fail(1, `unknown agent "${to}" (herdr agent get failed: ${why})${unnamedHint(run, to)}`)
+    return null
   }
-  const a = out?.result?.agent
-  if (!a) throw new Fail(1, `unknown agent "${to}"${unnamedHint(run, to)}`)
-  return a
+  return out?.result?.agent ?? null
 }
 
 /**
- * For an unknown name (#368): the live agents Herdr shows without a name (pane id, harness, folder), so the sender
- * can tell a restarted session lost its name; the pane whose saved name (pane-name.mjs) is `to` says so.
+ * The live agent an address names: the registry first (registry.mjs), then Herdr's own name lookup (an agent from
+ * before 0.42.0, or one outside fleet). Returns { target (Herdr's entry), label (how to call it), all, self }.
+ * Fails (code 1) on zero or several matches, naming the live places or the matches.
  */
-export function unnamedHint(run, to) {
-  let list
-  try {
-    list = herdrAgents(run).filter((a) => a.pane_id && !a.name)
-  } catch {
-    return ''
+export function findTarget({ to, run, env = process.env, home }) {
+  const all = liveAgents({ run, env, ...(home ? { home } : {}) })
+  const self = all?.find((a) => a.pane === env.HERDR_PANE_ID) ?? null
+  if (all) {
+    let hit
+    try {
+      hit = resolveAddress(to, { all, self, env, ...(home ? { home } : {}) })
+    } catch (e) {
+      if (e instanceof AddressError) throw new Fail(e.code, e.message)
+      throw e
+    }
+    if (hit) return { target: hit.herdr, label: addressOf(hit, all, { env, ...(home ? { home } : {}) }) ?? hit.name ?? hit.pane, all, self, hit }
   }
-  if (!list.length) return ''
-  const rows = list.map((a) => {
-    const was = a.cwd ? readName(a.cwd, a.pane_id)?.name : undefined
-    return `${a.pane_id} (${a.agent ?? 'agent'}, ${a.cwd ?? 'folder unknown'})${was ? `, last named ${was}` : ''}`
-  })
-  const lost = list.some((a) => a.cwd && readName(a.cwd, a.pane_id)?.name === to)
-  return `. Unnamed agents: ${rows.join('; ')}.${lost ? ` ${to} lost its name in a restart; it comes back after its next turn, or ask its coordinator to run herdr agent rename <pane> ${to}` : ' If one of them is it, its name was lost in a restart: ask its coordinator to rename it'}`
+  const t = NAME.test(to) ? herdrGet(run, to) : null
+  if (t) return { target: t, label: to, all, self, hit: all?.find((a) => a.pane === t.pane_id) ?? null }
+  const places = all ? [...new Set(all.flatMap((a) => [a.branch, a.label]).filter((p) => p && /^[\w.-]+$/.test(p)))].sort() : []
+  throw new Fail(
+    1,
+    `unknown agent "${to}"${places.length ? `. Live places: ${places.join(', ')}` : ''}. \`fleet-msg who\` lists every live agent and its address`,
+  )
 }
 
-/** The sender: Herdr name (--from wins), harness, and Claude session name when it is Claude. */
-function whoAmI({ from, run, env, dirs }) {
-  let me
-  try {
-    me = herdrAgents(run).find((a) => a.pane_id && a.pane_id === env.HERDR_PANE_ID)
-  } catch {
-    // Herdr unreachable: the target lookup already worked, so this is rare
-  }
-  // an unnamed sender gets its name now (pane-name.mjs gives a default one), so the message carries a reply address;
-  // if Herdr won't rename it, its pane id is the address (#438)
-  if (me && !me.name && from === undefined) {
-    try {
-      const r = syncOnce({ env, run })
-      const named = /^(?:restored|named):(.+)$/.exec(r)?.[1]
-      if (named) me = { ...me, name: named }
-    } catch {
-      // the pane id below still works
-    }
-  }
-  const sid = me?.agent_session?.kind === 'id' ? me.agent_session.value : undefined
+/** The sender: its address (--from wins), session id, harness, and Claude session name when it is Claude. */
+function whoAmI({ from, run, env, dirs, all }) {
+  const list = all ?? liveAgents({ run, env }) ?? []
+  const me = list.find((a) => a.pane === env.HERDR_PANE_ID)
+  const sid = me?.session ?? undefined
   const claudeName =
-    me?.agent === 'claude' && sid
-      ? readRecords(dirs).find((r) => r.sessionId === sid)?.name
-      : undefined
-  return { from: from ?? me?.name ?? me?.pane_id ?? undefined, harness: me?.agent, claudeName }
+    me?.harness === 'claude' && sid ? readRecords(dirs).find((r) => r.sessionId === sid)?.name : undefined
+  const addr = me ? (addressOf(me, list, { env }) ?? me.name ?? me.pane) : undefined
+  return { from: from ?? addr, session: sid, harness: me?.harness, claudeName }
 }
 
 /**
@@ -270,18 +260,20 @@ export async function send({
   checkRecipient(to, 'recipient')
   if (from !== undefined) checkName(from, '--from')
   const body = checkText(text)
-  const target = getTarget(run, to)
+  const found = findTarget({ to, run, env })
+  const target = found.target
   const kind = route(target.agent)
-  const sender = whoAmI({ from, run, env, dirs })
+  const sender = whoAmI({ from, run, env, dirs, all: found.all })
   const head = envelope({
     from: sender.from,
+    session: sender.session,
     fromHarness: sender.harness,
     toHarness: kind,
     claudeName: sender.claudeName,
   })
   return deliver({
     target,
-    to,
+    to: found.label,
     msg: `${head}\n${body}`,
     from: sender.from,
     allowTyping,
@@ -297,7 +289,7 @@ async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) 
   const id = target.agent_session?.kind === 'id' ? target.agent_session.value : undefined
 
   if (kind === 'claude') {
-    const paths = findSockets({ id, name: to, cwd: target.cwd, dirs })
+    const paths = findSockets({ id, name: target.name, cwd: target.cwd, dirs })
     if (!paths.length)
       throw new Fail(
         3,
@@ -341,7 +333,7 @@ async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) 
     )
   }
   try {
-    run('herdr', ['agent', 'prompt', to, msg.replace(/\s*\n\s*/g, ' ')])
+    run('herdr', ['agent', 'prompt', target.pane_id ?? to, msg.replace(/\s*\n\s*/g, ' ')])
   } catch (e) {
     throw new Fail(3, `herdr agent prompt failed: ${String(e.stderr || e.message).trim()}`)
   }
@@ -364,19 +356,28 @@ function policyFromConfig(loadout, cwd, home = homedir()) {
   }
 }
 
-/** The caller's own Herdr entry (by HERDR_PANE_ID), its name and its loadout token. */
+/**
+ * The caller (by HERDR_PANE_ID): the name its asks carry (--from, its Herdr name, else its display name: task or
+ * place, which resolve back to it), its session id, loadout token, folder and harness, and the live agents.
+ */
 function me({ from, run, env }) {
-  let self
+  let all = []
   try {
-    self = herdrAgents(run).find((a) => a.pane_id && a.pane_id === env.HERDR_PANE_ID)
+    all = liveAgents({ run, env }) ?? []
   } catch {
     // Herdr unreachable
   }
+  const x = all.find((a) => a.pane === env.HERDR_PANE_ID) ?? null
+  const self = x?.herdr
+  const shown = x ? displayName(x, all)?.toLowerCase() : null
   return {
-    name: from ?? self?.name,
+    name: from ?? self?.name ?? (NAME.test(shown ?? '') ? shown : undefined),
+    session: x?.session ?? undefined,
     loadout: self?.tokens?.loadout ?? env.FLEET_LOADOUT,
     cwd: self?.cwd,
     harness: self?.agent,
+    all,
+    x,
   }
 }
 
@@ -440,7 +441,17 @@ export async function ask({
   } catch (e) {
     throw new Fail(3, `can't list Herdr agents (${String(e.stderr || e.message).trim()})`)
   }
-  const target = pickByLoadout(agents, loadout, { to, self: self.name })
+  // --to: any address (registry.mjs) of a live agent on that loadout, else a Herdr name among them
+  let target = null
+  if (to !== undefined) {
+    try {
+      const hit = resolveAddress(to, { all: self.all, self: self.x, env })
+      if (hit && hasLoadout(hit.herdr.tokens?.loadout ?? hit.loadout, loadout)) target = hit.herdr
+    } catch (e) {
+      if (!(e instanceof AddressError)) throw e
+    }
+  }
+  target ??= pickByLoadout(agents, loadout, { to, self: self.name })
   const root = treeRoot(self.cwd ?? cwd) ?? cwd
   const id = newId(self.name)
   const p = askPaths(root, id)
@@ -449,7 +460,8 @@ export async function ask({
     id,
     from: self.name,
     fromLoadout: self.loadout ?? null,
-    to: target.name,
+    to: target.name ?? target.pane_id,
+    toSession: target.agent_session?.kind === 'id' ? target.agent_session.value : null,
     loadout,
     askedAt,
   }
@@ -457,7 +469,7 @@ export async function ask({
   writeRecord(p.record, rec)
   await deliver({
     target,
-    to: target.name,
+    to: target.name ?? target.pane_id,
     msg: askMessage({ id, from: self.name, fromLoadout: self.loadout, question: body }),
     from: self.name,
     allowTyping,
@@ -512,12 +524,12 @@ export async function reply({
   const answer = text.trim()
   const self = me({ run, env })
   if (!self.name) throw new Fail(1, 'reply needs your Herdr name: run it inside Herdr')
-  const asker = getTarget(run, parsed.asker)
+  const asker = findTarget({ to: parsed.asker, run, env }).target
   const root = treeRoot(asker.cwd ?? cwd) ?? asker.cwd ?? cwd
   const p = askPaths(root, parsed.id)
   const rec = readRecord(p.record)
   if (!rec) throw new Fail(1, `no ask ${parsed.id} in ${parsed.asker}'s folder`)
-  if (rec.to !== self.name)
+  if (rec.toSession && self.session ? rec.toSession !== self.session : rec.to !== self.name)
     throw new Fail(1, `ask ${parsed.id} was for ${rec.to}, not ${self.name}`)
   if (rec.status) throw new Fail(1, `ask ${parsed.id} is already ${rec.status}`)
   const waiting = rec.waitUntil && now() < rec.waitUntil - 1000
@@ -538,7 +550,7 @@ export async function reply({
     !mayAsk(allowed, {
       asker: parsed.asker,
       askerLoadout: asker.tokens?.loadout,
-      coordinator: env.FLEET_COORDINATOR,
+      coordinator: isCoordinator(env.FLEET_COORDINATOR, asker, run, env) ? parsed.asker : env.FLEET_COORDINATOR,
     })
   ) {
     const message = refusalMessage({
@@ -592,6 +604,28 @@ export async function reply({
   return `answered ${parsed.asker}${file ? ` (long: ${file})` : ''}`
 }
 
+/** True when FLEET_COORDINATOR (an address, or an old Herdr name) names the asker's live session. */
+function isCoordinator(coordinator, asker, run, env) {
+  if (!coordinator) return false
+  try {
+    return findTarget({ to: coordinator, run, env }).target.pane_id === asker.pane_id
+  } catch {
+    return false
+  }
+}
+
+/** `fleet-msg who`: each live agent's address, role or task, place, harness, loadout, pane and session. */
+export function who({ run = runDefault, env = process.env, json = false } = {}) {
+  const all = liveAgents({ run, env })
+  if (!all) throw new Fail(3, "can't list Herdr agents (is Herdr running? in a sandbox, re-run with approval)")
+  if (!json) return whoLines(all).join('\n')
+  return JSON.stringify(
+    all.map((a) => ({ address: addressOf(a, all, { env }), session: a.session, role: a.role, task: a.task, place: { workspace: a.label, branch: a.branch, tree: a.tree }, harness: a.harness, loadout: a.loadout, pane: a.pane, name: a.name })),
+    null,
+    2,
+  )
+}
+
 /** Post a marker to this session's own inbox socket. */
 export async function selftest({ env = process.env, post = postSocket } = {}) {
   const path = env.CLAUDE_CODE_MESSAGING_SOCKET
@@ -622,9 +656,10 @@ async function stdinText() {
 }
 
 const USAGE = [
-  'usage: fleet-msg send <to> [--from <name>] [--allow-typing] <text...|->',
+  'usage: fleet-msg send <to> [--from <name>] [--allow-typing] <text...|->   <to>: coordinator@<place>, <place>, <task>@<place>, <task>, a pane or session id',
   '       fleet-msg ask --loadout <l> [--to <name>] [--wait <s>] [--from <name>] [--allow-typing] <question...|->',
   '       fleet-msg reply <id> <answer...|->',
+  '       fleet-msg who [--json]',
   '       fleet-msg selftest',
 ].join('\n')
 
@@ -657,6 +692,10 @@ export async function main(
       return 0
     }
     let out
+    if (cmd === 'who') {
+      process.stdout.write(`${who({ env, json: rest.includes('--json'), ...deps })}\n`)
+      return 0
+    }
     if (cmd === 'send') {
       const { opts, pos, text } = parseArgs(
         rest,
@@ -701,7 +740,7 @@ export async function main(
     return 0
   } catch (e) {
     process.stderr.write(`fleet-msg: ${e.message}\n`)
-    return e instanceof Fail ? e.code : 3
+    return Number.isInteger(e.code) ? e.code : 3
   }
 }
 

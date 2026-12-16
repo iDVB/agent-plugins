@@ -29,15 +29,15 @@ the same files goes to one agent.
 
 ## 5. Spawn
 
-Read [`references/spawn.md`](references/spawn.md) first. One name everywhere (tab = Herdr name = `--name`), one
-call per agent, literal pane ids, your session name in the prompt. **Loadout:** `loadout list --brief`; pick the
-smallest that covers the brief, add on (`+browser`, `+security`), note it in the brief. An agent
-lacks a tool? Restart it wider. You lack it? Start an agent on a loadout with it.
+Read [`references/spawn.md`](references/spawn.md) first. One task name per agent (`--name <task>`), one call
+each, literal pane ids. **Loadout:** `loadout list --brief`; pick the smallest that covers the brief, add on
+(`+browser`, `+security`), note it in the brief. An agent lacks a tool? Restart it wider. You lack it? Start an agent
+on a loadout with it.
 
 ## 6. Messaging
 
-Never type into an agent's pane: `SendMessage` to its name, else `fleet-msg send`. Agents report only when done,
-blocked or ready for review.
+Never type into an agent's pane: `SendMessage`, else `fleet-msg send <task>@<place>` (`fleet-msg who`). Agents
+report only when done, blocked or ready for review.
 
 ## 7. Integrate, close, report
 

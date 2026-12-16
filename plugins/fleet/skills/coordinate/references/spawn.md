@@ -16,10 +16,9 @@ typed into the pane:
 ```bash
 herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label <name> --no-focus | jq -r '.result.root_pane.pane_id'
 # → prints the new pane id, e.g. w4S:p4. Use that literal id below (separate calls).
-herdr pane run <pane-id> "<fleet>/bin/loadout exec <loadout> --role worker --coordinator <your session name> -- claude --name <name> --model <model-id> --autocompact 200000 'Start: read <shared brief>, then .fleet/briefs/<name>.md, and do that brief. Your loadout: <loadout>. Report to the coordinator with SendMessage to <your session name>, never herdr prompt.'"
+herdr pane run <pane-id> "<fleet>/bin/loadout exec <loadout> --role worker --coordinator coordinator@<your place> -- claude --name <name> --model <model-id> --autocompact 200000 'Start: read <shared brief>, then .fleet/briefs/<name>.md, and do that brief. Your loadout: <loadout>. Report to the coordinator with SendMessage to <your session name> (else fleet-msg send coordinator), never herdr prompt.'"
 herdr pane report-metadata <pane-id> --source fleet-loadout --token loadout=<loadout>   # the tab bar's $loadout
-herdr agent rename <pane-id> <name>   # "agent_not_found" for the first few seconds: retry once Herdr detects it
-herdr agent get <name> | jq -r '.result.agent.agent_status'   # working within ~10 s
+herdr agent get <pane-id> | jq -r '.result.agent.agent_status'   # working within ~10 s; fleet names it <name> (display only)
 ```
 
 `<fleet>` is the plugin root as an absolute path: the pane's shell doesn't have the plugin's `bin/` on `PATH`.
@@ -62,7 +61,7 @@ pane has focus. Create the tab, read the id it prints, then pass that id as writ
 - Going through the shell keeps any account shim or `claude` wrapper on `PATH`. The prompt sits in
   single quotes, so keep single quotes out of it (write session names bare or in double quotes).
 - **Fallback** when `pane run` can't be used: `herdr agent start <name> --kind claude --pane "$p"
---timeout 20000 -- $(loadout compile <loadout> --role worker --name <name> --coordinator <you> --format shell)
+--timeout 20000 -- $(loadout compile <loadout> --role worker --name <name> --coordinator coordinator@<place> --format shell)
 --name <name> --model <model-id> --autocompact 200000 '<first prompt>'` (keep the `$(loadout compile …)` substitution). It **times out** (it waits for an idle prompt
   and the agent is already working) and leaves the Herdr name unset. Treat it as started when
   `herdr agent list` shows a `working` agent on `$p`, then `herdr agent rename "$p" <name>`. Last
@@ -89,9 +88,10 @@ that file (`until [ -f … ]; do sleep 30; done` as a tracked background task) i
   new tab the human is only looking at). Briefs say "report with SendMessage to <session name>", never "or a herdr prompt"
   and never a pane id to type into.
 - **Messaging rule.** A Claude agent messaging a Claude agent on the same account uses `SendMessage`
-  with the Claude session name `ListAgents` shows (it can differ from the Herdr name). Every other
+  with the Claude session name `ListAgents` shows. Every other
   pairing, or a session `ListAgents` doesn't show (another Claude account, Codex), uses
-  `fleet-msg send <herdr name> "<text>"`. Never `herdr agent prompt`. The receiver runs nothing: the
+  `fleet-msg send <address> "<text>"`: `<task>@<place>` for an agent, `coordinator@<place>` for a coordinator, a pane
+  or session id (README § Agent addresses; `fleet-msg who` lists them). Never `herdr agent prompt`. The receiver runs nothing: the
   message arrives as a new turn, or between tool calls if it is busy, and its first line says how to
   reply. A Codex agent's `fleet-msg send` needs approval to leave its sandbox (the sandbox blocks the
   Herdr and Claude sockets), so the person sees one prompt per send; for a Codex worker also have it

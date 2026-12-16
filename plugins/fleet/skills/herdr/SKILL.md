@@ -15,4 +15,5 @@ table: [`references/rules.md`](references/rules.md). CLI: `herdr --skill`, then 
   (`pane split --current --no-focus`); new branch work in a worktree via `/tree new`.
 - Never type into the focused pane; message agents with `SendMessage` or `fleet-msg send`. Ask a live agent on
   another loadout with `fleet-msg ask --loadout <l>`, answer with `fleet-msg reply <id>`; both arrive fenced as data.
-- One name per agent: tab label = Herdr name = Claude `--name`. Close only what you opened; never stop the server.
+- Address agents by role and place: `fleet-msg send coordinator@feat-cms`, `<task>@<place>`; `fleet-msg who` lists
+  them. Tab labels and Herdr names are display only. Close only what you opened; never stop the server.

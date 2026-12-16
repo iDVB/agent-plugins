@@ -31,11 +31,13 @@ export function roleLine(env = process.env, bin = LOADOUT_BIN) {
   if (!env.FLEET_LOADOUT || !hookOn('role', env)) return ''
   const who = env.FLEET_AGENT_NAME ? `you are ${env.FLEET_AGENT_NAME}, ` : ''
   const coord = env.FLEET_COORDINATOR ? `; coordinator ${env.FLEET_COORDINATOR}` : ''
-  // three lines, each within the 200-character start-line budget (#236)
+  // four lines, each within the 200-character start-line budget (#236)
   return [
     `Fleet: ${who}loadout ${env.FLEET_LOADOUT}${coord}.`,
     `Missing a skill, MCP or plugin? \`${bin} list --brief\` names the layer;`,
     `\`${bin} add <layer>\` restarts you with it in place, conversation kept. Don't ask around or work around it.`,
+    // #446: agents are addressed by role and place, never by a name that drifts
+    'Messaging: "the coordinator of feat-cms" is `fleet-msg send coordinator@feat-cms "…"`; `coordinator` alone is yours; `<task>@<place>` an agent; `fleet-msg who` lists all.',
   ].join('\n')
 }
 

@@ -25,7 +25,7 @@
  * to itself when the hand-off can't load. `setup status` and `loadout doctor` look for the marker below.
  * @fleet-launcher-hands-off
  */
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -447,15 +447,6 @@ async function loadScript(root, name) {
   }
 }
 
-/** True when claude's args already name the session. */
-const hasName = (args) => args.some((a, i) => (a === '--name' || a === '-n' || a.startsWith('--name=')) && !args.slice(0, i).includes('--'))
-
-/** Start `pane-name.mjs wait` in the background: once Herdr sees this pane's agent, it gets FLEET_AGENT_NAME. */
-function detachNameDefault(root, env) {
-  const child = spawn(process.execPath, [join(root, 'scripts', 'pane-name.mjs'), 'wait'], { detached: true, stdio: 'ignore', env })
-  child.unref()
-}
-
 export async function main(argv, ctx = {}) {
   const env = ctx.env ?? process.env
   const err = ctx.err ?? ((s) => process.stderr.write(`${s}\n`))
@@ -507,7 +498,8 @@ export async function main(argv, ctx = {}) {
     return plain(`can't load fleet's loadout from the ${copyName(fleet)} at ${fleet.root} (${e.message.split('\n')[0]}); ${fixFor(fleet)}`)
   }
   // The coordinator seat of this Herdr workspace (scripts/seat.mjs): a plain start takes it when no live agent holds
-  // it, and comes back with the seat's loadout and name; `-l coordinator` takes it too; anything else gets the default.
+  // it, and comes back with the seat's loadout; `-l coordinator` takes it too; anything else gets the default. No name is
+  // filled in (#445): the session's registry record (registry.mjs) says who it is.
   const seatMod = ctx.seat ?? (await loadScript(fleet.root, 'seat'))
   let seat = null
   if (seatMod?.seatStart) {
@@ -517,26 +509,6 @@ export async function main(argv, ctx = {}) {
       if (seat.note) err(seat.note)
     } catch (e) {
       err(`fleet-claude: coordinator seat skipped (${e.message.split('\n')[0]})`)
-    }
-  }
-  // The name this pane's agent should have (#368): the seat's when it took the seat, else the pane's saved name (not
-  // when this start just left the coordinator's pane). Passed as --name, so loadout exec sets FLEET_AGENT_NAME, and
-  // a background pane-name restore re-applies it in Herdr whichever plugin copy Claude Code loads.
-  const pane = env.HERDR_PANE_ID
-  if (pane && !hasName(args)) {
-    let name = seat?.name ?? null
-    if (!name && !seat?.freed) {
-      const pn = ctx.paneName ?? (await loadScript(fleet.root, 'pane-name'))
-      try {
-        name = pn?.readName?.(ctx.cwd ?? process.cwd(), pane)?.name ?? null
-      } catch {}
-    }
-    if (name) {
-      const end = args.indexOf('--')
-      args.splice(end < 0 ? args.length : end, 0, '--name', name)
-      try {
-        ;(ctx.detachName ?? detachNameDefault)(fleet.root, { ...env, FLEET_AGENT_NAME: name })
-      } catch {}
     }
   }
   let launched = null

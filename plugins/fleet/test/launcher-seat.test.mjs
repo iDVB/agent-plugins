@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { main as launch } from '../bin/fleet-claude.mjs'
-import { claimSeat, flagsRole, noteSeatName, readSeats, seatFile, seatStart } from '../scripts/seat.mjs'
+import { claimSeat, flagsRole, readSeats, seatFile, seatStart } from '../scripts/seat.mjs'
 
 /** A temp state dir and a git tree; env for pane `pane` inside Herdr. */
 function world() {
@@ -46,20 +46,20 @@ describe('seatStart', () => {
     const w = world()
     start(w, 'w1:p1', [])
     const s = start(w, 'w1:p2', [], ['w1:p1', 'w1:p2'])
-    assert.deepEqual(s, { flags: [], name: null, took: false, freed: false, ws: 'w1', note: null })
+    assert.deepEqual(s, { flags: [], took: false, freed: false, ws: 'w1', note: null })
     assert.equal(readSeats(w.file).w1.pane, 'w1:p1')
   })
 
-  it('a coordinator that restarts while its agents run comes back with its name and loadout, in any pane', () => {
+  it('a coordinator that restarts while its agents run comes back on its loadout, in any pane, with no name (#445)', () => {
     const w = world()
     start(w, 'w1:p1', ['--loadout', 'coordinator+browser'])
-    assert.equal(noteSeatName({ env: w.envFor('w1:p1'), ws: 'w1', pane: 'w1:p1', name: 'lead' }), true)
     // same pane, its agents still running in p2 and p3
     let s = start(w, 'w1:p1', [], ['w1:p2', 'w1:p3'])
     assert.equal(s.took, true)
-    assert.equal(s.name, 'lead')
+    assert.equal('name' in s, false)
+    assert.equal('name' in readSeats(w.file).w1, false)
     assert.deepEqual(s.flags, ['--loadout', 'coordinator+browser'])
-    assert.match(s.note, /starting as lead, coordinator\+browser/)
+    assert.match(s.note, /starting as coordinator\+browser/)
     // the holder's pane is gone: a plain start in a new pane takes the seat; --add stacks on the seat's loadout
     s = start(w, 'w1:p9', ['--add', 'skills:x'], ['w1:p2'])
     assert.equal(s.took, true)
@@ -91,11 +91,9 @@ describe('seatStart', () => {
   it('a seat taken in another tree (a reused workspace id) is a new seat', () => {
     const w = world()
     start(w, 'w1:p1', ['--loadout', 'coordinator+browser'])
-    noteSeatName({ env: w.envFor('w1:p1'), ws: 'w1', pane: 'w1:p1', name: 'lead' })
     const other = join(w.root, 'other')
     mkdirSync(join(other, '.git'), { recursive: true })
     const s = seatStart({ env: w.envFor('w1:p1'), cwd: other, flags: [], herdr: fakeHerdr() })
-    assert.equal(s.name, null)
     assert.deepEqual(s.flags, ['--role', 'coordinator'])
   })
 
@@ -113,23 +111,13 @@ describe('seatStart', () => {
   it('claimSeat (herdr-wt\'s first agent in a new tree) takes the seat unless a live agent elsewhere holds it', () => {
     const w = world()
     const claim = (pane, agents, o = {}) => claimSeat({ env: w.envFor(pane), pane, cwd: w.tree, herdr: fakeHerdr(agents), now: () => 0, ...o })
-    assert.equal(claim('w1:p1', [], { name: 'feat-x' }), 'claimed')
-    assert.deepEqual(readSeats(w.file).w1, { tree: w.tree, pane: 'w1:p1', name: 'feat-x', flags: ['--role', 'coordinator'], at: new Date(0).toISOString() })
+    assert.equal(claim('w1:p1', []), 'claimed')
+    assert.deepEqual(readSeats(w.file).w1, { tree: w.tree, pane: 'w1:p1', flags: ['--role', 'coordinator'], at: new Date(0).toISOString() })
     assert.equal(claim('w1:p2', ['w1:p1']), 'held')
     assert.equal(claim('w1:p2', [], { herdr: () => null }), 'no-herdr')
     assert.equal(claimSeat({ cwd: w.tree }), 'outside')
-    // its restart in the same pane comes back named
-    assert.equal(start(w, 'w1:p1', []).name, 'feat-x')
-  })
-
-  it('noteSeatName writes only for the holder\'s pane, and only a change', () => {
-    const w = world()
-    start(w, 'w1:p1', [])
-    const env = w.envFor('w1:p1')
-    assert.equal(noteSeatName({ env, ws: 'w1', pane: 'w1:p2', name: 'x' }), false)
-    assert.equal(noteSeatName({ env, ws: 'w1', pane: 'w1:p1', name: 'lead' }), true)
-    assert.equal(noteSeatName({ env, ws: 'w1', pane: 'w1:p1', name: 'lead' }), false)
-    assert.equal(noteSeatName({ env, ws: 'w9', pane: 'w1:p1', name: 'lead' }), false)
+    // its restart in the same pane comes back as coordinator
+    assert.deepEqual(start(w, 'w1:p1', []).flags, ['--role', 'coordinator'])
   })
 })
 
@@ -144,7 +132,7 @@ function scene() {
   return { ...w, self: join(fleet, 'bin', 'fleet-claude.mjs') }
 }
 
-async function run(s, argv, { pane = 'w1:p2', agents = [], detached = [] } = {}) {
+async function run(s, argv, { pane = 'w1:p2', agents = [] } = {}) {
   const execs = []
   const errs = []
   await launch(argv, {
@@ -154,10 +142,8 @@ async function run(s, argv, { pane = 'w1:p2', agents = [], detached = [] } = {})
     self: s.self,
     herdr: fakeHerdr(agents),
     seat: await import('../scripts/seat.mjs'),
-    paneName: await import('../scripts/pane-name.mjs'),
     err: (l) => errs.push(l),
     spawn: () => 0,
-    detachName: (root, env) => detached.push(env.FLEET_AGENT_NAME),
     load: async () => ({ main: async (a, ctx) => (execs.push(a), ctx.spawn('claude', [], {})) }),
   })
   return { execs, errs }
@@ -183,21 +169,13 @@ describe('launcher and the seat', () => {
     assert.deepEqual(r.errs, [])
   })
 
-  it('#368: a restart gets its name back as --name (seat name, else the pane\'s record), with a background restore', async () => {
+  it('#445: the launcher never fills in --name, from the seat or anywhere else; a name given by hand passes through', async () => {
     const s = scene()
+    // the coordinator's seat, and a helper that ran in the same workspace: nothing carries a name onto a restart
     await run(s, [], { pane: 'w1:p1' })
-    noteSeatName({ env: s.envFor('w1:p1'), ws: 'w1', pane: 'w1:p1', name: 'lead' })
-    const detached = []
-    let r = await run(s, ['-c'], { pane: 'w1:p5', detached })
-    assert.deepEqual(r.execs, [['exec', '--role', 'coordinator', '--', 'claude', '-c', '--name', 'lead']])
-    assert.deepEqual(detached, ['lead'])
-    // a worker pane with a saved record, restarted with -l base -c
-    mkdirSync(join(s.tree, '.fleet', 'names'), { recursive: true })
-    writeFileSync(join(s.tree, '.fleet', 'names', 'w1_p7.json'), JSON.stringify({ name: 'smith', pane: 'w1:p7', cwd: s.tree }))
-    r = await run(s, ['-l', 'base', '-c'], { pane: 'w1:p7', agents: ['w1:p5'] })
-    assert.deepEqual(r.execs, [['exec', '--loadout', 'base', '--', 'claude', '-c', '--name', 'smith']])
-    // a name given by hand wins
-    r = await run(s, ['-l', 'base', '--name', 'x'], { pane: 'w1:p7', agents: ['w1:p5'] })
+    let r = await run(s, ['-c'], { pane: 'w1:p1', agents: ['w1:p5'] })
+    assert.deepEqual(r.execs, [['exec', '--role', 'coordinator', '--', 'claude', '-c']])
+    r = await run(s, ['-l', 'base', '--name', 'x'], { pane: 'w1:p7', agents: ['w1:p1'] })
     assert.deepEqual(r.execs, [['exec', '--loadout', 'base', '--', 'claude', '--name', 'x']])
   })
 })

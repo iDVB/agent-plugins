@@ -57,7 +57,7 @@ to `.fleet/loadout.json` or any loadout or settings file for this.
 ## Messaging
 
 - Report with the **`SendMessage`** tool to the coordinator session named in your start prompt.
-  Your own session name is your Herdr name (you were started with `--name`), so the coordinator
+  Your task name (`--name`) and place make your address (`<task>@<place>`), so the coordinator
   already knows who you are. If it doesn't answer, run `ListAgents`.
 - Message only when **done, blocked, or ready for review.** Never acknowledgements, progress
   pings, or "starting now" — every message lands in the human's prompt.
@@ -65,7 +65,7 @@ to `.fleet/loadout.json` or any loadout or settings file for this.
   `pane send-text` toward the coordinator or any focused pane (a hook denies it when the pane has focus).
   Report with the `SendMessage` tool, even if a brief names a pane. If the coordinator isn't in
   `ListAgents` (another Claude account) or you have no `SendMessage`, use
-  `fleet-msg send <coordinator's Herdr name> "<report>"`.
+  `fleet-msg send coordinator "<report>"` (your own place's coordinator; another place's is `coordinator@<place>`).
 - **Findings go on the board** _(only if the repo has a `board` skill; otherwise report findings to the coordinator)_. When your job is to test, review or beta-test, file each problem as a
   card with the `board` skill (`board file …`). Report the card numbers, not
   the findings. Working a card: `board claim`, then comment the fix sha on it. Leave the status to

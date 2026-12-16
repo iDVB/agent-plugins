@@ -1,5 +1,5 @@
 {
-  "description": "fleet for Codex: active trials at session start, the Herdr pane-input guard, the Herdr pane name kept across a restart, context checkpoints before Codex compacts in place (model_auto_compact_token_limit). Claude Code uses hooks.json.",
+  "description": "fleet for Codex: active trials at session start, the Herdr pane-input guard, each session's registry record (who it is, by session id) and its Herdr name set once, context checkpoints before Codex compacts in place (model_auto_compact_token_limit). Claude Code uses hooks.json.",
   "hooks": {
     "SessionStart": [
       {
@@ -18,9 +18,9 @@
           },
           {
             "type": "command",
-            "command": "node \"$PLUGIN_ROOT/scripts/pane-name.mjs\" session; exit 0",
+            "command": "node \"$PLUGIN_ROOT/scripts/registry.mjs\" session; exit 0",
             "timeout": 5,
-            "statusMessage": "fleet: Herdr pane name"
+            "statusMessage": "fleet: agent registry"
           }
         ]
       }
@@ -58,12 +58,6 @@
             "command": "node \"$PLUGIN_ROOT/scripts/context-checkpoint.mjs\" stop; exit 0",
             "timeout": 10,
             "statusMessage": "fleet: context checkpoint"
-          },
-          {
-            "type": "command",
-            "command": "node \"$PLUGIN_ROOT/scripts/pane-name.mjs\" stop; exit 0",
-            "timeout": 5,
-            "statusMessage": "fleet: Herdr pane name"
           }
         ]
       }

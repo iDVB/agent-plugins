@@ -89,8 +89,27 @@ describe('loadout add (#441): an agent adds a layer to itself and carries on', (
     assert.equal(r.code, 0, r.err)
     assert.equal(r.plans.length, 1)
     assert.equal(r.plans[0].pane, 'w1:p2')
-    assert.match(r.plans[0].command, /exec base\+artifact -- claude --resume abc --name feat-x '/)
-    assert.match(r.out, /Restarting on base\+artifact when this turn ends.*as feat-x/)
+    // #445: the Herdr name (feat-x in the fake) is never read back as the session's --name
+    assert.match(r.plans[0].command, /exec base\+artifact -- claude --resume abc '/)
+    const named = await run(['add', 'artifact'], { FLEET_LOADOUT: 'base', FLEET_AGENT_NAME: 'smith-task', HERDR_PANE_ID: 'w1:p2', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc' })
+    assert.match(named.plans[0].command, /-- claude --resume abc --name smith-task '/)
+    assert.match(named.out, /Restarting on base\+artifact when this turn ends.*as smith-task/)
+  })
+
+  it('loadout restart (#445): the same loadout, role and coordinator, --resume <id>, same pane', async () => {
+    const r = await run(['restart'], { FLEET_LOADOUT: 'coordinator+browser', FLEET_ROLE: 'coordinator', HERDR_PANE_ID: 'w1:p2', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc' })
+    assert.equal(r.code, 0, r.err)
+    assert.equal(r.plans[0].pane, 'w1:p2')
+    assert.equal(r.plans[0].loadout, 'coordinator+browser')
+    assert.match(r.plans[0].command, /exec coordinator\+browser --role coordinator -- claude --resume abc 'Restarted on loadout coordinator\+browser \(loadout restart\)/)
+    assert.doesNotMatch(r.plans[0].command, /--name/)
+    assert.match(r.out, /says it restarted/)
+    const codex = await run(['restart'], { FLEET_LOADOUT: 'base', HERDR_PANE_ID: 'w1:p2', CODEX_THREAD_ID: 't-1' })
+    assert.match(codex.plans[0].command, /exec base -- codex resume t-1 '/)
+    const bad = await run(['restart', 'artifact'], { FLEET_LOADOUT: 'base', HERDR_PANE_ID: 'w1:p2', CLAUDE_CODE_SESSION_ID: 'abc' })
+    assert.notEqual(bad.code, 0)
+    assert.match(bad.err, /usage: loadout restart/)
+    assert.equal(bad.plans.length, 0)
   })
 
   it('takes the session id from Herdr when the env has none; outside Herdr prints the command for the person', async () => {

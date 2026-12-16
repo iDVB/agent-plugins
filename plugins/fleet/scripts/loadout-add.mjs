@@ -10,7 +10,11 @@
  * busy folder resumes the right session; the first prompt says what was added. Outside Herdr it prints that command
  * for the person.
  *
+ * `loadout restart` (#445) is the same restart on the same loadout, e.g. to load a new plugin release. The `--name` is
+ * FLEET_AGENT_NAME only (the task it was spawned with), never a name read back from Herdr.
+ *
  *   loadout add <layer>                         (loadout.mjs) check the layer, start the helper, say what happens
+ *   loadout restart                             (loadout.mjs) the same, on the same loadout
  *   node loadout-add.mjs restart <plan.json>    the detached helper
  */
 import { execFileSync, spawn } from 'node:child_process'
@@ -37,12 +41,15 @@ export function sessionOf(env = process.env) {
 }
 
 /**
- * What the restart runs: the loadout, the command line typed into the pane, the first prompt.
- * @param {{ current: string, layer: string, id: string, harness: 'claude'|'codex', name?: string|null, role?: string|null, coordinator?: string|null, bin?: string }} p
+ * What the restart runs: the loadout, the command line typed into the pane, the first prompt. No `layer`: the same
+ * loadout (`loadout restart`).
+ * @param {{ current: string, layer?: string|null, id: string, harness: 'claude'|'codex', name?: string|null, role?: string|null, coordinator?: string|null, bin?: string }} p
  */
-export function plan({ current, layer, id, harness, name = null, role = null, coordinator = null, bin = LOADOUT_BIN }) {
-  const loadout = `${current}+${layer}`
-  const prompt = `Restarted on loadout ${loadout}: added ${layer} (loadout add). Your conversation is kept; carry on with the task.`
+export function plan({ current, layer = null, id, harness, name = null, role = null, coordinator = null, bin = LOADOUT_BIN }) {
+  const loadout = layer ? `${current}+${layer}` : current
+  const prompt = layer
+    ? `Restarted on loadout ${loadout}: added ${layer} (loadout add). Your conversation is kept; carry on with the task.`
+    : `Restarted on loadout ${loadout} (loadout restart), so this session runs the plugin versions installed now. Your conversation is kept; carry on with the task.`
   const exec = [bin, 'exec', loadout, ...(role ? ['--role', role] : []), ...(coordinator ? ['--coordinator', coordinator] : []), '--']
   const tail = harness === 'codex' ? ['codex', 'resume', id, prompt] : ['claude', '--resume', id, ...(name ? ['--name', name] : []), prompt]
   return { loadout, prompt, command: [...exec, ...tail].map(q).join(' ') }
@@ -55,16 +62,6 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 export function paneInfo(pane, herdr = herdrDefault) {
   try {
     return JSON.parse(herdr(['pane', 'get', pane]))?.result?.pane ?? null
-  } catch {
-    return null
-  }
-}
-
-/** This pane's agent name from `herdr agent list`, or null. */
-export function paneAgentName(pane, herdr = herdrDefault) {
-  try {
-    const list = JSON.parse(herdr(['agent', 'list']))?.result?.agents ?? []
-    return list.find((a) => a.pane_id === pane)?.name ?? null
   } catch {
     return null
   }
