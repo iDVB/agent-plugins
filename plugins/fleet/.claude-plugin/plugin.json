@@ -1,6 +1,6 @@
 {
   "name": "fleet",
-  "version": "0.46.2",
+  "version": "0.47.0",
   "description": "Run a fleet of coding agents in Herdr tabs: coordinate, park, unpark, tree, board, fleet-msg messaging, a usage footer for several Claude accounts, and Herdr guards (no typing into a focused pane, no hidden subagents). Pair it with the guard plugin for secret and merge guards.",
   "license": "MIT"
 }

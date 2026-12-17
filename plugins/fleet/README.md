@@ -18,9 +18,15 @@ need nothing. Codex and Antigravity: see [Harness support](#harness-support).
 
 ### Update (automatic; one command per account by hand)
 
-**Automatic:** at a session's start, at most every 6 hours per account, fleet runs `fleet-update --keep --yes` for
-that account in the background (`scripts/auto-update.mjs`; log in `~/.local/state/fleet/auto-update/`). New
-sessions load the new versions; a running one keeps its own until it restarts, and the footer marks it
+**Automatic, before every start (#483): one restart is enough.** `loadout exec` (every `claude` through the
+launcher, `claude -c` / `--resume`, `loadout restart`, `loadout add`) first asks the marketplace whether a newer
+release is out (one `git ls-remote`, 5s; a pinned tag needs no network) and, when one is, runs
+`fleet-update --keep --yes` for that account before Claude (or Codex) starts, so the session loads it. It prints one
+line (`fleet: updated guard 0.22.0 → 0.23.0`); offline, slow, a failed update or another update holding the lock
+(it waits up to 60s) launches with what is installed and says so. If a session still loaded an older copy than the
+one installed (a resume, #378), its SessionStart says so. **Background, for sessions started without the launcher:**
+at a session's start, at most every 6 hours per account, the same update runs in the background (log in
+`~/.local/state/fleet/auto-update/`); a running session keeps its versions until it restarts, and the footer marks it
 `v<old> ↑<new>`. Per-folder copies move with it. Off: `FLEET_AUTO_UPDATE=off`, or `"autoUpdate": false` in a repo's
 `fleet.config.json`; never in CI, cloud sessions, or a copy loaded by path. A failed run shows one line at the next
 session start. An account on fleet 0.45.1 or older has no automatic updater yet: run `fleet-update` once there by

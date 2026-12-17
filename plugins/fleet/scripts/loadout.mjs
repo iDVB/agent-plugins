@@ -48,6 +48,7 @@ import { readMetrics, report } from './loadout-record.mjs'
 import { accountLine, catalogLines, KINDS, loadLayers, matches, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { copyLine, LAUNCHER_SRC, setup } from './loadout-setup.mjs'
 import { repoFacts, repoRootOf, teamWarnings } from './loadout-team.mjs'
+import { launchUpdate } from './auto-update.mjs'
 import { isMain } from './lib/is-main.mjs'
 import { addressOf, gitInfo, isCoordinatorSession, liveAgents, selfAddress, sessionForPane } from './registry.mjs'
 import { claudeDir, leftoverLines, ownMarketplace, readClaude } from './update.mjs'
@@ -323,9 +324,24 @@ COMMANDS.compile = ({ opts, ctx }) => {
   return 0
 }
 
-COMMANDS.exec = ({ opts, rest, ctx }) => {
+COMMANDS.exec = async ({ opts, rest, ctx }) => {
   if (!rest.length) throw new Error('usage: loadout exec [name] [options] -- <claude|codex|agy> [args…]')
   const harness = basename(rest[0])
+  // #483: one restart is enough. Before the session starts, update to a newer release if there is one, so the session
+  // loads it. Lines go straight to stderr (a launcher buffers ctx.err until launch; this one can take a while).
+  const preLaunch = async (env) => {
+    if (harness !== 'claude' && harness !== 'codex') return env
+    try {
+      const say = ctx.note ?? ((l) => process.stderr.write(`${l}\n`))
+      const r = await (ctx.launchUpdate ?? launchUpdate)({ harness, env, home: ctx.home, cwd: ctx.cwd ?? process.cwd(), onLine: say })
+      return r.env
+    } catch (e) {
+      ;(ctx.note ?? ctx.err)(`fleet: plugin update check skipped (${String(e?.message ?? e).split('\n')[0]})`)
+      return env
+    }
+  }
+  // Codex: before the hook-trust check below, so an update's new hooks are what it checks.
+  if (harness === 'codex') ctx = { ...ctx, env: await preLaunch(ctx.env ?? process.env) }
   const owned = ownedFlagsIn(rest.slice(1))
   if (harness === 'claude' && owned.length) throw new Error(`${owned.join(', ')}: the loadout sets these; change the loadout instead`)
   const ownedCodex = harness === 'codex' ? ownedCodexFlags(rest.slice(1)) : []
@@ -352,6 +368,11 @@ COMMANDS.exec = ({ opts, rest, ctx }) => {
       ctx = { ...ctx, env: launchEnv }
       args = crossAccountResume(args, la.to, { env: launchEnv, err: ctx.err, home: ctx.home })
     }
+  }
+  // Claude: after the account choice, so the update is for the account this session starts on.
+  if (harness === 'claude') {
+    launchEnv = await preLaunch(launchEnv)
+    ctx = { ...ctx, env: launchEnv }
   }
   const c = compileFor(ctx, { ...opts, launch: true }, harness)
   for (const w of c.warnings) ctx.err(`loadout: ${w}`)
