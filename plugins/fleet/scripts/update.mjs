@@ -21,7 +21,9 @@
  * fleet-update run in an agent session. Refreshing and updating need no person.
  *
  * --keep: leave each account's pointer where it is (a missing marketplace is added, following the default branch);
- * `loadout setup write` uses it to add what is missing without moving an account off its release.
+ * `loadout setup write` uses it to add what is missing without moving an account off its release. It never moves a
+ * plugin backwards (#481): when the pin offers an older version than the installed one, or doesn't offer the plugin,
+ * that plugin is left as it is and the run warns about the stale pin (`fleet-update latest` follows the default branch).
  *
  * --cleanup (#313): after the update, removes this account's per-folder records of the three plugins, so each folder
  * has one scope: the account's user-scope install, which serves every tree since 0.40. A local-scope record in an
@@ -195,6 +197,21 @@ export function alignRecords(dir, { dryRun = false } = {}) {
   return moved
 }
 
+/**
+ * --keep never moves a plugin backwards (#481): a pin to an old tag would install that tag's older versions over
+ * newer ones, and a plugin the old marketplace doesn't offer (codex-hooks before 0.45) can't install at all.
+ * Returns the plugins to leave as they are, with why.
+ */
+export function heldBack(state, plugins) {
+  const held = []
+  for (const p of plugins) {
+    const offered = offeredVersion(state.root, p)
+    if (offered == null) held.push({ plugin: p, why: `${p}: not in this marketplace` })
+    else if (state.user[p] !== undefined && cmpVersion(offered, state.user[p]) < 0) held.push({ plugin: p, why: `${p} ${state.user[p]} kept (the pin offers ${offered})` })
+  }
+  return held
+}
+
 /** The commands that move the pointer, or []. `fresh` is true when the marketplace is (re-)added. */
 export function claudePointerSteps(state, { market, want, source }) {
   if (!state.present) return { steps: [['plugin', 'marketplace', 'add', withRef(source, want)]], fresh: true }
@@ -212,11 +229,12 @@ export function claudePluginSteps(state, market) {
   return PLUGINS.map((p) => (state.user[p] === undefined ? ['plugin', 'install', `${p}@${market}`, '--scope', 'user'] : ['plugin', 'update', `${p}@${market}`, '--scope', 'user']))
 }
 
-export function claudeCheck(state, { want, label, plugins = PLUGINS }) {
+export function claudeCheck(state, { want, label, plugins = PLUGINS, held = [] }) {
   const bad = []
   if (!state.present) bad.push(`${label}: the marketplace is not added`)
   else if ((state.ref ?? null) !== (want ?? null)) bad.push(`${label}: pointer is ${state.ref ?? 'the default branch'}, wanted ${want ?? 'the default branch'}`)
   for (const p of plugins) {
+    if (held.includes(p)) continue
     const offered = offeredVersion(state.root, p)
     if (state.user[p] === undefined) bad.push(`${label}: ${p} has no user-scope install`)
     else if (offered && state.user[p] !== offered) bad.push(`${label}: ${p} user-scope install is ${state.user[p]}, the marketplace has ${offered}`)
@@ -396,7 +414,7 @@ export function update(o, ctx) {
         pointer: (s) => claudePointerSteps(s, { market, want: wantFor(s), source }),
         refresh: [['plugin', 'marketplace', 'update', market]],
         plugins: (s) => claudePluginSteps(s, market),
-        check: (s, label, w) => claudeCheck(s, { want: w, label }),
+        check: (s, label, w, held) => claudeCheck(s, { want: w, label, held }),
         exec: (args, cwd = NEUTRAL) => run('claude', args, { env: runEnv, cwd }),
       })
     }
@@ -414,7 +432,7 @@ export function update(o, ctx) {
         refresh: [['plugin', 'marketplace', 'upgrade', market]],
         plugins: () => codexPluginSteps(market),
         list: CODEX_PLUGINS,
-        check: (s, label, w) => claudeCheck(s, { want: w, label, plugins: CODEX_PLUGINS }),
+        check: (s, label, w, held) => claudeCheck(s, { want: w, label, plugins: CODEX_PLUGINS, held }),
         exec: (args, cwd = NEUTRAL) => run('codex', args, { env, cwd }),
       })
   }
@@ -457,9 +475,14 @@ export function update(o, ctx) {
         break
       }
     }
+    let held = []
     if (ok) {
       const mid = t.read()
-      for (const s of t.plugins(mid)) {
+      held = o.keep ? heldBack(mid, list) : []
+      if (held.length)
+        out(`  warning: the pointer is pinned to ${ptr(w)}, older than this account's install: ${held.map((h) => h.why).join('; ')}. Nothing is moved backwards; \`fleet-update latest\` follows the default branch (#481)`)
+      const skip = new Set(held.map((h) => `${h.plugin}@${market}`))
+      for (const s of t.plugins(mid).filter((s) => !skip.has(s[2]))) {
         const r = t.exec(s)
         out(`  ${show(bin, s)}: ${r.ok ? 'ok' : `failed (${lastLine(r)})`}`)
         if (!r.ok) ok = false
@@ -467,7 +490,7 @@ export function update(o, ctx) {
     }
     const after = t.read()
     out(`  after: pointer ${after.present ? ptr(after.ref) : 'marketplace not added'}; ${list.map((p) => `${p} ${fmt(after.user[p])}`).join(', ')}`)
-    const bad = t.check(after, t.label, w)
+    const bad = t.check(after, t.label, w, held.map((h) => h.plugin))
     for (const b of bad) out(`  MISMATCH ${b}`)
     if (!ok || bad.length) failed = true
     for (const p of list) if (before.user[p] !== after.user[p]) changed.push(`${t.kind} ${p}`)

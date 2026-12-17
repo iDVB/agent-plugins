@@ -23,7 +23,9 @@ that account in the background (`scripts/auto-update.mjs`; log in `~/.local/stat
 sessions load the new versions; a running one keeps its own until it restarts, and the footer marks it
 `v<old> ↑<new>`. Per-folder copies move with it. Off: `FLEET_AUTO_UPDATE=off`, or `"autoUpdate": false` in a repo's
 `fleet.config.json`; never in CI, cloud sessions, or a copy loaded by path. A failed run shows one line at the next
-session start.
+session start. An account on fleet 0.45.1 or older has no automatic updater yet: run `fleet-update` once there by
+hand. An account pinned to an old tag stays on it, but `--keep` never moves a plugin backwards: it warns about the
+stale pin instead (`fleet-update latest` follows the newest release; #481).
 
 The public repo is tagged once per release (`v<fleet version>`, one tag for fleet, guard and extras). Each account's
 copy of the marketplace either **follows** the default branch (the newest release) or **points at a tag** and stays

@@ -103,6 +103,22 @@ describe('fleet-update (Claude Code)', () => {
     assert.throws(() => parseArgs(['--keep', 'v1']), /takes no tag/)
   })
 
+  it('--keep never moves a plugin backwards when the pin is older than the install (#481)', () => {
+    const a = account({ ref: 'v1.5.0', user: { fleet: '2.0.0', guard: '2.0.0', extras: '1.0.0' } })
+    assert.equal(a.go('--keep'), 0, a.text())
+    assert.equal(a.state().ref, 'v1.5.0')
+    assert.deepEqual(a.state().user, { fleet: '2.0.0', guard: '2.0.0', extras: '1.5.0' }, 'older pins hold; a newer offer still updates')
+    assert.ok(!a.changes().some((c) => /update (fleet|guard)@/.test(c)), a.changes().join('\n'))
+    assert.match(a.text(), /warning: the pointer is pinned to v1\.5\.0, older than this account's install: fleet 2\.0\.0 kept \(the pin offers 1\.5\.0\); guard 2\.0\.0 kept.*fleet-update latest/)
+    assert.doesNotMatch(a.text(), /MISMATCH/)
+  })
+
+  it('an explicit older tag still moves back (the person asked for it)', () => {
+    const a = account({ user: { fleet: '2.0.0', guard: '2.0.0', extras: '2.0.0' } })
+    assert.equal(a.go('v1.5.0'), 0, a.text())
+    assert.equal(a.state().user.fleet, '1.5.0')
+  })
+
   it('adds a missing marketplace and installs (not updates) at user scope', () => {
     const a = account({ present: false, user: {} })
     assert.equal(a.go(), 0, a.text())
@@ -243,6 +259,28 @@ describe('fleet-update (Codex)', () => {
     assert.equal(update(parseArgs(['--codex-only']), ctx), 0, lines.join('\n'))
     assert.deepEqual(calls, [`codex plugin marketplace remove ${M}`, `codex plugin marketplace add https://example.com/o/r.git`, `codex plugin marketplace upgrade ${M}`, ...['fleet', 'guard', 'extras', 'codex-hooks'].map((p) => `codex plugin add ${p}@${M}`)])
     assert.equal(readCodex(home, M, mroot).user.fleet, '2.0.0')
+  })
+
+  it('--keep on an old pin: no downgrade, and a plugin the pin lacks (codex-hooks) is skipped, not a failure (#481)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-update-codex-keep-'))
+    const home = join(root, 'codex')
+    const mroot = join(root, 'snap')
+    const all = ['fleet', 'guard', 'extras', 'codex-hooks']
+    put(join(home, 'config.toml'), `[marketplaces.${M}]\nsource_type = "git"\nsource = "https://example.com/o/r.git"\nref = "v0.40.1"\n\n${all.map((p) => `[plugins."${p}@${M}"]\nenabled = true\n`).join('\n')}`)
+    for (const p of all) mkdirSync(join(home, 'plugins', 'cache', M, p, '0.46.1'), { recursive: true })
+    const old = ['fleet', 'guard', 'extras']
+    for (const p of old) put(join(mroot, 'plugins', p, 'plugin.json'), { name: p, version: '0.40.1' })
+    put(join(mroot, '.claude-plugin', 'marketplace.json'), { name: M, plugins: old.map((name) => ({ name, source: `./plugins/${name}` })) })
+    const calls = []
+    const run = (bin, args) => {
+      calls.push(`${bin} ${args.join(' ')}`)
+      return { ok: true, stdout: '', stderr: '' }
+    }
+    const lines = []
+    const ctx = { env: { CODEX_HOME: home }, home: root, run, out: (s) => lines.push(s), market: M, codexRoot: mroot, staleSessions: () => [] }
+    assert.equal(update(parseArgs(['--keep', '--codex-only']), ctx), 0, lines.join('\n'))
+    assert.deepEqual(calls, [`codex plugin marketplace upgrade ${M}`])
+    assert.match(lines.join('\n'), /codex-hooks: not in this marketplace/)
   })
 
   it('a missing Codex is skipped with one line', () => {
