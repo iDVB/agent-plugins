@@ -16,7 +16,8 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { firstError } from './env.mjs'
 
@@ -142,7 +143,9 @@ export function tempLogin({ workplace, approve, log = (s) => console.error(s) })
     // --no-copy: the auth code stays off the clipboard (it once got stored in place of the secret).
     // stdout goes to stderr: the code and URL are for the person, and stdout stays this tool's report.
     loggedIn = true
-    const login = spawnSync('doppler', ['login', ...args, '--yes', '--no-copy'], { env, stdio: ['inherit', 2, 'inherit'] })
+    // Through login-relay.mjs: it repeats the auth code on its own line and in a notification (#479).
+    const relay = join(dirname(fileURLToPath(import.meta.url)), 'login-relay.mjs')
+    const login = spawnSync(process.execPath, [relay, 'login', ...args, '--yes', '--no-copy'], { env: { ...env, GUARD_LOGIN_FOR: approve }, stdio: ['inherit', 2, 'inherit'] })
     if (login.status !== 0) throw new Error('doppler login failed or was cancelled.')
     const id = me(tmp, env)
     if (!sameWorkplace(id?.workplace, workplace)) throw new Error(`that login is workplace "${id?.workplace?.name ?? 'none'}", not ${workplace}.`)

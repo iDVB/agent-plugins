@@ -83,6 +83,20 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
     put its auth code on the clipboard, and a flow that read the clipboard after logging in stored the code as the
     secret. `secret` refuses a value shaped like an auth code (lowercase words joined by `_`/`-`) or a Doppler token
     (`dp.*`); the person copies the secret again. A Doppler service token on purpose: add `--doppler-token`.
+  - **More than one prod write: one `secret batch`, not one command each** (#479). Write the plan (names only,
+    never a value), one op per line: `set NAME P/C`, `delete NAME P/C`, `copy NAME P/C P/C`, `move NAME P/C P/C`,
+    `touch NAME P/C`. Show it with `secret batch PLAN --dry-run`, then run `secret batch PLAN` (or `-` on stdin):
+    it prints the plan, the person approves ONE login, every read is checked before any write, the ops run in order,
+    and the login is revoked at the end. Each `set` clears the clipboard, then asks (with a macOS notification) for
+    that value and waits (`--wait`, default 300s); tell the person the order. `copy`/`move` are raw: a reference
+    stays a reference. Use a Bash timeout of 10 min, or `run_in_background`.
+  - `secret touch NAME --project P --config C`: NAME shows as "updated" in Doppler's webhook diff (a sync re-reads
+    it) with its value unchanged: a throwaway value, then the raw original back, under one login. Never
+    delete + set to re-trigger a sync: "removed" deletes the value downstream. A sync that runs between the two
+    writes can briefly store the throwaway; check the downstream fingerprint after.
+  - The login's auth code is also shown on its own `>>> Doppler login code:` line and in a macOS notification.
+- **What's on the clipboard?** `secret clipboard`: its kind (a Doppler login code or token, a known credential
+  shape, a reference, a URL, text), length and fingerprint. No login and no value.
 - **Several values from a `.env` file** (a vendor's sample, an app's local env moving into Doppler):
   `secret import FILE --project P --config dev` (or `secret import - < FILE`). One write per name with the value on
   stdin, each read back and fingerprint-checked; it prints only NAME, length and fingerprint. Existing names are

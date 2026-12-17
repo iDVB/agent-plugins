@@ -46,7 +46,7 @@ function setup({ clipboard = `${VALUE}\n`, storeDiffers = false, setFails = fals
     ].join('\n'),
   )
   const run = (...args) => {
-    const env = { ...process.env, CLAUDE_PROJECT_DIR: SETTINGS_DIR, PATH: `${bin}:${process.env.PATH}`, DOPPLER_CONFIG: '', DOPPLER_PROJECT: '', CI: '', GITHUB_ACTIONS: '' }
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: SETTINGS_DIR, PATH: `${bin}:${process.env.PATH}`, DOPPLER_CONFIG: '', DOPPLER_PROJECT: '', CI: '', GITHUB_ACTIONS: '', SECRET_NOTIFY: '0' }
     return spawnSync(process.execPath, [SECRET_BIN, 'set', ...args], { encoding: 'utf8', env })
   }
   return { dir, run }

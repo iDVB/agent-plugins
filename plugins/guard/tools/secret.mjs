@@ -19,6 +19,9 @@
  *   secret delete NAME                       remove one secret, checks it is gone
  *   secret import FILE|-                     a .env file → a dev config; NAME + len + fingerprint per line
  *   secret create-project NAME [--configs dev,prd]   a new Doppler project (temporary login)
+ *   secret batch PLAN|-                      set/delete/copy/move/touch, listed; ONE temporary login for all (#479)
+ *   secret touch NAME --project P --config C NAME shows as "updated" in the webhook diff; value unchanged
+ *   secret clipboard                         what kind of value the clipboard holds; no login
  *   secret login [--paste | --status]        this folder's Doppler service tokens (login.mjs)
  *
  * Writes (set, create, delete; import, which refuses prod) use, in order: on a prod/platform config locally, a temporary user login the
@@ -45,6 +48,8 @@ import { dopplerShape, scopesWithTokens, tempLogin, tokenScopedExactlyTo, writeS
 import { agentEnvVar, dopplerSettings, firstError, forbiddenConfig, isCI, isInteractiveHuman, repoSettings, settingsRoot } from './lib/env.mjs'
 import { defaultPair, readArgs } from './lib/login-plan.mjs'
 import { lineRedactor, valueVariants } from '../secret-guard/lib/stream.mjs'
+import { STRUCTURAL } from '../secret-guard/lib/patterns.mjs'
+import { notify } from './lib/notify.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REDACTOR = join(HERE, '..', 'secret-guard', 'redact.mjs')
@@ -135,8 +140,9 @@ function readSession(project, config) {
   const args = readArgs(project, config, DOPPLER, ROOT, SCOPED)
   return args.length ? { ...AMBIENT, args } : AMBIENT
 }
-function getValue(name, project, config, session = readSession(project, config)) {
-  const r = spawnSync('doppler', ['secrets', 'get', name, '--plain', ...where(project, config), ...session.args], { encoding: 'utf8', env: session.env })
+function getValue(name, project, config, session = readSession(project, config), { raw = false } = {}) {
+  // --raw: the stored text (a ${proj.cfg.X} reference stays a reference), for copy/move/touch, which write it back.
+  const r = spawnSync('doppler', ['secrets', 'get', name, '--plain', ...(raw ? ['--raw'] : []), ...where(project, config), ...session.args], { encoding: 'utf8', env: session.env })
   if (r.error) return { ok: false, missing: false, error: `doppler did not run (${r.error.code ?? r.error.message})` }
   if (r.status !== 0) {
     const stderr = (r.stderr || '').trim()
@@ -268,7 +274,7 @@ function readClipboard(verb, { allowDopplerToken = false } = {}) {
 }
 
 /** Writes value to Doppler on stdin, reads it back, compares fingerprints, prints SET + len + fingerprint. */
-function storeValue(verb, name, project, config, value, { source, from = 'clipboard', notes = [], retryNote = '', session = AMBIENT }) {
+function storeValue(verb, name, project, config, value, { source, from = 'clipboard', notes = [], retryNote = '', session = AMBIENT, raw = false }) {
   const w = spawnSync('doppler', ['secrets', 'set', name, ...where(project, config), '--silent', ...session.args], {
     input: value,
     env: session.env,
@@ -286,11 +292,11 @@ function storeValue(verb, name, project, config, value, { source, from = 'clipbo
     die(retryNote || 'Nothing was confirmed written.')
   }
   const want = describe(value)
-  const got = getValue(name, project, config, session)
+  const got = getValue(name, project, config, session, { raw })
   const back = got.ok ? describe(got.value) : null
   if (!back || back.state !== 'SET') die(`secret ${verb}: ${name} did not read back as SET in ${label(project, config)}. ${retryNote}`.trimEnd())
   if (back.fingerprint !== want.fingerprint) {
-    const whose = { clipboard: "clipboard's", file: "file's" }[from] ?? "generated value's"
+    const whose = { clipboard: "clipboard's", file: "file's", source: "source's" }[from] ?? "generated value's"
     die(`secret ${verb}: ${name} read back as ${back.fingerprint}, not the ${whose} ${want.fingerprint}. ${retryNote}`.trimEnd())
   }
   console.log(`${name}: SET  len=${back.length}  ${back.fingerprint}  (${label(project, config)}, ${source}${notes.length ? `; ${notes.join(', ')}` : ''})`)
@@ -533,6 +539,236 @@ if (cmd === 'import') {
   } finally {
     session.close?.()
   }
+  process.exit(0)
+}
+
+// ------------------------------------------------------------------------ clipboard, batch, touch (#479)
+// `secret clipboard`: what kind of value the clipboard holds (never the value), with no login and no Doppler call.
+if (cmd === 'clipboard' || cmd === 'clipboard-check') {
+  if (argv.length) die('usage: secret clipboard')
+  const clip = spawnSync('pbpaste', [], { stdio: ['ignore', 'pipe', 'ignore'] })
+  if (clip.error || clip.status !== 0) die('secret clipboard: could not read the clipboard (pbpaste failed; macOS only).')
+  const value = clip.stdout.toString('utf8').replace(/\r?\n$/, '')
+  if (value.trim() === '') {
+    console.log('clipboard: EMPTY')
+    process.exit(0)
+  }
+  console.log(`clipboard: ${clipboardKind(value)}  len=${value.length}  ${describe(value).fingerprint}${clipboardNotes(value)}`)
+  process.exit(0)
+}
+
+/** What a value looks like: a Doppler login code or token, a known credential shape, else plain text. Never the value. */
+function clipboardKind(value) {
+  const shape = dopplerShape(value)
+  if (shape) return `${shape.why}: ${shape.kind === 'token' ? 'refused by set unless --doppler-token' : 'refused by set'}`
+  const known = STRUCTURAL.find((r) => new RegExp(`^\\s*(?:${r.re.source})\\s*$`, r.re.flags.replace('g', '')).test(value))
+  if (known) return `looks like ${known.cls}`
+  if (/^\$\{[\w.-]+\}$/.test(value.trim())) return 'a Doppler reference'
+  if (/^https?:\/\/\S+$/.test(value.trim())) return 'a URL'
+  return 'text (no known credential shape)'
+}
+
+function clipboardNotes(value) {
+  const n = []
+  if (/[\r\n]/.test(value)) n.push(`${value.split(/\r?\n/).length} lines`)
+  else if (/\s/.test(value)) n.push('contains spaces')
+  if (value !== value.trim()) n.push('leading/trailing whitespace')
+  return n.length ? `  (${n.join(', ')})` : ''
+}
+
+/** Sleep without a timer loop: the batch is synchronous end to end. */
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * The plan grammar, one op per line (blank lines and # comments ignored):
+ *   set NAME P/C            value from the clipboard (copied when asked)
+ *   delete NAME P/C
+ *   copy NAME P/C P/C       source → target, raw (a ${…} reference stays a reference)
+ *   move NAME P/C P/C       copy, then delete from the source
+ *   touch NAME P/C          make NAME show up as "updated" in Doppler's webhook diff (throwaway value, then back)
+ */
+const OPS = { set: 1, delete: 1, copy: 2, move: 2, touch: 1 }
+const PAIR_RE = /^([a-z0-9][\w-]*)\/([a-z0-9][\w-]*)$/i
+const MAX_OPS = 50
+
+function parsePlan(text) {
+  const ops = []
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.replace(/#.*$/, '').trim()
+    if (!line) return
+    const [op, name, ...pairs] = line.split(/\s+/)
+    const where_ = `plan line ${i + 1}`
+    if (!(op in OPS)) die(`secret batch: ${where_}: "${op}" is not one of ${Object.keys(OPS).join(', ')}. Nothing was written.`)
+    if (pairs.length !== OPS[op]) die(`secret batch: ${where_}: ${op} takes NAME and ${OPS[op] === 2 ? 'two project/config pairs (from, to)' : 'one project/config pair'}. Nothing was written.`)
+    if (!name || name.includes('=')) die(`secret batch: ${where_}: a plan holds names, never values. Nothing was written.`)
+    secretName('batch', name)
+    const parsed = pairs.map((p) => {
+      const m = PAIR_RE.exec(p)
+      if (!m) die(`secret batch: ${where_}: "${p}" is not project/config (e.g. web/prd). Nothing was written.`)
+      return { project: m[1], config: m[2] }
+    })
+    if (parsed.length === 2 && parsed[0].project === parsed[1].project && parsed[0].config === parsed[1].config) die(`secret batch: ${where_}: from and to are the same config. Nothing was written.`)
+    ops.push({ op, name, pairs: parsed })
+  })
+  if (!ops.length) die('secret batch: the plan is empty. Nothing was written.')
+  if (ops.length > MAX_OPS) die(`secret batch: ${ops.length} ops; at most ${MAX_OPS} per approval. Split the plan. Nothing was written.`)
+  return ops
+}
+
+const isProd = ({ config }) => FORBIDDEN.test(config) && !isCI()
+const opLabel = ({ op, name, pairs }) =>
+  pairs.length === 2 ? `${op} ${name}  ${label(pairs[0].project, pairs[0].config)} → ${label(pairs[1].project, pairs[1].config)}` : `${op} ${name}  in ${label(pairs[0].project, pairs[0].config)}`
+
+/**
+ * Runs a plan under at most ONE temporary login: every prod/platform pair shares it, dev pairs use their write
+ * token. Order: print the plan, log in (the person approves the listed plan once), check every read the plan
+ * needs, then run the ops in order, printing each result; the login is revoked at the end, on error and on signals.
+ */
+function runPlan(verb, ops, { keepClipboard = false, allowDopplerToken = false, waitSeconds = 300, dryRun = false } = {}) {
+  const prodOps = ops.filter((o) => o.pairs.some(isProd)).length
+  console.log(`secret ${verb}: ${ops.length} op${ops.length === 1 ? '' : 's'}${prodOps ? `, ${prodOps} on prod/platform configs` : ''}:`)
+  const mark = (o) => (o.pairs.length === 2 && isProd(o.pairs[0]) && !isProd(o.pairs[1]) ? '  [prod → non-prod: agents can read it there]' : o.pairs.some(isProd) ? '  [prod]' : '')
+  ops.forEach((o, i) => console.log(`  ${i + 1}. ${opLabel(o)}${mark(o)}`))
+  if (dryRun) {
+    console.log('[dry run: no login, nothing written]')
+    process.exit(0)
+  }
+  let login = null
+  if (prodOps) {
+    try {
+      login = tempLogin({ workplace: process.env.DOPPLER_WORKPLACE?.trim() || DOPPLER.workplace, approve: `run these ${ops.length} op${ops.length === 1 ? '' : 's'} (${ops.map((o) => `${o.op} ${o.name}`).join(', ')})` })
+    } catch (error) {
+      die(`secret ${verb}: ${error instanceof Error ? error.message : String(error)} Nothing was written.`)
+    }
+  }
+  const sessions = new Map()
+  const sessionFor = (pair) => {
+    if (isProd(pair)) return { ...login, hint: '' }
+    const key = `${pair.project}/${pair.config}`
+    if (!sessions.has(key)) sessions.set(key, writeSession(pair.project, pair.config, false, ''))
+    return sessions.get(key)
+  }
+  try {
+    // Preflight: every name the plan reads must read, before anything is written.
+    for (const o of ops) {
+      if (o.op === 'set') continue
+      const src = o.pairs[0]
+      const got = getValue(o.name, src.project, src.config, sessionFor(src), { raw: true })
+      if (!got.ok) die(`secret ${verb}: preflight: ${readFailure(o.name, src.project, src.config, got)}. Nothing was written.`)
+    }
+    ops.forEach((o, i) => {
+      const step = `${i + 1}/${ops.length}`
+      const rest = i + 1 < ops.length ? ` Steps ${i + 2}-${ops.length} did not run.` : ''
+      const [a, b] = o.pairs
+      if (o.op === 'set') {
+        const { value, notes } = awaitClipboard(o, step, { allowDopplerToken, waitSeconds, rest })
+        storeValue(verb, o.name, a.project, a.config, value, { source: 'from the clipboard', notes, retryNote: `Nothing more was written.${rest}`, session: sessionFor(a) })
+      } else if (o.op === 'delete') {
+        deleteName(verb, o.name, a, sessionFor(a), rest)
+      } else if (o.op === 'copy' || o.op === 'move') {
+        const got = getValue(o.name, a.project, a.config, sessionFor(a), { raw: true })
+        if (!got.ok) die(`secret ${verb}: ${readFailure(o.name, a.project, a.config, got)}.${rest}`)
+        storeValue(verb, o.name, b.project, b.config, got.value, { source: `copied raw from ${label(a.project, a.config)}`, from: 'source', retryNote: `Nothing more was written.${rest}`, session: sessionFor(b), raw: true })
+        if (o.op === 'move') deleteName(verb, o.name, a, sessionFor(a), rest)
+      } else if (o.op === 'touch') {
+        touchName(verb, o.name, a, sessionFor(a), rest)
+      }
+    })
+    // Each set cleared the clipboard before asking; clear the last value too.
+    if (ops.some((o) => o.op === 'set')) clearClipboard(keepClipboard)
+    console.log(`secret ${verb}: all ${ops.length} done.${login ? ' Temporary login revoked.' : ''}`)
+  } finally {
+    login?.close()
+  }
+}
+
+/** Clears the clipboard, asks the person to copy NAME's value, and waits for it (so a stale value is never stored). */
+function awaitClipboard(o, step, { allowDopplerToken, waitSeconds, rest }) {
+  const where_ = label(o.pairs[0].project, o.pairs[0].config)
+  spawnSync('pbcopy', [], { input: '', stdio: ['pipe', 'ignore', 'ignore'] })
+  console.error(`>>> [${step}] Copy the value for ${o.name} (${where_}) now. Waiting up to ${waitSeconds}s.`)
+  notify(`Copy the value for ${o.name}`, `secret batch step ${step}: ${where_}`)
+  const deadline = Date.now() + waitSeconds * 1000
+  let warned = ''
+  while (Date.now() < deadline) {
+    const clip = spawnSync('pbpaste', [], { stdio: ['ignore', 'pipe', 'ignore'] })
+    if (clip.error || clip.status !== 0) die(`secret batch: could not read the clipboard (pbpaste failed; macOS only).${rest}`)
+    const value = clip.stdout.toString('utf8').replace(/\r?\n$/, '')
+    if (value.trim() !== '') {
+      const shape = dopplerShape(value)
+      if (!shape || (shape.kind === 'token' && allowDopplerToken)) {
+        const notes = []
+        if (/[\r\n]/.test(value)) notes.push('multi-line')
+        else if (/\s/.test(value)) notes.push('contains spaces: check you copied only the token')
+        return { value, notes }
+      }
+      if (warned !== shape.why) console.error(`>>> the clipboard holds ${shape.why}, not ${o.name}'s value; copy the value.`)
+      warned = shape.why
+    }
+    sleep(500)
+  }
+  die(`secret batch: no value for ${o.name} was copied within ${waitSeconds}s.${rest} The steps above it ran.`)
+}
+
+function deleteName(verb, name, { project, config }, session, rest) {
+  // stdout (Doppler prints the remaining secrets) is discarded, never printed.
+  const r = spawnSync('doppler', ['secrets', 'delete', name, ...where(project, config), '--yes', ...session.args], { encoding: 'utf8', env: session.env, stdio: ['ignore', 'ignore', 'pipe'] })
+  if (r.status !== 0) die(`secret ${verb}: doppler secrets delete failed for ${name} in ${label(project, config)}: ${firstError(r.stderr)}${session.hint ? `\n${session.hint}` : ''}${rest}`)
+  const after = getValue(name, project, config, session)
+  if (!after.missing) die(`secret ${verb}: ${name} still reads in ${label(project, config)} (${after.ok ? 'present' : after.error}).${rest}`)
+  console.log(`${name}: DELETED  (${label(project, config)})`)
+}
+
+/**
+ * Makes NAME appear as "updated" in the config's webhook diff without changing its value for good: writes a
+ * throwaway value, then the raw original back at once (two "updated" events; a reference stays a reference).
+ * Never delete + set: a "removed" event deletes the secret downstream. A sync that runs between the two writes
+ * can briefly store the throwaway value; it ends on the original, but check the downstream fingerprint after.
+ */
+function touchName(verb, name, { project, config }, session, rest) {
+  const got = getValue(name, project, config, session, { raw: true })
+  if (!got.ok) die(`secret ${verb}: ${readFailure(name, project, config, got)}.${rest}`)
+  const original = got.value
+  const throwaway = `secret-touch-${randomBytes(9).toString('base64url')}`
+  const w = spawnSync('doppler', ['secrets', 'set', name, ...where(project, config), '--silent', ...session.args], { input: throwaway, env: session.env, stdio: ['pipe', 'ignore', 'pipe'] })
+  if (w.status !== 0) die(`secret ${verb}: touch ${name}: the first write failed in ${label(project, config)}: ${firstError(String(w.stderr ?? ''))}. The value is unchanged.${rest}`)
+  storeValue(verb, name, project, config, original, {
+    source: 'touched: throwaway value, then the original back',
+    from: 'source',
+    retryNote: `URGENT: ${name} may now hold a throwaway value in ${label(project, config)}; restore its value with \`secret set\`.${rest}`,
+    session,
+    raw: true,
+  })
+}
+
+if (cmd === 'batch' || cmd === 'touch') {
+  const keepClipboard = takeBool('keep-clipboard')
+  const allowDopplerToken = takeBool('doppler-token')
+  const dryRun = takeBool('dry-run')
+  const wait = flag('wait', '300')
+  const waitSeconds = Number(wait)
+  if (!Number.isInteger(waitSeconds) || waitSeconds < 5 || waitSeconds > 1800) die('secret batch: --wait is whole seconds, 5 to 1800.')
+  let ops
+  if (cmd === 'touch') {
+    const USAGE = 'usage: secret touch NAME [NAME...] --project P --config C [--dry-run]'
+    const { project, config } = target({ write: true })
+    const names = argv.filter((a) => !a.startsWith('-'))
+    if (!names.length || argv.some((a) => a.startsWith('-')) || !project || !config) die(USAGE)
+    ops = names.map((n) => ({ op: 'touch', name: secretName('touch', n), pairs: [{ project, config }] }))
+  } else {
+    const USAGE = 'usage: secret batch (PLAN_FILE | -) [--dry-run] [--wait SECONDS] [--keep-clipboard] [--doppler-token]'
+    if (argv.length !== 1 || (argv[0].startsWith('-') && argv[0] !== '-')) die(USAGE)
+    let text
+    try {
+      text = readFileSync(argv[0] === '-' ? 0 : argv[0], 'utf8')
+    } catch (error) {
+      die(`secret batch: could not read ${argv[0] === '-' ? 'stdin' : argv[0]} (${error?.code ?? 'error'}). Nothing was written.`)
+    }
+    ops = parsePlan(text)
+  }
+  runPlan(cmd, ops, { keepClipboard, allowDopplerToken, waitSeconds, dryRun })
   process.exit(0)
 }
 
@@ -903,6 +1139,16 @@ if (cmd === 'run') {
       '                                              fingerprint-checked); existing names skipped; prod refused',
       '  secret create-project NAME [--configs dev,prd]   temporary login; adds missing configs, removes none',
       '  secret login [--paste | --status]           (human) this folder\'s read-only token + dev read/write tokens',
+      '  secret batch (PLAN | -) [--dry-run] [--wait S] [--keep-clipboard]',
+      '                                              one temporary login for a listed plan; one op per line:',
+      '                                                set NAME P/C | delete NAME P/C | touch NAME P/C',
+      '                                                copy NAME P/C P/C | move NAME P/C P/C   (raw: references stay)',
+      '                                              set clears the clipboard, asks (and notifies) for the value',
+      '  secret touch NAME [NAME...] --project P --config C',
+      '                                              NAME shows as "updated" in Doppler\'s webhook diff: a throwaway',
+      '                                              value, then the raw original back. A sync that runs in between',
+      '                                              can briefly store the throwaway; check the downstream fingerprint.',
+      '  secret clipboard                            the clipboard\'s kind, length, fingerprint; no login, no value',
       '',
       'Defaults: --project $DOPPLER_PROJECT, else fleet.config.json doppler.project, else the doppler.projects pair',
       'whose path holds this folder, else the folder\'s Doppler setup; --config $DOPPLER_CONFIG, else that pair\'s',

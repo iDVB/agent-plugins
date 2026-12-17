@@ -68,7 +68,7 @@ exit 2
 `,
   )
   const run = (...args) => {
-    const env = { ...process.env, CLAUDE_PROJECT_DIR: repo, PATH: `${bin}:${process.env.PATH}`, DOPPLER_CONFIG: '', DOPPLER_PROJECT: '', DOPPLER_WORKPLACE: '', CI: '', GITHUB_ACTIONS: '' }
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: repo, PATH: `${bin}:${process.env.PATH}`, DOPPLER_CONFIG: '', DOPPLER_PROJECT: '', DOPPLER_WORKPLACE: '', CI: '', GITHUB_ACTIONS: '', SECRET_NOTIFY: '0' }
     return spawnSync(process.execPath, [SECRET_BIN, ...args], { encoding: 'utf8', env, cwd: repo })
   }
   const events = () => (existsSync(join(dir, 'events')) ? readFileSync(join(dir, 'events'), 'utf8').split('\n').filter(Boolean) : [])

@@ -1,6 +1,6 @@
 {
   "name": "guard",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "A helper for coding agents, not a security boundary: asks before a merge into main and before deleting a GitHub repo or changing its visibility (never denies), redacts secret values in tool output, the Doppler skill, and the secret, agent-gh and cred-audit tools.",
   "license": "MIT"
 }

@@ -16,7 +16,7 @@
       "name": "guard",
       "description": "Asks before a merge into main and a repo delete or visibility change, redacts secret values in tool output; the Doppler skill and the secret, agent-gh and cred-audit tools",
       "source": "./plugins/guard",
-      "version": "0.22.0"
+      "version": "0.23.0"
     },
     {
       "name": "extras",
