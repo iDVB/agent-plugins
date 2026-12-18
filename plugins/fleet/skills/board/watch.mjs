@@ -109,6 +109,19 @@ export function errorLine(err) {
 export const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000]
 /** Consecutive failed polls before the watch gives up (#381). */
 export const MAX_FAILURES = 6
+/** While offline, a reminder line every this many failed polls (about every 15 minutes at a minute each). */
+export const OFFLINE_LOG_EVERY = 15
+
+/**
+ * True when GitHub was never reached (no network, DNS, a dropped connection), as opposed to GitHub answering with an
+ * error. gh says "error connecting to api.github.com"; Node and Go name the socket error.
+ */
+export function isOffline(err) {
+  const text = `${err?.stderr ?? ''} ${err?.message ?? ''} ${err?.code ?? ''}`
+  return /error connecting to|could not resolve|no such host|network is (?:down|unreachable)|connection (?:refused|reset)|i\/o timeout|TLS handshake timeout|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ETIMEDOUT/i.test(
+    text,
+  )
+}
 
 /**
  * Runs `fn` until it succeeds. A failure (a network blip, a GitHub 5xx) is logged and retried after a backoff; only
@@ -126,10 +139,26 @@ export async function withRetry(
   } = {},
 ) {
   let lastPause = null
+  let offline = 0
   for (let failures = 1; ; failures++) {
     try {
-      return await fn()
+      const out = await fn()
+      if (offline) log(`board watch: back online after ${offline} failed polls`)
+      return out
     } catch (err) {
+      // No network never ends the watch (#486): a Mac's network drops for minutes at a time, and a watch that died
+      // then stayed dead. Wait at the longest delay and try again; it doesn't count as a failure.
+      if (isOffline(err)) {
+        failures--
+        offline++
+        const wait = delays[Math.min(offline - 1, delays.length - 1)] ?? 0
+        if (offline === 1 || offline % OFFLINE_LOG_EVERY === 0)
+          log(
+            `board watch: offline (${offline} failed polls): ${errorLine(err)}; retrying every ${Math.round((delays.at(-1) ?? 0) / 1000)}s until GitHub answers`,
+          )
+        await sleep(wait)
+        continue
+      }
       // A rate limit never ends the watch (#462): wait out the machine-wide pause, and it doesn't count as a failure.
       if (err instanceof RateLimited) {
         failures--

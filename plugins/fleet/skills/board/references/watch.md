@@ -67,9 +67,11 @@ Remember the labels in the state file so a later `/board` with no arguments keep
    - `UNTRUSTED …`: a new card, reply or edit from someone without trust. It carries no title and is **not acted on**:
      tell the person, who reads it and `/approve`s it or acts.
 
-   A failed GitHub call (a network blip) is logged to stderr and retried with backoff (5 s, 15 s, 30 s, then 60 s);
+   A failed GitHub call (GitHub answering with an error) is logged to stderr and retried with backoff (5 s, 15 s, 30 s, then 60 s);
    only six failed polls in a row end it, exit 1, with `board watch: gave up after 6 failed polls in a row; last
-   error: …`. Fix the cause, then start it again. A GitHub rate limit (403 "rate limit" or 429) never ends it: every
+   error: …`. Fix the cause, then start it again. No network (`error connecting to api.github.com`, DNS, a dropped
+   connection) never ends it (#486): it logs `offline` once (then every 15 polls), retries every 60 s, and logs `back
+   online` when GitHub answers; those polls don't count toward the six. A GitHub rate limit (403 "rate limit" or 429) never ends it: every
    watch and pane on the machine pauses together (GitHub's Retry-After, else 1 minute doubling to 15) and logs it
    once. All watches and panes on a machine share one poll per interval through `<state>/fleet/board/` (#462).
 
