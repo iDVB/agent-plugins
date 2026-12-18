@@ -49,7 +49,7 @@ describe('Claude compiler', () => {
     assert.deepEqual(c.mcpServers, ['docs-server'])
     assert.deepEqual(s.enabledPlugins, { 'memory-plugin@example': false, 'fleet@market': true, 'guard@market': true, 'extras@market': false })
     assert.deepEqual(s.skillOverrides, { whatnow: 'off', platform: 'off', 'code-review': 'off', simplify: 'off', 'workflow-authoring': 'off', loop: 'off' })
-    assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ReportFindings']).sort())
+    assert.deepEqual(s.permissions.deny.sort(), ['CronCreate', 'Monitor', 'Workflow'].concat(['CronDelete', 'CronList', 'DesignSync', 'RemoteTrigger', 'ScheduleWakeup', 'PushNotification', 'NotebookEdit', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck', 'ReportFindings']).sort())
     assert.deepEqual(s.allowedMcpServers, [{ serverUrl: 'https://docs.example.com/mcp' }])
     assert.deepEqual(c.repoMcp, [{ name: 'docs-server', on: true, by: 'repo .mcp.json (on by default, #394)', catalog: null }])
     assert.equal(s.disableClaudeAiConnectors, true)
@@ -337,6 +337,25 @@ describe('loadout exec, compile and measure', () => {
     assert.notDeepEqual(s.allowedMcpServers, extra.allowedMcpServers)
     assert.equal('disableAllHooks' in s, false)
     assert.ok(errs.some((e) => /"disableAllHooks" dropped/.test(e)))
+  })
+
+  it('a tool the loadout turns on beats an extraSettings deny of that name; other denies stay (#493)', async () => {
+    const fx = fixture({ user: { accounts: { '~/.claude-work': { extraSettings: '~/.claude-work/extra.json' } } } })
+    write(join(fx.home, '.claude-work', 'extra.json'), { permissions: { deny: ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck', 'Bash(rm:*)'] } })
+    const run = async (name) => {
+      const calls = []
+      const errs = []
+      const ctx = ctxFor(fx, { env: { CLAUDE_CONFIG_DIR: join(fx.home, '.claude-work') }, spawn: (...a) => (calls.push(a), 0), err: (s) => errs.push(s) })
+      assert.equal(await main(['exec', name, '--', 'claude'], ctx), 0)
+      return { deny: JSON.parse(calls[0][1][1]).permissions.deny, errs }
+    }
+    const on = await run('base+artifact')
+    for (const t of ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck']) assert.ok(!on.deny.includes(t), `${t} stays on: ${on.deny}`)
+    assert.ok(on.deny.includes('Bash(rm:*)'))
+    assert.ok(on.errs.some((e) => /extra\.json: the loadout turns on Artifact, ArtifactComments, ArtifactData, ArtifactCheck; dropped/.test(e)), on.errs.join('\n'))
+    const off = await run('base')
+    for (const t of ['Artifact', 'ArtifactCheck', 'Bash(rm:*)']) assert.ok(off.deny.includes(t))
+    assert.ok(!off.errs.some((e) => /the loadout turns on/.test(e)))
   })
 
   it('a missing extraSettings file stops the launch; no entry means no merge (#292)', async () => {

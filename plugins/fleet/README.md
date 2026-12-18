@@ -542,7 +542,8 @@ installed there.
 **Account shims and `--settings`.** Claude Code doesn't document what a second `--settings` flag does, so a `claude()`
 account shim that adds its own `--settings` next to fleet's may lose one of them. Point the account's `extraSettings`
 at that settings file instead and drop it from the shim: the loadout merges it under its one `--settings` value
-(the loadout's keys win; `env` and `permissions` merge, `permissions.deny` lists join; `disableAllHooks`,
+(the loadout's keys win; `env` and `permissions` merge, `permissions.deny` lists join, except that a tool the loadout
+names and keeps on, such as the artifact layer's tools, is dropped from the file's deny with a warning (#493); `disableAllHooks`,
 `defaultMode`, `allowManagedHooksOnly` and `apiKeyHelper` are dropped with a warning). A missing or unreadable file
 stops the launch, so the launcher falls back to the plain shim.
 

@@ -8,7 +8,7 @@
   "trim": {
     "tools": ["Workflow", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "DesignSync", "RemoteTrigger",
               "PushNotification", "NotebookEdit", "EnterWorktree", "ExitWorktree", "Monitor",
-              "Artifact", "ArtifactComments", "ArtifactData", "ReportFindings"]
+              "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck", "ReportFindings"]
   },
   "floor": { "plugins": ["guard", "fleet"] },
   "browser": false,

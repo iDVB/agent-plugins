@@ -112,7 +112,7 @@ export function inventoryServer(key, entry, inv) {
 }
 
 /** Built-in tools Claude Code serves as the `claude-artifacts` MCP server. */
-export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData']
+export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck']
 
 /**
  * The tool-name server names (`mcp__<server>__…`) of one catalog entry (doctor lists them): a `match` entry's real inventory
@@ -340,7 +340,9 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
   if (r.rulesExclude.length) settings.claudeMdExcludes = r.rulesExclude.map((x) => x.value)
 
   for (const k of FORBIDDEN_SETTINGS) if (k in settings) throw new Error(`compiler bug: emitted ${k}`)
-  const merged = extraSettings ? mergeExtraSettings(settings, extraSettings.value, extraSettings.file, warnings) : settings
+  // a tool the loadout names and keeps on beats an extraSettings deny of that exact name (#493)
+  const kept = r.items.tools.filter((t) => !t.name.includes('*') && itemState(r, 'tools', t.name).on).map((t) => t.name)
+  const merged = extraSettings ? mergeExtraSettings(settings, extraSettings.value, extraSettings.file, warnings, kept) : settings
   const args = ['--settings', JSON.stringify(merged), r.browser.value ? '--chrome' : '--no-chrome']
   if (Object.keys(bundles).length) args.push('--mcp-config', JSON.stringify({ mcpServers: bundles }))
   return { settings: merged, args, env: out, warnings, errors, mcpServers: [...servers].sort(), repoMcp }
@@ -352,7 +354,7 @@ export function compileClaude(r, inv, { mcpJson = null, env = process.env, agent
  * the loadout sets win; `env` and `permissions` merge one level down (`permissions.deny` lists join). Keys that
  * would silence the guard or widen the session are dropped with a warning.
  */
-export function mergeExtraSettings(settings, extra, file = 'extraSettings', warnings = []) {
+export function mergeExtraSettings(settings, extra, file = 'extraSettings', warnings = [], kept = []) {
   const x = { ...(extra && typeof extra === 'object' && !Array.isArray(extra) ? extra : {}) }
   for (const k of FORBIDDEN_SETTINGS)
     if (k in x) {
@@ -364,8 +366,12 @@ export function mergeExtraSettings(settings, extra, file = 'extraSettings', warn
   if (plain(x.env)) out.env = { ...x.env, ...settings.env }
   if (plain(x.permissions) || settings.permissions) {
     const p = { ...(plain(x.permissions) ? x.permissions : {}), ...settings.permissions }
-    const deny = [...(Array.isArray(x.permissions?.deny) ? x.permissions.deny : []), ...(settings.permissions?.deny ?? [])]
+    const extraDeny = Array.isArray(x.permissions?.deny) ? x.permissions.deny : []
+    const overridden = [...new Set(extraDeny.filter((d) => kept.includes(d)))]
+    if (overridden.length) warnings.push(`${file}: the loadout turns on ${overridden.join(', ')}; dropped from its permissions.deny`)
+    const deny = [...extraDeny.filter((d) => !kept.includes(d)), ...(settings.permissions?.deny ?? [])]
     if (deny.length) p.deny = [...new Set(deny)]
+    else delete p.deny
     out.permissions = p
   }
   return out
