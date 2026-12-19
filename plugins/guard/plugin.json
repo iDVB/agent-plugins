@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "guard",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "A helper for coding agents, not a security boundary: asks before a merge into main and before deleting a GitHub repo or changing its visibility (never denies), redacts secret values in tool output, the Doppler skill, and the secret, agent-gh and cred-audit tools. Claude Code reads .claude-plugin/plugin.json; Codex reads this file; its Codex hooks live in the codex-hooks plugin (#472).",
   "license": "MIT"
 }

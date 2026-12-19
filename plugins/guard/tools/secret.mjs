@@ -315,9 +315,12 @@ function secretName(verb, name) {
   return name
 }
 
-/** Generated values: kek = a keyring entry (k1:<base64url of 32 bytes>); token = 32 random bytes, base64url. */
+/** A keyring entry's key id, as the keyring parser accepts it. */
+const KID = /^[a-z0-9-]{1,16}$/
+
+/** Generated values: kek = a keyring entry (<kid>:<base64url of 32 bytes>, kid k1 unless --kid); token = 32 random bytes, base64url. */
 const GENERATORS = {
-  kek: () => `k1:${randomBytes(32).toString('base64url')}`,
+  kek: (kid = 'k1') => `${kid}:${randomBytes(32).toString('base64url')}`,
   token: () => randomBytes(32).toString('base64url'),
 }
 
@@ -842,18 +845,23 @@ if (cmd === 'create-project') {
 }
 
 if (cmd === 'create') {
-  const USAGE = 'usage: secret create NAME [--project P] [--config C] (--generate kek|token | --from-clipboard [--keep-clipboard] [--doppler-token])'
+  const USAGE = 'usage: secret create NAME [--project P] [--config C] (--generate kek [--kid ID] | --generate token | --from-clipboard [--keep-clipboard] [--doppler-token])'
   const fromClipboard = takeBool('from-clipboard')
   const keepClipboard = takeBool('keep-clipboard')
   const allowDopplerToken = takeBool('doppler-token')
   const gi = argv.indexOf('--generate')
   const generate = gi === -1 ? undefined : (argv.splice(gi, 2)[1] ?? '')
+  const ki = argv.indexOf('--kid')
+  const kid = ki === -1 ? undefined : (argv.splice(ki, 2)[1] ?? '')
   if (argv.some((a) => /^--(?:project|config)$/.test(a) && (argv[argv.indexOf(a) + 1] ?? '-').startsWith('-'))) die(USAGE)
   const { project, config, prod } = target({ write: true })
   const names = argv.filter((a) => !a.startsWith('-'))
   if (names.length !== 1 || argv.some((a) => a.startsWith('-'))) die(USAGE)
   if (fromClipboard === (generate !== undefined)) die(`${USAGE}\nGive exactly one value source: --generate kek|token, or --from-clipboard.`)
   if (generate !== undefined && !Object.hasOwn(GENERATORS, generate)) die(`secret create: --generate takes kek or token (got "${generate}"). Nothing was written.`)
+  if (kid !== undefined && generate !== 'kek') die('secret create: --kid goes with --generate kek only. Nothing was written.')
+  // The id is not echoed: a key pasted there by mistake must not reach the output.
+  if (kid !== undefined && !KID.test(kid)) die('secret create: --kid takes 1-16 of a-z, 0-9 and "-" (like k2). Nothing was written.')
   const name = secretName('create', names[0])
 
   // The clipboard first, the login after: nothing a login does can end up as the value.
@@ -872,7 +880,7 @@ if (cmd === 'create') {
     }
 
     if (generate !== undefined) {
-      storeValue('create', name, project, config, GENERATORS[generate](), { source: `generated ${generate}`, from: 'generated', session })
+      storeValue('create', name, project, config, GENERATORS[generate](kid), { source: `generated ${generate}${kid ? ` ${kid}` : ''}`, from: 'generated', session })
     } else {
       const retryNote = 'The clipboard was left as is; clear it with: pbcopy < /dev/null'
       storeValue('create', name, project, config, clip.value, { source: 'from the clipboard', notes: clip.notes, retryNote, session })
@@ -1131,8 +1139,9 @@ if (cmd === 'run') {
       '  secret set NAME [--project P] [--config C] --from-clipboard [--keep-clipboard]',
       '                                              clipboard → Doppler; prints SET + len + fingerprint,',
       '                                              checks the stored fingerprint, clears the clipboard',
-      '  secret create NAME [--project P] [--config C] (--generate kek|token | --from-clipboard)',
-      '                                              never overwrites: writes only when the read worked and NAME is absent',
+      '  secret create NAME [--project P] [--config C] (--generate kek [--kid ID] | --generate token | --from-clipboard)',
+      '                                              never overwrites: writes only when the read worked and NAME is absent;',
+      '                                              --kid names the generated key (default k1)',
       '  secret delete NAME [--project P] [--config C]',
       '  secret import (FILE | -) [--project P] [--config C] [--overwrite] [--dry-run]',
       '                                              a .env file → a dev config, one set per name (read back,',

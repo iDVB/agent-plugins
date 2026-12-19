@@ -73,7 +73,7 @@ Tell the person once, and pass a dev config explicitly (`--config dev`) until th
   on. Then save it from the clipboard without printing it: the helper's `set NAME --from-clipboard` if it has one.
   Without a helper, ask the person to paste it into the Doppler dashboard themselves. Never run `pbpaste` and never
   hand them a `pbpaste | doppler …` command.
-- **Writes with this plugin's `secret`** (`set NAME --from-clipboard`, `create NAME --generate kek|token`,
+- **Writes with this plugin's `secret`** (`set NAME --from-clipboard`, `create NAME --generate kek|token` (`--kid k2` names a kek, default `k1`),
   `delete NAME`, `create-project NAME [--configs dev,prd]`): run it yourself, don't hand it over.
   - A dev config writes with the checkout's read/write token. "No read/write token": the person runs `secret login`.
   - A prod/platform config (`--project P --config prd`) and `create-project` run a **temporary Doppler login**: the

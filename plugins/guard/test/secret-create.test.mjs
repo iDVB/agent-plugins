@@ -100,6 +100,28 @@ describe('secret create (#75)', () => {
     assert.equal(r.status, 0, r.stderr)
     assert.match(stored(), /^k1:[A-Za-z0-9_-]{43}$/)
   })
+  test('--kid names the generated key', () => {
+    const { run, stored } = setup('absent')
+    const r = run('create', 'APP_KEK_NEXT', ...T, '--generate', 'kek', '--kid', 'k2')
+    assert.equal(r.status, 0, r.stderr)
+    const value = stored()
+    assert.match(value, /^k2:[A-Za-z0-9_-]{43}$/)
+    assert.ok(!r.stdout.includes(value) && !r.stderr.includes(value), 'value never printed')
+    assert.match(r.stdout, /\(app\/dev, generated kek k2\)$/m)
+  })
+  test('a bad or misplaced --kid is refused, never echoed, nothing written', () => {
+    const { run, setRan } = setup('absent')
+    for (const kid of ['K2', 'k2:abc', 'a,b', 'k'.repeat(17), '']) {
+      const r = run('create', 'APP_KEK', ...T, '--generate', 'kek', '--kid', kid)
+      assert.equal(r.status, 1, kid)
+      assert.match(r.stderr, /--kid takes 1-16 of/)
+      if (kid) assert.ok(!r.stderr.includes(kid), 'id not echoed')
+    }
+    assert.match(run('create', 'APP_KEK', ...T, '--generate', 'kek', '--kid').stderr, /--kid takes 1-16 of/)
+    assert.match(run('create', 'APP_KEK', ...T, '--generate', 'token', '--kid', 'k2').stderr, /--kid goes with --generate kek only/)
+    assert.match(run('create', 'APP_KEK', ...T, '--from-clipboard', '--kid', 'k2').stderr, /--kid goes with --generate kek only/)
+    assert.equal(setRan(), false)
+  })
   test('present: refuses, never writes, keeps the old value', () => {
     const { run, stored, setRan } = setup('present')
     const r = run('create', 'APP_KEK', ...T, '--generate', 'kek')
