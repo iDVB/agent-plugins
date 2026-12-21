@@ -36,19 +36,37 @@ export function commandOf(input) {
 
 /**
  * The simple commands in a shell line, each as its words: quotes removed, split on `; & | ( ) \` newline`. Text inside
- * quotes stays one word, so a command named in an argument or a message is never read as one.
+ * quotes stays one word, so a command named in an argument or a message is never read as one. Redirections
+ * (`2>/dev/null`, `>f`, `2>&1`, `&>f`, `<<EOF`) and their targets are dropped, so a target is never an argument (#564).
  * @returns {string[][]}
  */
 export function segments(line) {
   const out = []
   let words = []
   let word = null
+  let target = false // the next word is a redirection's target: dropped
   const end = () => {
-    if (word !== null) words.push(word)
+    if (word !== null && !target) words.push(word)
+    if (word !== null) target = false
     word = null
+  }
+  /** At a `<` or `>` (or the `&` of `&>`): skips the operator; the target, when there is one, is dropped by end(). */
+  const redirect = (i) => {
+    if (word !== null && /^\d+$/.test(word)) word = null
+    else end()
+    while (i + 1 < line.length && /[<>&|]/.test(line[i + 1]) && !(line[i + 1] === '&' && line[i] === '&')) {
+      i++
+      if (line[i] === '&' && /[\d-]/.test(line[i + 1] ?? '')) {
+        while (i + 1 < line.length && /[\d-]/.test(line[i + 1])) i++
+        return i
+      }
+    }
+    if (line[i + 1] !== '(') target = true
+    return i
   }
   const cut = () => {
     end()
+    target = false
     if (words.length) out.push(words)
     words = []
   }
@@ -65,7 +83,8 @@ export function segments(line) {
     } else if (ch === '\\' && i + 1 < line.length) {
       if (line[i + 1] !== '\n') word = (word ?? '') + line[i + 1]
       i++
-    } else if (/[;&|()`\n]/.test(ch)) cut()
+    } else if (ch === '>' || ch === '<' || (ch === '&' && line[i + 1] === '>')) i = redirect(i)
+    else if (/[;&|()`\n]/.test(ch)) cut()
     else if (ch === '$' && line[i + 1] === '(') cut()
     else if (/\s/.test(ch)) end()
     else if (ch === '#' && word === null) {
@@ -131,6 +150,8 @@ function positionals(args, valueFlags) {
 export function ghAsk(args) {
   const { repo, rest } = takeRepo(args)
   const [group, verb] = rest
+  // A help call does nothing (#564).
+  if (rest.slice(0, rest.includes('--') ? rest.indexOf('--') : rest.length).some((a) => a === '--help' || a === '-h')) return null
   if (group === 'repo' && verb === 'delete') return { kind: 'repo', why: `delete the GitHub repo ${positionals(rest.slice(2), new Set()).at(0) ?? repo ?? '(this one)'}` }
   if (group === 'repo' && verb === 'edit') {
     const vis = rest.findIndex((a) => a === '--visibility' || a.startsWith('--visibility='))

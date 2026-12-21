@@ -68,6 +68,25 @@ describe('the guard asks only before a merge into main and a repo delete or visi
     assert.deepEqual(segments(`a 'b c' && d "e;f" | g $(h i)`), [['a', 'b c'], ['d', 'e;f'], ['g'], ['h', 'i']])
   })
 
+  it('drops redirections and their targets, so a target is never an argument (#564)', () => {
+    assert.deepEqual(segments('a 2>/dev/null b'), [['a', 'b']])
+    assert.deepEqual(segments('a >out 2>&1 b'), [['a', 'b']])
+    assert.deepEqual(segments('a &> log b && c >> "x y" d'), [['a', 'b'], ['c', 'd']])
+    assert.deepEqual(segments('a 1>&2 b >&- c >| f d'), [['a', 'b', 'c', 'd']])
+    assert.deepEqual(segments("a <in b <<'EOF'"), [['a', 'b']])
+    assert.deepEqual(segments('a <(b c) d'), [['a'], ['b', 'c'], ['d']])
+    assert.deepEqual(segments('a x>y b'), [['a', 'x', 'b']])
+  })
+
+  it('a help call merges nothing and passes; a redirection is not the PR (#564)', () => {
+    for (const c of ['gh pr merge --help 2>/dev/null | grep -E "subject|--body" | head -3', 'gh pr merge -h', 'gh repo delete --help', 'agent-gh pr merge 12 --help'])
+      assert.equal(commandAsk(c, { read: base('main') }), null, c)
+    const calls = []
+    assert.match(commandAsk('gh pr merge 12 --squash 2>/dev/null', { read: (a) => (calls.push(a), base('main')()) }) ?? '', /^guard: merge #12/)
+    assert.equal(calls[0][2], '12')
+    assert.match(commandAsk('gh pr merge 2>&1', { read: () => null }) ?? '', /^guard: merge this branch's PR\?/)
+  })
+
   it('answers ask for Claude Code and never deny or allow; Codex gets the ask as a block that sends it to the person', () => {
     const event = { tool_name: 'Bash', tool_input: { command: 'gh repo delete o/r --yes' } }
     assert.equal(decide(event, { read: base('main') }).hookSpecificOutput.permissionDecision, 'ask')
