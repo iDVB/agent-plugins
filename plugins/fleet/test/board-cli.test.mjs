@@ -277,6 +277,22 @@ test('file: possible duplicates stop it (exit 4) before anything is written; --f
   assert.equal(forced.code, EXIT.ok)
 })
 
+test('file --dry-run runs the duplicate check too (exit 4, nothing written); --force skips it (#567)', async () => {
+  const dupes = [{ number: 3, title: 'Pane flickers', html_url: 'https://github.com/o/r/issues/3' }]
+  const args = ['file', '--title', 'Pane flickers on resize', '--body', 'x', '--label', 'fleet', '--dry-run']
+  const gh = fakeGitHub({ duplicates: dupes })
+  const r = await board(args, gh)
+  assert.equal(r.code, EXIT.duplicates)
+  assert.deepEqual([r.json().result, r.json().dryRun, r.json().candidates[0].number], ['possible-duplicates', true, 3])
+  assert.equal(writes(gh).length, 0)
+  const clean = await board(args, fakeGitHub())
+  assert.deepEqual([clean.code, clean.json().result], [EXIT.ok, 'dry-run'])
+  const forced = fakeGitHub({ duplicates: dupes })
+  const f = await board([...args, '--force'], forced)
+  assert.deepEqual([f.code, f.json().result], [EXIT.ok, 'dry-run'])
+  assert.ok(!forced.calls.some((c) => c.args.some((a) => a.startsWith('search/issues'))))
+})
+
 test('file: no project label is an error naming the rule; --body-file - reads stdin', async () => {
   await assert.rejects(
     board(['file', '--title', 'x', '--body', 'y'], fakeGitHub()),

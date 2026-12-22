@@ -255,7 +255,7 @@ async function cardBody(board, text, card) {
  *     card? (a structured card: without `body`, the board's `render(card)` writes the body, #309) }
  * With `board.titlePrefix` the card's project name goes in front of the title (#309).
  * A card needs a project or at least one label. Unless `force`, open issues with a like title stop it:
- * { result: 'possible-duplicates', candidates }. Otherwise { result: 'filed', number, url, … } (or 'dry-run').
+ * { result: 'possible-duplicates', candidates } (a dry run too, with dryRun: true). Otherwise { result: 'filed', number, url, … } (or 'dry-run').
  */
 export async function fileCard(board, input) {
   const { title: rawTitle } = input
@@ -313,6 +313,18 @@ export async function fileCard(board, input) {
         ...(milestone.state === 'closed' ? { warning: 'that milestone is closed' } : {}),
       }
     : {}
+  // A dry run checks too, so it can say whether the real run would stop (#567).
+  if (!input.force) {
+    const candidates = await board.client.findDuplicates(repo, duplicateQuery(bareTitle))
+    if (candidates.length)
+      return {
+        result: 'possible-duplicates',
+        ...(input.dryRun ? { dryRun: true } : {}),
+        title,
+        candidates: candidates.map((c) => ({ ...c, title: oneLine(c.title) })),
+        fix: 'comment on the match instead, or file with --force if it is a different problem',
+      }
+  }
   if (input.dryRun)
     return {
       result: 'dry-run',
@@ -326,16 +338,6 @@ export async function fileCard(board, input) {
       title,
       body,
     }
-  if (!input.force) {
-    const candidates = await board.client.findDuplicates(repo, duplicateQuery(bareTitle))
-    if (candidates.length)
-      return {
-        result: 'possible-duplicates',
-        title,
-        candidates: candidates.map((c) => ({ ...c, title: oneLine(c.title) })),
-        fix: 'comment on the match instead, or file with --force if it is a different problem',
-      }
-  }
   for (const l of labels) await board.client.ensureLabel(repo, l)
   const issue = await board.client.createIssue(repo, {
     title,
