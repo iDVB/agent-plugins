@@ -12,13 +12,15 @@ const HERE = fileURLToPath(new URL('../../codex-hooks/', import.meta.url))
 const PLUGINS = join(HERE, '..')
 const hooks = JSON.parse(readFileSync(join(HERE, 'hooks', 'codex.json'), 'utf8')).hooks
 const all = Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap((g) => g.hooks.map((h) => ({ event, ...h }))))
+/** The extras stop hook first checks the voice server's pid file in sh (#570). */
+const VOICE_GUARD = 'f="$HOME/.config/fleet-voice/server.pid"; [ -f "$f" ] && read p < "$f" && kill -0 "$p" 2>/dev/null || exit 0; '
 const parse = (cmd) => /^node "\$PLUGIN_ROOT\/run\.mjs" (fleet|guard|extras) ([^\s;]+)/.exec(cmd)
 
 describe('codex-hooks', () => {
   it('every hook runs a real script of fleet, guard or extras through run.mjs, labelled with its plugin', () => {
     assert.ok(all.length >= 10)
     for (const h of all) {
-      const m = parse(h.command)
+      const m = parse(h.command.startsWith(VOICE_GUARD) ? h.command.slice(VOICE_GUARD.length) : h.command)
       assert.ok(m, h.command)
       assert.ok(existsSync(join(PLUGINS, m[1], m[2])), `${m[1]}/${m[2]} is missing`)
       assert.match(h.command, /; exit 0$/)
@@ -66,4 +68,35 @@ describe('codex-hooks', () => {
     const run = install()
     assert.deepEqual([run('fleet', 'scripts/echo.mjs').stdout, run('guard', 'scripts/nope.mjs').status], ['', 0])
   })
+})
+
+describe('the talk stop hook starts no node without a live voice server (#570)', () => {
+  const claude = JSON.parse(readFileSync(join(PLUGINS, 'extras', 'hooks', 'hooks.json'), 'utf8')).hooks.UserPromptSubmit[0].hooks[0]
+  const codex = all.find((h) => h.event === 'UserPromptSubmit' && h.command.includes('stop-hook.mjs'))
+  /** Runs a hook command in sh with a fake node that only leaves a mark; pid: none, or what the file holds. */
+  const run = (command, pid) => {
+    const dir = mkdtempSync(join(tmpdir(), 'voice-hook-'))
+    mkdirSync(join(dir, 'bin'))
+    writeFileSync(join(dir, 'bin', 'node'), `#!/bin/sh\ntouch "${dir}/ran"\n`, { mode: 0o755 })
+    if (pid !== undefined) {
+      mkdirSync(join(dir, '.config', 'fleet-voice'), { recursive: true })
+      writeFileSync(join(dir, '.config', 'fleet-voice', 'server.pid'), `${pid}\n`)
+    }
+    const env = { ...process.env, HOME: dir, PATH: `${dir}/bin:${process.env.PATH}`, PLUGIN_ROOT: dir, CLAUDE_PLUGIN_ROOT: dir }
+    const r = spawnSync('/bin/sh', ['-c', command], { env, input: '{}' })
+    return { status: r.status, ran: existsSync(join(dir, 'ran')) }
+  }
+  for (const [name, h] of [['Claude', claude], ['Codex', codex]]) {
+    it(`${name}: guarded the same way, 5 s timeout`, () => {
+      assert.ok(h.command.startsWith(VOICE_GUARD), h.command)
+      assert.equal(h.timeout, 5)
+    })
+    it(`${name}: no pid file, or a dead pid, exits 0 without node; a live server runs it`, () => {
+      assert.deepEqual(run(h.command), { status: 0, ran: false })
+      assert.deepEqual(run(h.command, 'not-a-pid'), { status: 0, ran: false })
+      const dead = spawnSync('/bin/sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim()
+      assert.deepEqual(run(h.command, dead), { status: 0, ran: false })
+      assert.deepEqual(run(h.command, process.pid), { status: 0, ran: true })
+    })
+  }
 })

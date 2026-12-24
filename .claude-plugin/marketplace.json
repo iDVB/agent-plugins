@@ -22,7 +22,7 @@
       "name": "extras",
       "description": "Optional skills: talk (spoken replies) and idea (ideas into the plan doc)",
       "source": "./plugins/extras",
-      "version": "0.2.3"
+      "version": "0.2.4"
     }
   ]
 }

@@ -41,7 +41,7 @@ Long text is split into sentences; each one plays while the next is synthesized,
 
 ## Silence on new message (hook)
 
-Speech should stop the moment the person sends a new message **to the session that is speaking**. This plugin installs this `UserPromptSubmit` hook automatically (`hooks/hooks.json` → `stop-hook.mjs`); it does nothing when the server is down. Don't also add a manual copy of this hook to personal settings, or it runs twice (harmless, just redundant).
+Speech should stop the moment the person sends a new message **to the session that is speaking**. This plugin installs this `UserPromptSubmit` hook automatically (`hooks/hooks.json` → `stop-hook.mjs`); it does nothing when the server is down: the hook's command first checks `~/.config/fleet-voice/server.pid` (written by the server while it runs) in `sh` and starts no node without a live server (#570). Don't also add a manual copy of this hook to personal settings, or it runs twice (harmless, just redundant).
 
 The hook runs for every Claude session with the plugin enabled, so `stop-hook.mjs` only silences lines that the prompted session queued. Each line's owner is its Herdr pane (`HERDR_PANE_ID`), or the worktree outside Herdr, so typing into another session or a worker never cuts off the coordinator. Background-task notices (`<task-notification>` prompts) are ignored. `speak.mjs --stop` still silences everything.
 

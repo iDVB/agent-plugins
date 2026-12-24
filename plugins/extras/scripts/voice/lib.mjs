@@ -6,6 +6,8 @@ import path from 'node:path'
 export const DEFAULT_PORT = 4748
 export const RUNTIME_DIR = process.env.FLEET_VOICE_RUNTIME ?? path.join(os.homedir(), '.cache', 'fleet-voice')
 export const PREFS_FILE = path.join(os.homedir(), '.config', 'fleet-voice', 'prefs.json')
+/** Holds the running server's pid. The stop hook's command checks it in sh, so with talk off no node starts (#570). */
+export const PID_FILE = path.join(os.homedir(), '.config', 'fleet-voice', 'server.pid')
 
 // Kokoro voices graded C or better, ordered so neighbours differ in gender or accent.
 export const VOICE_ROTATION = [

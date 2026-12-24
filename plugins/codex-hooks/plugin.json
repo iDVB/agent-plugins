@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-hooks",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Codex only: the hooks of fleet, guard and extras in one plugin that stays the same between their releases, so Codex asks to trust them once instead of after every update (#472). Each hook runs the newest installed plugin's script.",
   "license": "MIT",
   "extensions": {

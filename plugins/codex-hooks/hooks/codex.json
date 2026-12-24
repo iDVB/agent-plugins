@@ -101,8 +101,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$PLUGIN_ROOT/run.mjs\" extras scripts/voice/stop-hook.mjs; exit 0",
-            "timeout": 2,
+            "command": "f=\"$HOME/.config/fleet-voice/server.pid\"; [ -f \"$f\" ] && read p < \"$f\" && kill -0 \"$p\" 2>/dev/null || exit 0; node \"$PLUGIN_ROOT/run.mjs\" extras scripts/voice/stop-hook.mjs; exit 0",
+            "timeout": 5,
             "statusMessage": "extras: stop speech"
           }
         ]

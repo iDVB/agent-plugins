@@ -3,13 +3,13 @@
 // Engine: Kokoro (kokoro-js, installed by setup.mjs into ~/.cache/fleet-voice) or macOS `say`.
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 
-import { DEFAULT_PORT, RUNTIME_DIR, VOICE_ROTATION, readPrefs, splitSentences, writePrefs } from './lib.mjs'
+import { DEFAULT_PORT, PID_FILE, RUNTIME_DIR, VOICE_ROTATION, readPrefs, splitSentences, writePrefs } from './lib.mjs'
 
 const args = process.argv.slice(2)
 const flag = (name, fallback) => {
@@ -242,6 +242,14 @@ server.on('error', (err) => {
   throw err
 })
 
+/** Removes the pid file only when it is this server's (#570). */
+function dropPidFile() {
+  try {
+    if (readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) rmSync(PID_FILE, { force: true })
+  } catch {}
+}
+process.on('exit', dropPidFile)
+
 function shutdown() {
   stop()
   rmSync(tmpDir, { recursive: true, force: true })
@@ -254,5 +262,11 @@ if (requestedEngine === 'kokoro') {
   await loadKokoro().catch((err) => log('kokoro failed to load, using say:', err.message))
 }
 server.listen(port, '127.0.0.1', () => {
+  try {
+    mkdirSync(path.dirname(PID_FILE), { recursive: true })
+    writeFileSync(PID_FILE, `${process.pid}\n`)
+  } catch (err) {
+    log(`could not write ${PID_FILE} (${err.message}); the stop hook will not run`)
+  }
   log(`voice server on http://127.0.0.1:${port} (engine: ${engine}, voice: ${engine === 'kokoro' ? defaultVoice : sayVoice ?? 'system default'}, speed: ${defaultSpeed})`)
 })
