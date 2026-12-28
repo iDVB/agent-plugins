@@ -38,7 +38,10 @@ Inside Herdr (`test "${HERDR_ENV:-}" = 1`):
   Never run bare `herdr` (it opens the TUI). Read IDs from the JSON replies, never from examples.
 - **Never type into the focused pane.** A fleet hook refuses `herdr agent prompt` / `send-keys` and
   `pane send-text` / `send-keys` / `run` aimed at the focused pane: that is the human's half-written
-  prompt. Message agents with `SendMessage` (Claude to Claude) or `fleet-msg send` (every other pairing).
+  prompt. Message agents with `fleet-msg send` (every pairing): a working agent gets it from its hooks for a few
+  tokens, where the socket and `SendMessage` pay ~110 of Claude Code's wrapper (#685). Inline by default; a file or
+  card only when several will read it, it passes through someone who doesn't need it, the reader needs only part,
+  or it must outlive compaction.
   Typing into a fresh pane you just created (`--no-focus`) is fine, even after the human clicks over to look:
   a focused pane passes while it is a bare shell (no agent, nothing running) with an empty prompt line.
 - **Asking another loadout:** `fleet-msg ask --loadout <l> "<question>"` finds the live agent whose pane token is

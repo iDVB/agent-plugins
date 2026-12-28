@@ -36,8 +36,8 @@ on a loadout with it.
 
 ## 6. Messaging
 
-Never type into an agent's pane: `SendMessage`, else `fleet-msg send <task>@<place>` (`fleet-msg who`). Agents
-report only when done, blocked or ready for review.
+Never type into an agent's pane: `fleet-msg send <task>@<place>` (`fleet-msg who`; #685). Agents report only
+when done, blocked or ready for review; no acks.
 
 ## 7. Integrate, close, report
 

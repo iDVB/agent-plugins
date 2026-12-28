@@ -267,7 +267,7 @@ describe("an agent's own address is the one who prints (#452)", () => {
     const m = twoMains()
     await send({ to: 'coordinator@acme-mono', text: 'hi', run: m.run, env: m.env('w3:p1'), dirs: [] })
     const q = m.calls.filter((c) => c[0] === 'codex').at(-1)
-    assert.match(q[5], /^\[fleet-msg from coordinator@ZETA_MONO \(codex, session [^)]+\); reply: fleet-msg send coordinator@ZETA_MONO "<text>"\]\nhi$/)
+    assert.match(q[5], /^⟦fm coordinator@ZETA_MONO⟧ hi$/)
   })
 })
 
@@ -277,7 +277,7 @@ describe('fleet-msg with addresses', () => {
     await send({ to: 'coordinator@cms', text: 'done', run: m.run, env: m.env('w1:p2'), dirs: [] })
     const q = m.calls.find((c) => c[0] === 'codex')
     assert.deepEqual(q.slice(1, 4), ['queue', '--thread', S(1)])
-    assert.match(q[5], new RegExp(`^\\[fleet-msg from api-fix@feat-cms \\(codex, session ${S(2)}\\); reply: fleet-msg send api-fix@feat-cms "<text>"\\]\\ndone$`))
+    assert.match(q[5], /^⟦fm api-fix@feat-cms⟧ done$/)
   })
 
   it('zero and several matches exit 1 with the error; an old Herdr name still works', async () => {

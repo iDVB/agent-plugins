@@ -40,6 +40,7 @@ import {
 import { readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { drain } from './lib/fleet-inbox.mjs'
 import { isMain } from './lib/is-main.mjs'
 
 export const DEFAULT_THRESHOLD_TOKENS = 200_000
@@ -253,14 +254,25 @@ async function main(mode = process.argv[2] || 'stop') {
     return
   }
 
-  if (!input.transcript_path || !existsSync(input.transcript_path)) return
+  // #685: fleet messages queued for this session; delivered as the block reason so the session reads them and goes on
+  const mail = drain(input.session_id)
+  const reason = await checkpointStop(input).catch(() => null)
+  const parts = [...mail, reason].filter(Boolean)
+  if (parts.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: parts.join('\n') }))
+}
+
+/** The Stop checkpoint: its block reason, or null. */
+async function checkpointStop(input) {
+  const worker = process.env.FLEET_ROLE === 'worker'
+  const file = checkpointFile({ worker, branch: worker ? null : branchOf(input.cwd) })
+  if (!input.transcript_path || !existsSync(input.transcript_path)) return null
   // Passive loadout recorder (#241): first-turn rows per loadout. Its own failures stay here.
   try {
     const { recordStop } = await import('./loadout-record.mjs')
     recordStop(input)
   } catch {}
   const usage = lastUsage(readTail(input.transcript_path))
-  if (!usage) return
+  if (!usage) return null
   const env =
     usage.window && !process.env.FLEET_CONTEXT_WINDOW
       ? { ...process.env, FLEET_CONTEXT_WINDOW: String(usage.window) }
@@ -284,16 +296,14 @@ async function main(mode = process.argv[2] || 'stop') {
     stopHookActive: Boolean(input.stop_hook_active),
   })
   if (action === 'rearm') rmSync(statePath, { force: true })
-  if (action !== 'checkpoint') return
+  if (action !== 'checkpoint') return null
 
   mkdirSync(stateDir, { recursive: true })
   writeFileSync(
     statePath,
     JSON.stringify({ tokens, threshold, at: new Date().toISOString() }) + '\n',
   )
-  process.stdout.write(
-    JSON.stringify({ decision: 'block', reason: checkpointReason({ tokens, threshold, file }) }),
-  )
+  return checkpointReason({ tokens, threshold, file })
 }
 
 if (isMain(import.meta.url)) {

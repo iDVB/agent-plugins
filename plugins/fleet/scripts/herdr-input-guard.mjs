@@ -21,11 +21,13 @@
  *  - any error asking Herdr whether the target is focused (a workflow rule, not a security boundary).
  * Denied as well: a target given as a shell variable or substitution, since the guard can't check it.
  *
- * Only ever denies; never approves.
+ * Only ever denies; never approves. Also delivers this session's queued fleet messages (#685, lib/fleet-inbox.mjs) as
+ * additional context when it lets a command through.
  */
 import { execFileSync } from 'node:child_process'
 
 import { dropDataHeredocs } from './lib/heredoc.mjs'
+import { drain } from './lib/fleet-inbox.mjs'
 import { isMain } from './lib/is-main.mjs'
 
 export const OVERRIDE = 'FLEET_ALLOW_PANE_INPUT'
@@ -217,7 +219,15 @@ async function main() {
     toolInput: input.tool_input,
     env: process.env,
   })
-  if (verdict !== 'deny') return
+  if (verdict !== 'deny') {
+    // #685: fleet messages queued for this working session arrive here, before its next shell command
+    const mail = drain(input.session_id)
+    if (mail.length)
+      process.stdout.write(
+        JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: mail.join('\n') } }),
+      )
+    return
+  }
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {

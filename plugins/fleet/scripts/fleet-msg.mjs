@@ -27,11 +27,12 @@
  * Never opens the *.key files there and never reads CLAUDE_CODE_MESSAGING_TOKEN: not needed on
  * macOS/Linux.
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   DEFAULT_ASKS_FROM,
@@ -54,6 +55,7 @@ import {
 import { loadLayers, resolveLoadout, treeRoot } from './loadout-resolve.mjs'
 import { AddressError, accountLabel, addressOf, displayName, isCoordinatorSession, liveAgents, resolveAddress, selfAddress, whoLines } from './registry.mjs'
 import { isMain } from './lib/is-main.mjs'
+import { FALLBACK_MS, INBOX_SINCE, atLeast, claim, enqueue } from './lib/fleet-inbox.mjs'
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
 /** An address as typed: a word, `who@place`, a pane id or a session id (registry.mjs says what each means). */
@@ -90,22 +92,17 @@ export function route(agent) {
 }
 
 /**
- * One line before the text: who sent it, from what, how to reply. `from` is the sender's address
- * (`coordinator@feat-cms`, `<task>@<place>`), `session` its session id (the reply address when it has no other);
- * `claudeName` is its Claude session name, for the SendMessage hint.
+ * The tag before the text (#685): `⟦fm <sender address>⟧`, nothing else. What the tag means, how to reply and how to
+ * treat a peer's request load once per session (trials.mjs `msgRuleLine`), not on every message. The sender's
+ * address is its reply address; a session id when it has no other.
  */
-export function envelope({ from, session, fromHarness, toHarness, claudeName }) {
-  const tags = [fromHarness, session && `session ${session}`].filter(Boolean).join(', ')
-  const who = `${from ?? 'an agent'}${tags ? ` (${tags})` : ''}`
+export function envelope({ from, session }) {
   const to = from ?? session
-  const hint =
-    claudeName && fromHarness === 'claude' && toHarness === 'claude'
-      ? ` or SendMessage to "${claudeName}"`
-      : ''
-  return to
-    ? `[fleet-msg from ${who}; reply: fleet-msg send ${to} "<text>"${hint}]`
-    : `[fleet-msg from ${who}; no reply address (sent from outside Herdr)]`
+  return to ? `⟦fm ${to}⟧` : '⟦fm ? (outside Herdr, no reply address)⟧'
 }
+
+/** A message that only acknowledges (#685): every message costs the receiver its wrapper, so silence means received. */
+export const ACK = /^(ok(ay)?|k|thanks?( you)?|thx|ty|got it|on it|ack(nowledged)?|noted|will do|roger|sounds good|great|perfect|cool|👍|🙏)[\s.!,]*(thanks?( you)?)?[\s.!]*$/i
 
 /** Claude config dirs' sessions/ folders ($CLAUDE_CONFIG_DIR, then ~/.claude*). */
 export function sessionDirs(env = process.env, home = homedir()) {
@@ -268,35 +265,38 @@ export async function send({
   post = postSocket,
   dirs = sessionDirs(),
   env = process.env,
+  queue = queueDefault,
 }) {
   checkRecipient(to, 'recipient')
   if (from !== undefined) checkName(from, '--from')
   const body = checkText(text)
+  if (ACK.test(body))
+    throw new Fail(1, 'that is only an ack: silence means received. Send results, blockers or decisions (#685)')
   const found = findTarget({ to, run, env })
   const target = found.target
   const kind = route(target.agent)
   const sender = whoAmI({ from, run, env, dirs, all: found.all })
-  const head = envelope({
-    from: sender.from,
-    session: sender.session,
-    fromHarness: sender.harness,
-    toHarness: kind,
-    claudeName: sender.claudeName,
-  })
+  const head = envelope({ from: sender.from, session: sender.session })
   return deliver({
     target,
     to: found.label,
-    msg: `${head}\n${body}`,
+    msg: `${head} ${body}`,
     from: sender.from,
     allowTyping,
     run,
     post,
     dirs,
+    rec: found.hit?.rec,
+    env,
+    queue,
   })
 }
 
 /** Deliver a finished message (envelope included) to one Herdr agent, by its harness's own channel. */
-async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) {
+/** #685: Herdr shows it working, and its fleet's hooks drain the inbox. */
+export const takesInbox = (target, rec) => target?.agent_status === 'working' && atLeast(rec?.fleet, INBOX_SINCE)
+
+export async function deliver({ target, to, msg, from, allowTyping, run, post, dirs, rec, env = process.env, queue }) {
   const kind = route(target.agent)
   const id = target.agent_session?.kind === 'id' ? target.agent_session.value : undefined
 
@@ -316,6 +316,15 @@ async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) 
         3,
         `no Claude session record for ${to}: the session ended, or its Claude Code is older than 2.1.224`,
       )
+    // #685: a working session on a fleet that drains the inbox takes it from a hook (~15-40 tokens of wrapper, not ~110)
+    if (queue && id && takesInbox(target, rec)) {
+      try {
+        queue({ session: id, text: msg, from: from ?? 'fleet-msg', paths, env })
+        return `sent to ${to} (inbox)`
+      } catch {
+        // fall through to the socket
+      }
+    }
     let last
     for (const path of paths) {
       try {
@@ -359,6 +368,34 @@ async function deliver({ target, to, msg, from, allowTyping, run, post, dirs }) 
     throw new Fail(3, `herdr agent prompt failed: ${String(e.stderr || e.message).trim()}`)
   }
   return `sent to ${to} (typed)`
+}
+
+/**
+ * Queue for a working Claude session: write the inbox file, then leave a detached `_fallback` that posts it to the
+ * socket if no hook took it within FALLBACK_MS.
+ */
+function queueDefault({ session, text, from, paths, env }) {
+  const path = enqueue({ session, text, env })
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '_fallback', path, from, ...paths], {
+    detached: true,
+    stdio: 'ignore',
+    env,
+  })
+  child.unref()
+}
+
+/** `_fallback <inbox file> <from> <socket...>`: after the wait, take the message if it's still there and post it. */
+export async function fallback({ path, from, paths, wait = FALLBACK_MS, sleep = pause, post = postSocket }) {
+  await sleep(wait)
+  const text = claim(path)
+  if (!text) return 'taken'
+  for (const p of paths) {
+    try {
+      await post({ path: p, from, text })
+      return 'posted'
+    } catch {}
+  }
+  return 'lost'
 }
 
 // ---------- ask / reply ----------
@@ -709,6 +746,11 @@ export async function main(
   const [cmd, ...rest] = argv
   const textOf = async (t) => (t.length === 1 && t[0] === '-' ? await stdin() : t.join(' '))
   try {
+    if (cmd === '_fallback') {
+      const [path, from, ...paths] = rest
+      await fallback({ path, from, paths })
+      return 0
+    }
     if (cmd === 'selftest') {
       process.stdout.write(`${await selftest({ env })}\n`)
       return 0

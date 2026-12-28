@@ -49,27 +49,15 @@ describe('route and envelope', () => {
     assert.equal(route(undefined), 'other')
   })
 
-  it('names the sender and the reply command, short', () => {
-    const e = envelope({ from: 'smith-a', fromHarness: 'codex', toHarness: 'claude' })
-    assert.match(e, /from smith-a \(codex\)/)
-    assert.match(e, /fleet-msg send smith-a/)
-    assert.doesNotMatch(e, /SendMessage/)
-    assert.ok(e.split(/\s+/).length <= 25)
-    assert.match(
-      envelope({ from: 'a', fromHarness: 'claude', toHarness: 'claude', claudeName: 'Smith work' }),
-      /SendMessage to "Smith work"/,
-    )
-    // no Claude session name known: no SendMessage hint (the Herdr name may not be one)
-    assert.doesNotMatch(
-      envelope({ from: 'a', fromHarness: 'claude', toHarness: 'claude' }),
-      /SendMessage/,
-    )
+  it('tags the sender only: the reply rule loads once per session (#685)', () => {
+    assert.equal(envelope({ from: 'smith-a', session: 's1' }), '⟦fm smith-a⟧')
+    assert.equal(envelope({ session: 's1' }), '⟦fm s1⟧')
   })
 
-  it('gives no reply command when the sender has no name', () => {
-    const e = envelope({ fromHarness: 'codex', toHarness: 'claude' })
+  it('says there is no reply address when the sender has none', () => {
+    const e = envelope({})
+    assert.match(e, /no reply address/)
     assert.doesNotMatch(e, /fleet-msg send/)
-    assert.doesNotMatch(e, /unknown/)
   })
 })
 
@@ -150,7 +138,7 @@ describe('claude route', () => {
     assert.equal(line.type, 'user')
     assert.equal(line.from, 'smith-a')
     assert.equal(line.message.role, 'user')
-    assert.match(line.message.content, /^\[fleet-msg from smith-a.*\]\nhello$/s)
+    assert.match(line.message.content, /^⟦fm smith-a⟧ hello$/)
   })
 
   it('falls through a dead socket; exit 3 when none connect or no record', async () => {
@@ -191,7 +179,7 @@ describe('codex route', () => {
     const c = calls.find((x) => x[0] === 'codex')
     assert.deepEqual(c.slice(0, 4), ['codex', 'queue', '--thread', 'th-1'])
     assert.equal(c[4], '--message')
-    assert.match(c[5], /\n do it$|\ndo it$/)
+    assert.match(c[5], /⟧ do it$/)
     assert.ok(!c.includes('--resume'))
   })
 
@@ -281,7 +269,7 @@ describe('input checks', () => {
       list: [{ name: 'smith-a', agent: 'claude', pane_id: 'p1' }],
     })
     await send({ to: 'smith-c', text: 'hi', run: f.run, env: { HERDR_PANE_ID: 'p1' } })
-    assert.match(f.calls.find((c) => c[0] === 'codex')[5], /from smith-a \(claude\)/)
+    assert.match(f.calls.find((c) => c[0] === 'codex')[5], /^⟦fm smith-a⟧ /)
     const g = fakeRun({
       target: agent({ agent: 'codex', agent_session: { kind: 'id', value: 't' } }),
       list: [{ name: 'smith-a', agent: 'claude', pane_id: 'p1' }],
@@ -293,7 +281,7 @@ describe('input checks', () => {
       run: g.run,
       env: { HERDR_PANE_ID: 'p1' },
     })
-    assert.match(g.calls.find((c) => c[0] === 'codex')[5], /from smith-x \(claude\)/)
+    assert.match(g.calls.find((c) => c[0] === 'codex')[5], /^⟦fm smith-x⟧ /)
   })
 
   it("SendMessage hint uses the sender's Claude session name", async () => {
@@ -320,7 +308,8 @@ describe('input checks', () => {
       env: { HERDR_PANE_ID: 'p1' },
       post: async (a) => got.push(a),
     })
-    assert.match(got[0].text, /SendMessage to "Smith planning"/)
+    // #685: the SendMessage hint is gone; the tag is the reply address
+    assert.match(got[0].text, /^⟦fm [^⟧]+⟧ hi$/)
   })
 })
 
@@ -348,8 +337,8 @@ describe('cli', () => {
     )
     assert.equal(code, 0)
     const msg = f.calls.find((c) => c[0] === 'codex')[5]
-    assert.match(msg, /from smith-a/)
-    assert.match(msg, /\nuse --allow-typing --from x$/)
+    assert.match(msg, /^⟦fm smith-a⟧/)
+    assert.match(msg, /⟧ use --allow-typing --from x$/)
   })
 
   it('reads the text from stdin with -', async () => {
@@ -358,7 +347,7 @@ describe('cli', () => {
       main(['send', 'smith-c', '-'], {}, { ...d, stdin: async () => 'from stdin\n' }),
     )
     assert.equal(code, 0)
-    assert.match(f.calls.find((c) => c[0] === 'codex')[5], /\nfrom stdin$/)
+    assert.match(f.calls.find((c) => c[0] === 'codex')[5], /⟧ from stdin$/)
   })
 
   it('usage errors exit 1', async () => {

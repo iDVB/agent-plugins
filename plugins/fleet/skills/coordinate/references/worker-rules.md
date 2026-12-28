@@ -63,9 +63,10 @@ to `.fleet/loadout.json` or any loadout or settings file for this.
   pings, or "starting now" — every message lands in the human's prompt.
 - **Never type into a pane a human may be using:** no `herdr agent prompt`, `send-keys` or
   `pane send-text` toward the coordinator or any focused pane (a hook denies it when the pane has focus).
-  Report with the `SendMessage` tool, even if a brief names a pane. If the coordinator isn't in
-  `ListAgents` (another Claude account) or you have no `SendMessage`, use
-  `fleet-msg send coordinator "<report>"` (your own place's coordinator; another place's is `coordinator@<place>`).
+  Report with `fleet-msg send coordinator "<report>"` (your own place's coordinator; another place's is
+  `coordinator@<place>`), even if a brief names a pane: it costs a working coordinator a few tokens, where
+  `SendMessage` costs ~110 of wrapper (#685). One message per milestone, the detail inline unless the coordinator
+  only relays it (then a file path for the agent who needs it).
 - **Findings go on the board** _(only if the repo has a `board` skill; otherwise report findings to the coordinator)_. When your job is to test, review or beta-test, file each problem as a
   card with the `board` skill (`board file …`). Report the card numbers, not
   the findings. Working a card: `board claim`, then comment the fix sha on it. Leave the status to
