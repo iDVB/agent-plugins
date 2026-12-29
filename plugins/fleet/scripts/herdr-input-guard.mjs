@@ -221,7 +221,7 @@ async function main() {
   })
   if (verdict !== 'deny') {
     // #685: fleet messages queued for this working session arrive here, before its next shell command
-    const mail = drain(input.session_id)
+    const mail = await drain(input.session_id)
     if (mail.length)
       process.stdout.write(
         JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: mail.join('\n') } }),

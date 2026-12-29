@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url'
 
 import { isMain } from '../../scripts/lib/is-main.mjs'
 
-import { handleInput, hitTest, safeUrl } from './lib/pane-keys.mjs'
+import { editBox, handleInput, hitTest, imagePaths, safeUrl } from './lib/pane-keys.mjs'
+import { clear as clearQuestions, signAnswer } from './lib/questions.mjs'
 import { loadPrivateKey, repliesPath, signReply, unsignedReply } from './lib/replies.mjs'
+import { enqueue } from '../../scripts/lib/fleet-inbox.mjs'
 
 import { configRepo } from './repo.mjs'
 
@@ -17,10 +19,12 @@ import { configRepo } from './repo.mjs'
 // The full-screen pane starts refresh.mjs as a child (every 60 s, `--every <s>`; `--no-refresh` skips it), so the
 // card list stays current from GitHub with no model in the loop.
 // Keys: wheel, ↑/↓ or j/k, PgUp/PgDn or space/b, g/Home, G/End scroll; Tab/Shift-Tab or n/p select a card that
-// waits on you; y = yes; r = reply box (Enter sends, Esc cancels); m = mouse mode ([yes]/[reply] buttons, #n links
+// waits on you; y = yes; r = reply box (Enter sends, Esc cancels; on a question, #687, both only draft, and S sends
+// every draft at once); m = mouse mode ([yes]/[reply] buttons, #n links
 // open from the pane); q or Ctrl+C quits. An answer is posted as your GitHub comment and appended, signed, to
 // `<state>.replies.jsonl` for the watch.
 
+const FLEET_MSG = fileURLToPath(new URL('../../scripts/fleet-msg.mjs', import.meta.url))
 const ESC = '\x1b'
 const link = (url, text) => `${ESC}]8;;${url}${ESC}\\${text}${ESC}]8;;${ESC}\\`
 const c = (code, s) => `${ESC}[${code}m${s}${ESC}[0m`
@@ -102,7 +106,7 @@ export const boardRest = (t, sub) =>
 export function printBoard(data, repo) {
   const out = [`**${data.title ?? 'Test cards'}** · updated ${data.updated ?? ''}`, '']
   for (const group of data.groups ?? []) {
-    out.push(`**${group.title}**`)
+    if (!group.bare) out.push(`**${group.title}**`)
     if (!(group.cards ?? []).length) out.push(`_${group.empty ?? 'Nothing here.'}_`)
     let status
     for (const t of group.cards ?? []) {
@@ -111,12 +115,12 @@ export function printBoard(data, repo) {
         out.push(`_${status || 'Not on the board'}_`)
       }
       out.push(
-        `- ${t.n ? `[#${t.n}](${issueUrl(data, t, t.n, repo)}) ` : ''}${t.title ?? ''}${t.board ? ` · ${t.board}` : ''}`,
+        `- ${typeof t.n === 'string' ? `${t.n} ` : t.n ? `[#${t.n}](${issueUrl(data, t, t.n, repo)}) ` : ''}${t.title ?? ''}${t.board ? ` · ${t.board}` : ''}`,
       )
       if (t.cards?.length)
         out.push(`  ${t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' ')}`)
       if (t.where) out.push(`  ${t.where}`)
-      if (t.need) out.push(`  **YOU:** ${t.need}`)
+      if (t.need && typeof t.n !== 'string') out.push(`  **YOU:** ${t.need}`)
       if (t.need && t.rec) out.push(`  Recommend: ${t.rec}`)
       if (t.replied) out.push(`  ↩ ${t.replied}`)
       for (const s of t.steps ?? []) out.push(`  - ${s}`)
@@ -124,6 +128,40 @@ export function printBoard(data, repo) {
     out.push('')
   }
   return out.join('\n')
+}
+
+/**
+ * The questions file as the pane's first group (#687): each question selectable like a card that waits on the
+ * person (`y` agrees to its recommendation, `r` answers), keyed by its id (`q3`) instead of an issue number.
+ */
+export function questionsGroup(q) {
+  return {
+    title: 'Questions',
+    color: '1;33',
+    empty: 'No questions waiting on you.',
+    cards: (q?.questions ?? []).map((x) => ({
+      n: x.id,
+      // the question is the title (selected, it highlights); `need` only marks it as waiting on the person
+      title: x.text,
+      need: x.text,
+      ...(x.rec ? { rec: x.rec } : {}),
+      ...(x.card ? { cards: [x.card] } : {}),
+    })),
+  }
+}
+
+/** The board state, unless it is missing or turned off (`board pane off`): then no card groups. */
+export function boardShown(data) {
+  return data && !data.off ? data : { title: data?.title }
+}
+
+/** The page data: the questions first (when there is a questions file), then the board's groups. */
+export function withQuestions(board, q) {
+  const b = boardShown(board)
+  if (!q) return b
+  // questions only: the page header already says Questions, so their group has no bar of its own
+  const alone = !(b.groups ?? []).length
+  return { ...b, title: b.title ?? 'Questions', groups: [{ ...questionsGroup(q), bare: alone }, ...(b.groups ?? [])] }
 }
 
 /** Cards that wait on the person (a `need` and a number), in screen order. */
@@ -139,10 +177,10 @@ export const needCards = (data) =>
  */
 export function buildPage(
   data,
-  { width, selected = null, mouse = false, sent = {}, repo = () => 'owner/repo' },
+  { width, selected = null, mouse = false, sent = {}, repo = () => 'owner/repo', drafts = {}, typing = null },
 ) {
   const name = String(data.title ?? 'Test cards').slice(0, width)
-  const when = `  updated ${data.updated ?? ''}`.slice(0, Math.max(0, width - name.length))
+  const when = (data.updated ? `  updated ${data.updated}` : '').slice(0, Math.max(0, width - name.length))
   const header = c('1', name) + c('2', when)
   const body = ['']
   const anchors = {}
@@ -153,7 +191,7 @@ export function buildPage(
   for (const group of data.groups ?? []) {
     const color = group.color ?? '1;37'
     const label = ` ${group.title} `
-    push(c(`${color};7`, label + ' '.repeat(Math.max(0, width - label.length))), '')
+    if (!group.bare) push(c(`${color};7`, label + ' '.repeat(Math.max(0, width - label.length))), '')
     if (!(group.cards ?? []).length) push(c('2', `  ${group.empty ?? 'Nothing here.'}`), '')
     let status
     for (const t of group.cards ?? []) {
@@ -174,12 +212,12 @@ export function buildPage(
         isSel,
         width,
       })
-      if (t.n) {
+      if (typeof t.n === 'number') {
         const url = issueUrl(data, t, t.n, repo)
         anchors[t.n] = body.length
         hits.push({ line: body.length, from: 0, to: num.length, action: 'open', n: t.n, url })
         lines[0] = c('1;36', link(url, num)) + ' ' + lines[0]
-      }
+      } else if (t.n) lines[0] = c('1;33', String(t.n)) + ' ' + lines[0]
       push(...lines)
       if (t.cards?.length)
         push(
@@ -187,8 +225,27 @@ export function buildPage(
             wrap(t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' '), width, 2),
         )
       if (t.where) push('  ' + wrap(t.where, width, 2))
-      if (t.need) push('  ' + c(isSel ? '1;33;7' : '1;33', 'YOU:') + ' ' + wrap(t.need, width, 7))
+      if (t.need && typeof t.n !== 'string')
+        push('  ' + c(isSel ? '1;33;7' : '1;33', 'YOU:') + ' ' + wrap(t.need, width, 7))
       if (t.need && t.rec) push('  ' + c('1;32', 'Recommend:') + ' ' + wrap(t.rec, width, 13))
+      // #687: a question's answer is drafted in place, under it, and sent with the others on S
+      if (typeof t.n === 'string') {
+        const shown =
+          typing?.n === t.n
+            ? (() => {
+                const cs = [...typing.text]
+                const at = Math.min(typing.cursor ?? cs.length, cs.length)
+                return [...cs.slice(0, at), '▌', ...cs.slice(at)].join('')
+              })()
+            : drafts[t.n]
+        if (shown) {
+          // each line of a multi-line answer wraps on its own, under the first
+          const ls = shown.split('\n')
+          ls.forEach((l, i) =>
+            push((i ? '    ' : '  ' + c('1;36', '✎') + ' ') + wrap(l || ' ', width, 4) + (i === ls.length - 1 && typing?.n !== t.n ? c('2', '  (draft)') : '')),
+          )
+        }
+      }
       for (const s of t.steps ?? []) push('    ' + c('33', '•') + ' ' + wrap(s, width, 6))
       const s = t.n && sent[t.n]
       if (t.replied && !s) push('  ' + c('1;35', '↩') + ' ' + wrap(t.replied, width, 4))
@@ -216,15 +273,17 @@ export function buildPage(
   return { header, body, anchors, hits, needs: needCards(data) }
 }
 
-export function footerText({ reply, mouse, signed, more = '', refresh = '' }) {
+export function footerText({ reply, mouse, signed, more = '', refresh = '', drafted = 0 }) {
+  if (reply && typeof reply.n === 'string')
+    return c('1', `answer ${reply.n} `) + c('2', ' Shift+Enter new line · ⌘←/→ line ends · ⌘⌫ to line start · Ctrl+V image · Enter keeps it · Esc cancels')
   if (reply)
     return (
-      c('1', `reply #${reply.n}: `) +
+      c('1', `reply ${typeof reply.n === 'number' ? '#' : ''}${reply.n}: `) +
       reply.text +
       c('7', ' ') +
       c('2', '  Enter sends · Esc cancels')
     )
-  const keys = `Tab/n p select · y yes · r reply · m mouse ${mouse ? 'ON (m: off)' : 'off'} · ↑↓ PgUp PgDn g G scroll · q quits`
+  const keys = `${drafted ? `Enter or s sends ${drafted} answer${drafted > 1 ? 's' : ''} · ` : ''}Tab/n p select · y yes · r reply · m mouse ${mouse ? 'ON (m: off)' : 'off'} · ↑↓ PgUp PgDn g G scroll · q quits`
   return (
     (refresh ? c('1;31', `${refresh} · `) : '') +
     c('2', keys + (signed ? '' : ' · replies UNSIGNED (run board reply-setup)') + more)
@@ -233,13 +292,36 @@ export function footerText({ reply, mouse, signed, more = '', refresh = '' }) {
 
 function main(args) {
   const printMode = args.includes('--print')
-  const everyAt = args.indexOf('--every')
-  const every = everyAt >= 0 ? Number(args[everyAt + 1]) : 60
-  const file = path.resolve(
-    args.find((a, i) => !a.startsWith('--') && (everyAt < 0 || i !== everyAt + 1)) ?? 'status.json',
-  )
+  const valueOf = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined)
+  const every = Number(valueOf('--every') ?? 60)
+  const valueAt = new Set(['--every', '--questions', '--title'].map((f) => args.indexOf(f) + 1).filter((i) => i > 0))
+  const file = path.resolve(args.find((a, i) => !a.startsWith('--') && !valueAt.has(i)) ?? 'status.json')
+  const qFile = valueOf('--questions') ? path.resolve(valueOf('--questions')) : null
+  const paneTitle = valueOf('--title')
   let repoName
-  const load = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  // #687: with --questions the board file may not exist yet (no /board watch): questions only until it does
+  const loadBoard = () => {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'))
+    } catch (e) {
+      if (qFile && e.code === 'ENOENT') return null
+      throw e
+    }
+  }
+  const loadQuestions = () => {
+    if (!qFile) return null
+    try {
+      return JSON.parse(fs.readFileSync(qFile, 'utf8'))
+    } catch {
+      return { questions: [] }
+    }
+  }
+  const load = () => withQuestions(loadBoard(), loadQuestions())
+  const boardOn = () => {
+    if (!qFile) return true // a board-only pane refreshes as before
+    const b = loadBoard()
+    return Boolean(b && !b.off)
+  }
   const repo = () =>
     (repoName ??=
       (() => {
@@ -257,10 +339,22 @@ function main(args) {
 
   const out = process.stdout
   const key = loadPrivateKey()
-  // The refresher keeps the card list current from GitHub; the model only writes notes (`board need`).
+  if (paneTitle) out.write(`${ESC}]0;${paneTitle.replace(/[\x00-\x1f]/g, '')}\x07`)
+  // The refresher keeps the card list current from GitHub; the model only writes notes (`board need`). With
+  // --questions it runs only while the board is on (its state file exists and isn't `off`).
   let refreshError = ''
   let refresher = null
-  if (!args.includes('--no-refresh')) {
+  const syncRefresher = () => {
+    if (args.includes('--no-refresh')) return
+    const on = boardOn()
+    if (on && !refresher) startRefresher()
+    else if (!on && refresher) {
+      refresher.kill()
+      refresher = null
+      refreshError = ''
+    }
+  }
+  function startRefresher() {
     refresher = spawn(
       process.execPath,
       [
@@ -285,7 +379,9 @@ function main(args) {
         draw()
       }
     })
+    const self = refresher
     refresher.on('exit', (code) => {
+      if (refresher === self) refresher = null
       if (code) {
         refreshError = `refresher stopped (exit ${code})`
         draw()
@@ -295,6 +391,51 @@ function main(args) {
   let ui = { selected: null, reply: null, mouse: false }
   /** n → { text, state: 'sending' | 'sent' | 'failed', error, card: JSON of the card entry when sent } */
   const sent = {}
+  /** question id → drafted answer (#687), sent together on S */
+  const drafts = {}
+  /** question id → image files its draft names as [Image #1], [Image #2]… (#687), copied beside the questions file */
+  const images = {}
+  const imageDir = () => path.join(path.dirname(qFile), 'images')
+  // drafts outlive the pane (#687): kept beside the questions file, the pane's own; no agent reads it
+  const draftsFile = qFile ? qFile.replace(/\.json$/, '.drafts.json') : null
+  try {
+    const saved = draftsFile ? JSON.parse(fs.readFileSync(draftsFile, 'utf8')) : {}
+    Object.assign(drafts, saved.drafts ?? {})
+    Object.assign(images, saved.images ?? {})
+  } catch {}
+  let savedJson = ''
+  const saveDrafts = () => {
+    if (!draftsFile) return
+    const next = JSON.stringify({ drafts, images })
+    if (next === savedJson) return
+    savedJson = next
+    try {
+      fs.writeFileSync(draftsFile, next + '\n', { mode: 0o600 })
+    } catch {}
+  }
+  /** Register a copied image for question n and type its placeholder at the cursor, as the prompt does. */
+  const placeImage = (n, file) => {
+    const list = (images[n] ??= [])
+    list.push(file)
+    const tag = `[Image #${list.length}]`
+    if (ui.reply?.n === n) ui.reply = editBox(ui.reply, { paste: tag })
+    else drafts[n] = `${drafts[n] ? `${drafts[n]} ` : ''}${tag}`
+  }
+  /** Pasted image files (#687): each copied in and shown as [Image #N]; a path that isn't a file stays as text. */
+  function attach({ n, paths }) {
+    for (const src of paths) {
+      const from = src.startsWith('~/') ? path.join(process.env.HOME ?? '', src.slice(2)) : src
+      try {
+        if (!fs.statSync(from).isFile()) throw new Error('not a file')
+        fs.mkdirSync(imageDir(), { recursive: true })
+        const to = path.join(imageDir(), `${n}-${Date.now()}-${(images[n]?.length ?? 0) + 1}${path.extname(from).toLowerCase()}`)
+        fs.copyFileSync(from, to)
+        placeImage(n, to)
+      } catch {
+        if (ui.reply?.n === n) ui.reply = editBox(ui.reply, { paste: src })
+      }
+    }
+  }
   let top = 0
   let data = {}
   let page = { header: '', body: [], anchors: {}, hits: [], needs: [] }
@@ -323,6 +464,7 @@ function main(args) {
       signed: Boolean(key),
       more,
       refresh: refreshError,
+      drafted: Object.keys(drafts).length,
     })
     // Overwrite each row in place (clear to end of line) rather than clearing the screen, so updates don't flicker.
     const lines = [page.header, ...slice, footer].map((l) => l + `${ESC}[0m${ESC}[K`)
@@ -331,6 +473,7 @@ function main(args) {
 
   function refresh() {
     try {
+      syncRefresher()
       data = load()
     } catch (e) {
       page = {
@@ -346,6 +489,9 @@ function main(args) {
     for (const n of Object.keys(sent))
       if (sent[n].state !== 'sending' && cardJson(Number(n)) !== sent[n].card) delete sent[n]
     const needs = needCards(data)
+    for (const id of Object.keys(drafts)) if (!needs.includes(id)) delete drafts[id]
+    for (const id of Object.keys(images)) if (!needs.includes(id)) delete images[id]
+    saveDrafts()
     if (!needs.includes(ui.selected)) ui.selected = needs[0] ?? null
     if (ui.reply && !needs.includes(ui.reply.n)) ui.reply = null
     page = buildPage(data, {
@@ -354,6 +500,8 @@ function main(args) {
       mouse: ui.mouse,
       sent,
       repo,
+      drafts,
+      typing: ui.reply && typeof ui.reply.n === 'string' ? ui.reply : null,
     })
     draw()
   }
@@ -365,6 +513,7 @@ function main(args) {
   }
 
   function send({ n, text }) {
+    if (typeof n === 'string') return answer({ n, text })
     sent[n] = { text, state: 'sending', card: cardJson(n) }
     const line = key ? signReply(key, { n, text }) : unsignedReply({ n, text })
     try {
@@ -394,6 +543,112 @@ function main(args) {
     p.on('close', (code) => done(code === 0, err.trim().split('\n').pop() || `gh exited ${code}`))
   }
 
+  /** #687: `y` or `r` on a question only drafts its answer (`y`: the recommendation); S sends them all. */
+  function answer({ n, text }) {
+    if (text) drafts[n] = text === 'yes' ? (questionRec(n) ?? 'yes') : text
+    else delete drafts[n]
+  }
+
+  /**
+   * Ctrl+V in a question's answer (#687): the clipboard image (macOS) saved beside the questions file, its path added
+   * to the draft as `[image: <path>]`; the coordinator opens it with its Read tool. Runs only on the person's key.
+   */
+  function pasteImage(n, { text = false } = {}) {
+    if (process.platform !== 'darwin' || !qFile) return
+    // Cmd+V with no image on the clipboard pastes its text, as the terminal would have
+    const pasteText = () => {
+      if (!text) return
+      const t = spawn('pbpaste', [], { stdio: ['ignore', 'pipe', 'ignore'] })
+      let buf = ''
+      t.stdout.setEncoding('utf8')
+      t.stdout.on('data', (d) => (buf += d))
+      t.on('error', () => {})
+      t.on('close', () => {
+        if (!buf || ui.reply?.n !== n) return
+        const paths = imagePaths(buf)
+        if (paths.length) attach({ n, paths })
+        else ui.reply = editBox(ui.reply, { paste: buf })
+        refresh()
+      })
+    }
+    const dir = imageDir()
+    const file = path.join(dir, `${n}-${Date.now()}-${(images[n]?.length ?? 0) + 1}.png`)
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch {
+      return
+    }
+    const as = (x) => x.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const p = spawn(
+      'osascript',
+      [
+        '-e', `set f to open for access POSIX file "${as(file)}" with write permission`,
+        '-e', 'try',
+        '-e', 'write (the clipboard as «class PNGf») to f',
+        '-e', 'on error e',
+        '-e', 'close access f',
+        '-e', 'error e',
+        '-e', 'end try',
+        '-e', 'close access f',
+      ],
+      { stdio: 'ignore' },
+    )
+    p.on('error', () => {})
+    p.on('close', (code) => {
+      let size = 0
+      try {
+        size = fs.statSync(file).size
+      } catch {}
+      if (code !== 0 || !size) {
+        fs.rmSync(file, { force: true })
+        return pasteText()
+      }
+      placeImage(n, file)
+      refresh()
+    })
+  }
+
+  const questionRec = (n) => loadQuestions()?.questions?.find((x) => x.id === n)?.rec
+
+  /**
+   * Every draft, signed, as one file in the asking session's fleet inbox (one line each), then one nudge: a batch
+   * wakes the coordinator once. Never to GitHub.
+   */
+  function submit() {
+    const ids = Object.keys(drafts)
+    if (!ids.length) return
+    const q = loadQuestions()
+    const mark = (state, error) => {
+      for (const n of ids) sent[n] = { text: drafts[n], state, error, card: cardJson(n) }
+    }
+    try {
+      if (!q?.session) throw new Error('no session on the questions file')
+      // the answer names its images by placeholder; the files follow as `[Image #k]: <path>` lines
+      const full = (n) => {
+        const used = (images[n] ?? []).map((f, i) => [`[Image #${i + 1}]`, f]).filter(([tag]) => drafts[n].includes(tag))
+        return [drafts[n], ...used.map(([tag, f]) => `${tag}: ${f}`)].join('\n')
+      }
+      const lines = ids.map((n) =>
+        key
+          ? signAnswer(key, { q: n, text: full(n) })
+          : JSON.stringify({ q: n, text: full(n), ts: new Date().toISOString() }),
+      )
+      const ans = enqueue({ session: q.session, text: lines.join('\n'), ext: '.ans' })
+      const p = spawn(process.execPath, [FLEET_MSG, '_nudge', q.session, ans], { stdio: 'ignore', detached: true })
+      p.on('error', () => {})
+      p.unref()
+      for (const n of ids) {
+        delete drafts[n]
+        delete images[n]
+      }
+      // answered questions leave the pane at once (#687): the answer waits in the inbox, and the agent spends no call
+      // clearing them
+      clearQuestions(qFile, ids)
+    } catch (e) {
+      mark('failed', e.message)
+    }
+  }
+
   function openUrl(url) {
     const u = safeUrl(url)
     if (!u) return
@@ -409,7 +664,7 @@ function main(args) {
   const mouseOff = `${ESC}[?1006l${ESC}[?1000l`
   const restore = () => {
     refresher?.kill()
-    out.write(`${mouseOff}${ESC}[?7h${ESC}[?1007l${ESC}[?25h${ESC}[?1049l`)
+    out.write(`${ESC}[<u${ESC}[>4m${ESC}[?2004l${mouseOff}${ESC}[?7h${ESC}[?1007l${ESC}[?25h${ESC}[?1049l`)
   }
   function quit() {
     restore()
@@ -418,7 +673,10 @@ function main(args) {
 
   // Alternate screen, cursor hidden, auto-wrap off, alternate-scroll on: the wheel arrives as ↑/↓ while mouse
   // reporting stays off, so links stay clickable. Mouse mode (m) turns SGR reporting on; the pane then opens links.
-  out.write(`${ESC}[?1049h${ESC}[?25l${ESC}[?7l${ESC}[?1007h${ESC}[2J`)
+  // bracketed paste on (#687): a pasted block arrives as one piece, so its newlines don't send the box
+  // kitty keyboard protocol, disambiguate (CSI > 1 u: Herdr sends Shift+Enter as CSI 13;2u, as Claude Code gets it),
+  // and xterm modifyOtherKeys 1: Shift+Enter arrives as its own key (Ctrl+C and Esc stay as they are)
+  out.write(`${ESC}[?1049h${ESC}[?25l${ESC}[?7l${ESC}[?1007h${ESC}[?2004h${ESC}[>4;1m${ESC}[>1u${ESC}[2J`)
   process.on('SIGINT', quit)
   process.on('SIGTERM', quit)
   process.on('exit', restore)
@@ -426,11 +684,19 @@ function main(args) {
   if (process.stdin.isTTY) {
     process.stdin.setRawMode(true)
     process.stdin.setEncoding('utf8')
+    // FLEET_PANE_KEYLOG=<file>: the raw bytes of each key, to see what a terminal sends (#687); off by default
+    const keylog = process.env.FLEET_PANE_KEYLOG
     process.stdin.on('data', (chunk) => {
-      const r = handleInput(ui, chunk, { needs: page.needs, viewH: viewH() })
+      if (keylog)
+        try {
+          fs.appendFileSync(keylog, JSON.stringify(chunk) + '\n')
+        } catch {}
+      const r = handleInput(ui, chunk, { needs: page.needs, viewH: viewH(), drafts })
       const selBefore = ui.selected
+      const wasTyping = typeof ui.reply?.n === 'string'
       ui = r.ui
-      let rebuild = ui.selected !== selBefore
+      // typing an answer draws in place under its question (#687), so each key in that box rebuilds the page
+      let rebuild = ui.selected !== selBefore || wasTyping || typeof ui.reply?.n === 'string'
       for (const a of r.actions) {
         if (a.quit) return quit()
         if (a.scroll) top += a.scroll
@@ -443,6 +709,12 @@ function main(args) {
         }
         if (a.send) {
           send(a.send)
+          rebuild = true
+        }
+        if (a.pasteImage) pasteImage(a.pasteImage, { text: a.text })
+        if (a.attach) attach(a.attach)
+        if (a.submit) {
+          submit()
           rebuild = true
         }
         if (a.click) {
@@ -465,10 +737,11 @@ function main(args) {
 
   refresh()
   let timer
-  fs.watchFile(file, { interval: 500 }, () => {
-    clearTimeout(timer)
-    timer = setTimeout(refresh, 100)
-  })
+  for (const f of [file, qFile].filter(Boolean))
+    fs.watchFile(f, { interval: 500 }, () => {
+      clearTimeout(timer)
+      timer = setTimeout(refresh, 100)
+    })
   out.on('resize', () => {
     out.write(`${ESC}[2J`)
     refresh()

@@ -28,6 +28,7 @@ export function inboxDir(session, env = process.env, home = homedir()) {
 export function enqueue({
   session,
   text,
+  ext = '.msg',
   env = process.env,
   home = homedir(),
   clock = () => process.hrtime.bigint(),
@@ -38,7 +39,7 @@ export function enqueue({
   const base = `${String(clock()).padStart(20, '0')}-${Math.random().toString(36).slice(2, 8)}`
   const tmp = join(dir, `${base}.tmp`)
   writeFileSync(tmp, text, { mode: 0o600 })
-  const path = join(dir, `${base}.msg`)
+  const path = join(dir, `${base}${ext}`)
   renameSync(tmp, path)
   return path
 }
@@ -60,8 +61,11 @@ export function claim(path) {
   }
 }
 
-/** Take every waiting message for `session`, oldest first. Never throws. */
-export function drain(session, env = process.env, home = homedir()) {
+/**
+ * Take every waiting item for `session`, oldest first, as the lines to show: `.msg` as written, `.ans` (a pane answer
+ * to a coordinator question, #687) only after its signature checks out. Never throws.
+ */
+export async function drain(session, env = process.env, home = homedir()) {
   if (!session) return []
   const dir = inboxDir(session, env, home)
   let names
@@ -70,11 +74,31 @@ export function drain(session, env = process.env, home = homedir()) {
   } catch {
     return []
   }
-  return names
-    .filter((n) => n.endsWith('.msg'))
-    .sort()
-    .map((n) => claim(join(dir, n)))
-    .filter(Boolean)
+  const items = names.filter((n) => n.endsWith('.msg') || n.endsWith('.ans')).sort()
+  if (!items.length) return []
+  let check = null
+  if (items.some((n) => n.endsWith('.ans'))) {
+    try {
+      const [{ answerLine }, { readPublicKey }] = await Promise.all([
+        import('../../skills/board/lib/questions.mjs'),
+        import('../../skills/board/lib/replies.mjs'),
+      ])
+      const key = readPublicKey(home)
+      check = (raw) => answerLine(raw, { publicKey: key })
+    } catch {
+      check = () => 'UNTRUSTED pane answer (could not check it): not acted on; ask the person in chat'
+    }
+  }
+  const out = []
+  for (const n of items) {
+    const text = claim(join(dir, n))
+    // only a checked answer may say ⟦you⟧: a message can't pass itself off as the person
+    if (!text) continue
+    // an .ans file holds one checked answer per line: the pane sends drafts as a batch (#687)
+    if (n.endsWith('.ans')) out.push(...text.split('\n').filter((l) => l.trim()).map(check))
+    else out.push(text.replaceAll('⟦you⟧', '[you]'))
+  }
+  return out
 }
 
 /** a >= b for dotted versions (`0.48.0`); false when either is missing. */

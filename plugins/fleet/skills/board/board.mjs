@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { isMain } from '../../scripts/lib/is-main.mjs'
+import { sessionFrom } from '../../scripts/registry.mjs'
 
 import {
   addMissingOptions,
@@ -38,6 +39,7 @@ import {
   resolveFiles,
   resolveUrl,
 } from './lib/projects.mjs'
+import { ID as QUESTION_ID, ask as addQuestion, clear as clearQuestions, questionsPathFor } from './lib/questions.mjs'
 import { setupKeys } from './lib/replies.mjs'
 import { NeedsPersonError, runResolver } from './lib/resolver.mjs'
 import { defaultStatePath, patchState } from './lib/state.mjs'
@@ -99,6 +101,9 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
   board boards [--owner o]                               the owner's project boards
   board read <n>                                         the card and comments, fenced as untrusted data with each author's trust
   board need <n> [--text T] [--rec T] [--where T] [--step T]... [--title T] [--state f] | <n> --clear
+  board ask [qN] "<question>" [--rec T] [--card n] | qN... --clear | --clear-all   prints the id; top of the pane
+  board answers              the person's pane answers waiting for this session
+  board pane [off]           open the questions pane (cards too while the watch is on); off hides the cards
                                                          what a card waits on the person for, kept with it in the pane
                                                          (NEED YOUR VERDICT); --where alone notes an open card
   board watch <state.json> [--every 60] [--project p] [--owner u] [--not-owner u] [--unclaimed]
@@ -130,6 +135,7 @@ export function parseArgs(argv) {
     'unfiltered',
     'lines',
     'skipped',
+    'clear-all',
   ])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -919,6 +925,57 @@ function cmdNeed(ctx, { positional, flags }) {
   return EXIT.ok
 }
 
+/**
+ * `board ask` (#687): one question for the person, drawn at the top of the pane with or without the board. Never
+ * reads anything back: it prints the id (`q3`), or `cleared N`, nothing else, so a question costs its own words.
+ *   board ask "<text>" [--rec T] [--card n]      a new question
+ *   board ask qN "<text>" [--rec T] [--card n]   change one
+ *   board ask qN... --clear | --clear-all       once answered
+ */
+function cmdAsk(ctx, { positional, flags }) {
+  const file = questionsPathFor(statePath(ctx.cwd, flags))
+  if (flags.clear || flags['clear-all']) {
+    const ids = positional.filter((p) => QUESTION_ID.test(p))
+    if (!flags['clear-all'] && (!ids.length || ids.length !== positional.length))
+      throw new Error('board ask qN... --clear (or --clear-all)')
+    ctx.out(`cleared ${clearQuestions(file, ids, { all: Boolean(flags['clear-all']) })}\n`)
+    return EXIT.ok
+  }
+  const id0 = QUESTION_ID.test(positional[0] ?? '') ? positional[0] : undefined
+  const words = positional.slice(id0 ? 1 : 0)
+  const id = addQuestion(file, {
+    id: id0,
+    text: words.join(' '),
+    rec: flags.rec,
+    card: flags.card,
+    session: sessionFrom({}, ctx.env ?? process.env).id,
+  })
+  ctx.out(`${id}\n`)
+  return EXIT.ok
+}
+
+/** `board answers` (#687): the person's pane answers (and any fleet messages) waiting for this session, checked. */
+async function cmdAnswers(ctx) {
+  const { drain } = await import('../../scripts/lib/fleet-inbox.mjs')
+  const lines = await drain(sessionFrom({}, ctx.env ?? process.env).id, ctx.env ?? process.env)
+  ctx.out(`${lines.length ? lines.join('\n') : 'nothing waiting (a hook may already have shown it)'}\n`)
+  return EXIT.ok
+}
+
+/** `board pane [off]` (#687): open this place's questions pane (board cards too while the watch is on), or hide the cards. */
+async function cmdPane(ctx, { positional, flags }) {
+  const file = statePath(ctx.cwd, flags)
+  if (positional[0] === 'off') {
+    patchState(file, () => ({ off: true }))
+    ctx.out('board cards hidden; questions stay\n')
+    return EXIT.ok
+  }
+  if (fs.existsSync(file)) patchState(file, () => ({ off: undefined }))
+  const { openPane } = await import('../../scripts/questions-pane.mjs')
+  ctx.out(`${openPane({ env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd() })}\n`)
+  return EXIT.ok
+}
+
 /** Filter flags go into the state file (`filters`), where the watch and its pane read them; the rest to watch.mjs. */
 export const WATCH_FILTER_FLAGS = ['project', 'owner', 'not-owner', 'milestone']
 
@@ -976,6 +1033,9 @@ const COMMANDS = {
   boards: cmdBoards,
   milestone: cmdMilestone,
   need: cmdNeed,
+  ask: cmdAsk,
+  answers: cmdAnswers,
+  pane: cmdPane,
   watch: cmdWatch,
   'reply-setup': cmdReplySetup,
 }
@@ -990,7 +1050,13 @@ export async function main(argv, deps = {}) {
       : EXIT.ok
   }
   // reply-setup needs no repo config: it only touches the person's own key store.
-  const ctx = command === 'reply-setup' ? { out, setupKeys: deps.setupKeys } : context(deps)
+  // ask and pane only touch .fleet/ files and Herdr: no repo config or GitHub (#687)
+  const ctx =
+    command === 'reply-setup'
+      ? { out, setupKeys: deps.setupKeys }
+      : ['ask', 'answers', 'pane'].includes(command)
+        ? { out, cwd: deps.cwd, env: deps.env }
+        : context(deps)
   try {
     return await COMMANDS[command](ctx, { ...parseArgs(rest), argv: rest })
   } catch (err) {

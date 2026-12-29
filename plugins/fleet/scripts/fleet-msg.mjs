@@ -28,7 +28,7 @@
  * macOS/Linux.
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -398,6 +398,99 @@ export async function fallback({ path, from, paths, wait = FALLBACK_MS, sleep = 
   return 'lost'
 }
 
+/** What wakes an idle coordinator when the person answers in the questions pane (#687); the answer itself waits. */
+export const NUDGE = '⟦pane⟧ the person answered in the questions pane: run `board answers` to read it'
+
+/**
+ * Whether a Claude pane's prompt input is empty, from its visible screen with colours (`--format ansi`): the last line
+ * with `❯` has nothing after it in the plain style. Dim or coloured text there is Claude Code's grey suggestion, not
+ * a draft. Unsure (no such line) is not empty.
+ */
+export function inputEmpty(screen) {
+  const lines = String(screen ?? '').split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const at = lines[i].indexOf('❯')
+    if (at < 0) continue
+    let plain = ''
+    let styled = false
+    for (const part of lines[i].slice(at + 1).split(/(\x1b\[[0-9;]*m)/)) {
+      const sgr = /^\x1b\[([0-9;]*)m$/.exec(part)
+      if (sgr) {
+        const codes = sgr[1] === '' ? [0] : sgr[1].split(';').map(Number)
+        if (codes.includes(0) || codes.includes(39) || codes.includes(22)) styled = false
+        if (codes.some((c) => c === 2 || (c >= 30 && c <= 37) || (c >= 90 && c <= 97) || c === 38)) styled = true
+      } else if (!styled) plain += part.replace(/\x1b\[[^m]*?[A-Za-z]/g, '')
+    }
+    return plain.replace(/[│|]\s*$/, '').trim() === ''
+  }
+  return false
+}
+
+/**
+ * `_nudge <session> <answer file>` (#687), left running by the pane. A working session's hooks take the answer within
+ * FALLBACK_MS, so wait that long first. If the file is still there: when every line in it is the person's signed
+ * answer, the session is Claude, its pane unfocused and its input line empty, type the answers in as a prompt (they
+ * are the person's own words, ~10 tokens, no peer wrapper). Otherwise post NUDGE to the socket (~110 tokens of Claude
+ * Code's peer text) and leave the answer for `board answers`.
+ */
+export async function nudge({ session, path, run = runDefault, dirs = sessionDirs(), post = postSocket, sleep = pause, exists = existsSync, wait = FALLBACK_MS, read = (p) => readFileSync(p, 'utf8'), check }) {
+  const agentOf = () => {
+    try {
+      return herdrAgents(run).find((a) => a.agent_session?.value === session) ?? null
+    } catch {
+      return null
+    }
+  }
+  // one line per nudge beside the inbox: why it typed or fell back to the socket
+  const log = (what) => {
+    try {
+      appendFileSync(join(dirname(path), 'nudge.log'), `${new Date().toISOString()} ${what}\n`)
+    } catch {}
+  }
+  let why = ''
+  if (agentOf()?.agent_status === 'working') await sleep(wait)
+  if (!exists(path)) return 'taken'
+  const agent = agentOf()
+  if (agent?.agent === 'claude' && !agent.focused && agent.agent_status !== 'blocked' && agent.pane_id) {
+    try {
+      const verify = check ?? (await answerChecker())
+      const lines = read(path).split('\n').filter((l) => l.trim()).map(verify)
+      const screen = run('herdr', ['pane', 'read', agent.pane_id, '--source', 'visible', '--format', 'ansi'])
+      const signed = lines.length > 0 && lines.every((l) => l.startsWith('⟦you⟧ '))
+      const empty = inputEmpty(screen)
+      why = !signed ? 'unsigned answer' : !empty ? 'input not empty' : ''
+      if (!why) {
+        const text = claim(path)
+        if (!text) return 'taken'
+        run('herdr', ['agent', 'prompt', agent.pane_id, lines.map((l) => l.replace(/\n\s*/g, ' ↵ ')).join(' · ')])
+        log('typed')
+        return 'typed'
+      }
+    } catch (e) {
+      why = `error: ${String(e.message).split('\n')[0]}`
+    }
+  } else why = !agent ? 'not in Herdr list' : agent.focused ? 'pane focused' : `${agent.agent} ${agent.agent_status}`
+  log(`socket (${why})`)
+  if (!exists(path)) return 'taken'
+  for (const p of findSockets({ id: session, dirs })) {
+    try {
+      await post({ path: p, from: 'board-pane', text: NUDGE })
+      return 'posted'
+    } catch {}
+  }
+  return 'lost'
+}
+
+/** The pane answer check (board lib), with the pinned public key. */
+async function answerChecker() {
+  const [{ answerLine }, { readPublicKey }] = await Promise.all([
+    import('../skills/board/lib/questions.mjs'),
+    import('../skills/board/lib/replies.mjs'),
+  ])
+  const publicKey = readPublicKey()
+  return (raw) => answerLine(raw, { publicKey })
+}
+
 // ---------- ask / reply ----------
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -746,6 +839,10 @@ export async function main(
   const [cmd, ...rest] = argv
   const textOf = async (t) => (t.length === 1 && t[0] === '-' ? await stdin() : t.join(' '))
   try {
+    if (cmd === '_nudge') {
+      await nudge({ session: rest[0], path: rest[1] })
+      return 0
+    }
     if (cmd === '_fallback') {
       const [path, from, ...paths] = rest
       await fallback({ path, from, paths })

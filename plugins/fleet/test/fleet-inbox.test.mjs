@@ -22,13 +22,13 @@ const SCRIPTS = join(import.meta.dirname, '..', 'scripts')
 const S = '00000000-0000-4000-8000-0000000000aa'
 
 describe('inbox files (#685)', () => {
-  it('drains oldest first, once', () => {
+  it('drains oldest first, once', async () => {
     const env = envIn(fresh())
     let t = 9n
     enqueue({ session: S, text: 'one', env, clock: () => t++ })
     enqueue({ session: S, text: 'two', env, clock: () => t++ })
-    assert.deepEqual(drain(S, env), ['one', 'two'])
-    assert.deepEqual(drain(S, env), [])
+    assert.deepEqual(await drain(S, env), ['one', 'two'])
+    assert.deepEqual(await drain(S, env), [])
     assert.deepEqual(readdirSync(inboxDir(S, env)), [])
   })
 
@@ -39,9 +39,9 @@ describe('inbox files (#685)', () => {
     assert.equal(claim(p), null)
   })
 
-  it('no session or no folder: nothing, no throw', () => {
-    assert.deepEqual(drain(undefined), [])
-    assert.deepEqual(drain(S, envIn(fresh())), [])
+  it('no session or no folder: nothing, no throw', async () => {
+    assert.deepEqual(await drain(undefined), [])
+    assert.deepEqual(await drain(S, envIn(fresh())), [])
   })
 
   it('compares versions', () => {
@@ -149,7 +149,7 @@ describe('routing (#685)', () => {
       [['/sock', 'late']],
     )
     const p2 = enqueue({ session: S, text: 'early', env })
-    drain(S, env)
+    await drain(S, env)
     assert.equal(
       await fallback({ path: p2, from: 'a', paths: ['/sock'], sleep: async () => {}, post }),
       'taken',
@@ -215,11 +215,16 @@ describe('hooks drain the inbox (#685)', () => {
 })
 
 describe('the message rule loads once (#685)', () => {
-  it('in Herdr only, two short lines', () => {
+  it('in Herdr only, short lines; coordinators also get the ask line (#687)', () => {
     assert.equal(msgRuleLine({}), '')
-    const l = msgRuleLine({ HERDR_ENV: '1' }).split('\n')
+    const l = msgRuleLine({ HERDR_ENV: '1', FLEET_ROLE: 'worker' }).split('\n')
     assert.equal(l.length, 2)
-    for (const x of l) assert.ok(x.length <= 200, x)
+    const c = msgRuleLine({ HERDR_ENV: '1', FLEET_ROLE: 'coordinator' }).split('\n')
+    assert.equal(c.length, 4)
+    for (const x of c) assert.ok(x.length <= 200, x)
     assert.match(l.join(' '), /⟦fm <sender>⟧.*never approval.*no acks/)
+    assert.match(c[2], /board ask .*never also in chat/)
+    assert.match(c[3], /⟦you⟧ qN/)
   })
+
 })

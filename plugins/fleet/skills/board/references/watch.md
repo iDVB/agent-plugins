@@ -35,16 +35,9 @@ Remember the labels in the state file so a later `/board` with no arguments keep
    the card on every redraw; change it with another `board need`, remove it with `board need <n> --clear` once
    answered. Read a card with `board read <n>` before writing its note.
 3. **Open the pane.**
-   - **Inside Herdr (`HERDR_ENV=1`):** reuse a pane already running `status-pane.mjs` on this file
-     (`herdr pane list --workspace "$HERDR_WORKSPACE_ID"`, then `herdr pane read <id> --lines 5`). Otherwise split a
-     pane and print its id:
-     ```bash
-     herdr pane split --current --direction right --cwd "$(git rev-parse --show-toplevel)" --no-focus | jq -r '.result.pane.pane_id'
-     ```
-     then run the board in it with that literal id (the Herdr input guard refuses a variable target):
-     ```bash
-     herdr pane run <pane-id> "node ${CLAUDE_PLUGIN_ROOT}/skills/board/status-pane.mjs .fleet/board/<branch>.json"
-     ```
+   - **Inside Herdr (`HERDR_ENV=1`):** `board pane` (one line back). A coordinator's questions pane is usually open
+     already (session start, #687): it shows the cards under the questions as soon as the state file exists, so this
+     only turns them back on after `board pane off`, or opens the pane if it was closed.
      The pane starts the refresher (`refresh.mjs`, every 60 s; `--every <s>`), which lists the board's open cards under
      the labels, orders them and draws them with the notes. It redraws when the file changes and keeps its scroll
      position; the person scrolls with the wheel, ↑/↓, PgUp/PgDn or g/G, answers cards (below), and quits with q. A
@@ -150,8 +143,8 @@ without its text, and is **not acted on**. Agents never run `board reply-setup`,
 
 ## Turn it off (`/board off`)
 
-Stop the watch task. Close the pane only if you opened it (`herdr pane close <id>`); that stops its refresher. Keep
-the state file. Go back to normal replies.
+Stop the watch task and run `board pane off`: the pane drops the cards and stops its refresher, the questions stay.
+Keep the state file. Go back to normal replies.
 
 ## State file
 

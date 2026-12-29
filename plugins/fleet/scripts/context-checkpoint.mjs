@@ -255,7 +255,7 @@ async function main(mode = process.argv[2] || 'stop') {
   }
 
   // #685: fleet messages queued for this session; delivered as the block reason so the session reads them and goes on
-  const mail = drain(input.session_id)
+  const mail = await drain(input.session_id).catch(() => [])
   const reason = await checkpointStop(input).catch(() => null)
   const parts = [...mail, reason].filter(Boolean)
   if (parts.length) process.stdout.write(JSON.stringify({ decision: 'block', reason: parts.join('\n') }))

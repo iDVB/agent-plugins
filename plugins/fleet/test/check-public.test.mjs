@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -24,4 +24,10 @@ test('deny-list terms, home paths, account ids, emails and symlinks fail', () =>
   })
   symlinkSync('a.md', join(dir, 'link'))
   assert.equal(checkPublic(dir, rules).length, 5)
+})
+
+test('the plugins themselves pass the mirror leak check (catches it before the fleet mirror run does)', () => {
+  const repo = join(import.meta.dirname, '..', '..', '..')
+  const rules = parseDenylist(readFileSync(join(repo, '.github', 'fleet-public-denylist.txt'), 'utf8'))
+  assert.deepEqual(checkPublic(join(repo, 'plugins'), rules), [])
 })
