@@ -1,5 +1,5 @@
 /**
- * The coordinator's questions for the person (#687): `.fleet/questions/<branch>.json` at the git top level, beside the
+ * The coordinator's questions for the person (#687): `.fleet/questions/questions.json` at the git top level, beside the
  * board state (`.fleet/board/<branch>.json`). The agent writes one question at a time with `board ask` and never
  * reads the file; the pane (status-pane.mjs) draws it at the top, with or without the board.
  *
@@ -18,12 +18,59 @@ import { patchState } from './state.mjs'
 
 export const QUESTION_MAX = 400
 export const ID = /^q\d{1,6}$/
+export const LINK_MAX = 2000
+const URL_RE = /https?:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]/g
 
-/** The questions file beside a board state file (`.fleet/board/x.json` → `.fleet/questions/x.json`). */
+/** Only web links (#787): the pane opens them, so nothing else gets through. */
+const webLink = (u) => {
+  const s = String(u ?? '').trim()
+  if (!/^https?:\/\/\S+$/i.test(s) || s.length > LINK_MAX) throw new Error(`--link takes an http(s) URL under ${LINK_MAX} characters`)
+  return s
+}
+
+/**
+ * A question's text with each bare URL swapped for a short marker (`↗1`), and the links in order (#787): the pane
+ * draws each one on its own line, clickable, so a URL neither wraps the question nor counts toward its limit.
+ */
+export function splitLinks(text, links = []) {
+  const all = [...links]
+  const out = String(text).replace(URL_RE, (u) => {
+    all.push(u)
+    return `↗${all.length}`
+  })
+  return { text: out, links: all }
+}
+
+/**
+ * The tree's questions file, beside the board state (`.fleet/board/x.json` → `.fleet/questions/questions.json`). One per
+ * tree, not per branch (#787): a coordinator changes branch with every PR, and its questions must stay put.
+ */
 export const questionsPathFor = (stateFile) =>
-  path.join(path.dirname(path.dirname(stateFile)), 'questions', path.basename(stateFile))
+  path.join(path.dirname(path.dirname(stateFile)), 'questions', 'questions.json')
+
+/**
+ * 0.49 kept one questions file per branch (#787): when the tree's file doesn't exist yet, the most recently written
+ * branch file becomes it (ids kept, so the agent's qN still match), with its drafts. Others stay where they are.
+ */
+export function migrate(file) {
+  if (path.basename(file) !== 'questions.json' || fs.existsSync(file)) return
+  const dir = path.dirname(file)
+  let newest = null
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      if (!n.endsWith('.json') || n.endsWith('.drafts.json') || n === 'questions.json') continue
+      const at = fs.statSync(path.join(dir, n)).mtimeMs
+      if (!newest || at > newest.at) newest = { n, at }
+    }
+    if (!newest) return
+    fs.renameSync(path.join(dir, newest.n), file)
+    const drafts = path.join(dir, newest.n.replace(/\.json$/, '.drafts.json'))
+    if (fs.existsSync(drafts)) fs.renameSync(drafts, file.replace(/\.json$/, '.drafts.json'))
+  } catch {}
+}
 
 export function readQuestions(file) {
+  migrate(file)
   try {
     const q = JSON.parse(fs.readFileSync(file, 'utf8'))
     return { ...q, questions: Array.isArray(q.questions) ? q.questions : [] }
@@ -45,14 +92,18 @@ const clean = (k, v, max = QUESTION_MAX) => {
  * Add a question (no id) or change one (id); returns its id. `session` is the asking session, so the pane knows
  * where answers go.
  */
-export function ask(file, { id, text, rec, card, session, now = new Date() }) {
+export function ask(file, { id, text, rec, card, link, session, now = new Date() }) {
+  migrate(file)
   let out
   patchState(file, (cur) => {
     const list = Array.isArray(cur.questions) ? [...cur.questions] : []
     const next = Number.isInteger(cur.next) ? cur.next : 1
+    const given = (Array.isArray(link) ? link : link ? [link] : []).map(webLink)
+    const split = splitLinks(String(text ?? ''), given)
     const q = {
       id: id ?? `q${next}`,
-      text: clean('text', text),
+      text: clean('text', split.text),
+      ...(split.links.length ? { links: split.links } : {}),
       ...(rec !== undefined ? { rec: clean('rec', rec) } : {}),
       ...(card !== undefined ? { card: Number(card) } : {}),
       at: now.toISOString(),
@@ -70,6 +121,7 @@ export function ask(file, { id, text, rec, card, session, now = new Date() }) {
 
 /** Remove questions by id (`all` removes every one); returns how many went. */
 export function clear(file, ids, { all = false } = {}) {
+  migrate(file)
   let gone = 0
   patchState(file, (cur) => {
     const list = Array.isArray(cur.questions) ? cur.questions : []

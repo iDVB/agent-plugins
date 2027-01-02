@@ -101,7 +101,7 @@ const USAGE = `board — cards on this repo's project board (fleet.config.json: 
   board boards [--owner o]                               the owner's project boards
   board read <n>                                         the card and comments, fenced as untrusted data with each author's trust
   board need <n> [--text T] [--rec T] [--where T] [--step T]... [--title T] [--state f] | <n> --clear
-  board ask [qN] "<question>" [--rec T] [--card n] | qN... --clear | --clear-all   prints the id; top of the pane
+  board ask [qN] "<question>" [--rec T] [--card n] [--link url]... | qN... --clear | --clear-all   prints the id; top of the pane
   board answers              the person's pane answers waiting for this session
   board pane [off]           open the questions pane (cards too while the watch is on); off hides the cards
                                                          what a card waits on the person for, kept with it in the pane
@@ -119,7 +119,7 @@ Exit codes: 0 ok, 1 error, 2 needs a person, 4 possible duplicates.`
 export function parseArgs(argv) {
   const positional = []
   const flags = {}
-  const repeatable = new Set(['label', 'step'])
+  const repeatable = new Set(['label', 'step', 'link'])
   const booleans = new Set([
     'force',
     'dry-run',
@@ -948,6 +948,7 @@ function cmdAsk(ctx, { positional, flags }) {
     text: words.join(' '),
     rec: flags.rec,
     card: flags.card,
+    link: flags.link,
     session: sessionFrom({}, ctx.env ?? process.env).id,
   })
   ctx.out(`${id}\n`)

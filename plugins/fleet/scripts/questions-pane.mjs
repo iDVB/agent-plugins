@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 /**
  * The coordinator's questions pane (#687): a Herdr pane to the right running the board's status-pane.mjs on this
- * place's questions file (`.fleet/questions/<branch>.json`), with the board's cards under them while `/board watch` is
+ * tree's questions file (`.fleet/questions/questions.json`), with the board's cards under them while `/board watch` is
  * on. A script draws it; the agent only writes questions (`board ask`), never reads the pane.
  *
  *   questions-pane.mjs session   SessionStart hook: a coordinator inside Herdr opens the pane (detached, so the start
  *                                isn't held up); anyone else, nothing
  *   questions-pane.mjs open      open it now unless one is already open for this place; prints one line
  *
- * One pane per place: the pane titles itself `fleet-questions:<branch>`, and `open` looks for that title in the
+ * One pane per tree: the pane titles itself `fleet-questions:<tree folder>`, and `open` looks for that title in the
  * workspace first. Never fails the session: errors print one line (open) or nothing (session).
  */
 import { execFileSync, spawn } from 'node:child_process'
+import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { questionsPathFor } from '../skills/board/lib/questions.mjs'
@@ -24,7 +25,8 @@ const PANE_SCRIPT = fileURLToPath(new URL('../skills/board/status-pane.mjs', imp
 const runDefault = (cmd, args, cwd) =>
   execFileSync(cmd, args, { encoding: 'utf8', timeout: 8000, cwd, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
 
-export const titleFor = (branch) => `fleet-questions:${branch}`
+/** One pane per tree (#787): the title names the tree folder, not the branch, which changes with every PR. */
+export const titleFor = (tree) => `fleet-questions:${tree}`
 
 /** Single-quote for the shell line `herdr pane run` types. */
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
@@ -35,7 +37,7 @@ export function openPane({ env = process.env, cwd = process.cwd(), run = runDefa
   const top = run('git', ['rev-parse', '--show-toplevel'], cwd)
   const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], cwd)
   const state = defaultStatePath(top, branch)
-  const title = titleFor(branch)
+  const title = titleFor(basename(top))
   const panes = JSON.parse(
     run('herdr', ['pane', 'list', ...(env.HERDR_WORKSPACE_ID ? ['--workspace', env.HERDR_WORKSPACE_ID] : [])]),
   )?.result?.panes

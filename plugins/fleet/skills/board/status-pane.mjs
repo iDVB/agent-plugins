@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { isMain } from '../../scripts/lib/is-main.mjs'
 
 import { editBox, handleInput, hitTest, imagePaths, safeUrl } from './lib/pane-keys.mjs'
-import { clear as clearQuestions, signAnswer } from './lib/questions.mjs'
+import { clear as clearQuestions, migrate as migrateQuestions, signAnswer } from './lib/questions.mjs'
 import { loadPrivateKey, repliesPath, signReply, unsignedReply } from './lib/replies.mjs'
 import { enqueue } from '../../scripts/lib/fleet-inbox.mjs'
 
@@ -98,6 +98,16 @@ export function cardLines({ num = '', title = '', board = '', isSel = false, wid
 }
 
 /** The board text under a status sub-header: the status is already said, so only label and assignees stay. */
+/** A link's short label (#787): host and path, trimmed to fit; the whole URL stays in the hyperlink. */
+export function linkLabel(url, max = 60) {
+  let s = String(url)
+  try {
+    const u = new URL(s)
+    s = `${u.host}${u.pathname === '/' ? '' : u.pathname}${u.search}${u.hash}`
+  } catch {}
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s
+}
+
 export const boardRest = (t, sub) =>
   sub && t.status && t.board?.startsWith(t.status)
     ? t.board.slice(t.status.length).replace(/^ · /, '')
@@ -119,6 +129,7 @@ export function printBoard(data, repo) {
       )
       if (t.cards?.length)
         out.push(`  ${t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' ')}`)
+      ;(t.links ?? []).forEach((u, i) => out.push(`  ↗${i + 1} [${linkLabel(u)}](${u})`))
       if (t.where) out.push(`  ${t.where}`)
       if (t.need && typeof t.n !== 'string') out.push(`  **YOU:** ${t.need}`)
       if (t.need && t.rec) out.push(`  Recommend: ${t.rec}`)
@@ -146,6 +157,7 @@ export function questionsGroup(q) {
       need: x.text,
       ...(x.rec ? { rec: x.rec } : {}),
       ...(x.card ? { cards: [x.card] } : {}),
+      ...(x.links?.length ? { links: x.links } : {}),
     })),
   }
 }
@@ -224,6 +236,15 @@ export function buildPage(
           '  ' +
             wrap(t.cards.map((n) => `[#${n}](${issueUrl(data, {}, n, repo)})`).join(' '), width, 2),
         )
+      // #787: each link on its own line, a short label that opens the whole URL (OSC 8; a click in mouse mode)
+      ;(t.links ?? []).forEach((u, i) => {
+        const url = safeUrl(u)
+        if (!url) return
+        const tag = `↗${i + 1} `
+        const label = linkLabel(url, Math.max(10, width - tag.length - 2))
+        hits.push({ line: body.length, from: 2, to: 2 + tag.length + label.length, action: 'open', url })
+        push('  ' + c('1;36', tag) + c('4;36', link(url, label)))
+      })
       if (t.where) push('  ' + wrap(t.where, width, 2))
       if (t.need && typeof t.n !== 'string')
         push('  ' + c(isSel ? '1;33;7' : '1;33', 'YOU:') + ' ' + wrap(t.need, width, 7))
@@ -308,6 +329,7 @@ function main(args) {
       throw e
     }
   }
+  if (qFile) migrateQuestions(qFile)
   const loadQuestions = () => {
     if (!qFile) return null
     try {

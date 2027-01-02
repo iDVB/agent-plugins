@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -18,7 +18,7 @@ const keys = () => generateKeyPairSync('ed25519')
 
 describe('questions file (#687)', () => {
   it('lives beside the board state', () => {
-    assert.equal(questionsPathFor('/t/.fleet/board/feat-x.json'), '/t/.fleet/questions/feat-x.json')
+    assert.equal(questionsPathFor('/t/.fleet/board/feat-x.json'), '/t/.fleet/questions/questions.json', 'one per tree, not per branch')
   })
 
   it('adds with fresh ids, changes one, clears', () => {
@@ -130,7 +130,7 @@ describe('opening the pane (#687)', () => {
   }
 
   it('reuses a pane with its title; else splits right without focus and runs the pane', () => {
-    const a = fake([{ pane_id: 'w1:p4', terminal_title: titleFor('feat-x') }])
+    const a = fake([{ pane_id: 'w1:p4', terminal_title: titleFor('t') }])
     assert.equal(openPane({ env, run: a.run }), 'already open (pane w1:p4)')
     assert.ok(!a.calls.some((c) => c[2] === 'split'))
     const b = fake([])
@@ -138,7 +138,7 @@ describe('opening the pane (#687)', () => {
     assert.deepEqual(b.calls.find((c) => c[2] === 'split'), ['herdr', 'pane', 'split', 'w1:p1', '--direction', 'right', '--cwd', '/t', '--no-focus'])
     const cmd = b.calls.find((c) => c[2] === 'run')
     assert.equal(cmd[3], 'w1:p9')
-    assert.match(cmd[4], /status-pane\.mjs' '\/t\/\.fleet\/board\/feat-x\.json' '--questions' '\/t\/\.fleet\/questions\/feat-x\.json' '--title' 'fleet-questions:feat-x'$/)
+    assert.match(cmd[4], /status-pane\.mjs' '\/t\/\.fleet\/board\/feat-x\.json' '--questions' '\/t\/\.fleet\/questions\/questions\.json' '--title' 'fleet-questions:t'$/)
   })
 
   it('outside Herdr: no pane', () => {
@@ -328,4 +328,55 @@ describe('typing answers into an idle coordinator (#687)', async () => {
       assert.equal(await nudge(t.args), 'posted')
       assert.ok(!t.calls.some((c) => c[2] === 'prompt'))
     })
+})
+
+describe('links in questions (#787)', async () => {
+  const { splitLinks } = await import('../skills/board/lib/questions.mjs')
+  const { linkLabel } = await import('../skills/board/status-pane.mjs')
+  it('bare URLs leave the text as markers; --link adds more; neither counts toward the limit', () => {
+    assert.deepEqual(splitLinks('See https://a.example/x?y=1, then https://b.example/z.', ['https://c.example/first']), {
+      text: 'See ↗2, then ↗3.',
+      links: ['https://c.example/first', 'https://a.example/x?y=1', 'https://b.example/z'],
+    })
+    const f = join(fresh(), 'q.json')
+    const long = `https://ex.example/${'a'.repeat(900)}`
+    ask(f, { text: `Look at ${long}`, link: ['https://d.example/'] })
+    const q = readQuestions(f).questions[0]
+    assert.equal(q.text, 'Look at ↗2')
+    assert.deepEqual(q.links, ['https://d.example/', long])
+    assert.throws(() => ask(f, { text: 'x', link: ['javascript:alert(1)'] }), /http\(s\) URL/)
+  })
+  it('draws each link as a short clickable label under the question', () => {
+    const data = withQuestions(null, { questions: [{ id: 'q1', text: 'Check ↗1', links: ['https://github.com/o/r/pull/12#discussion'] }] })
+    const page = buildPage(data, { width: 60, mouse: true })
+    const plain = page.body.map((l) => l.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '').replace(/\x1b\[[0-9;]*m/g, ''))
+    assert.ok(plain.some((l) => l === '  ↗1 github.com/o/r/pull/12#discussion'))
+    assert.ok(page.body.some((l) => l.includes('\x1b]8;;https://github.com/o/r/pull/12#discussion\x1b\\')))
+    assert.ok(page.hits.some((h) => h.action === 'open' && h.url === 'https://github.com/o/r/pull/12#discussion'))
+    assert.match(printBoard(data, () => 'o/r'), /↗1 \[github\.com\/o\/r\/pull\/12#discussion\]\(https:\/\/github\.com/)
+    assert.equal(linkLabel(`https://x.example/${'b'.repeat(100)}`, 20).length, 20)
+  })
+  it('board ask takes repeated --link', async () => {
+    const state = join(fresh(), '.fleet', 'board', 'b.json')
+    let out = ''
+    await board(['ask', 'Which?', '--link', 'https://a.example/', '--link', 'https://b.example/', '--state', state], { out: (s) => (out += s), env: {} })
+    assert.deepEqual(readQuestions(questionsPathFor(state)).questions[0].links, ['https://a.example/', 'https://b.example/'])
+  })
+})
+
+describe('questions move from per-branch files (#787)', () => {
+  it('the newest branch file becomes the tree file, ids and drafts kept', async () => {
+    const { utimesSync } = await import('node:fs')
+    const dir = join(fresh(), 'questions')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'old.json'), JSON.stringify({ questions: [{ id: 'q1', text: 'old' }] }))
+    writeFileSync(join(dir, 'feat-y.json'), JSON.stringify({ questions: [{ id: 'q4', text: 'new' }], next: 5 }))
+    writeFileSync(join(dir, 'feat-y.drafts.json'), '{"drafts":{"q4":"hm"}}')
+    utimesSync(join(dir, 'old.json'), new Date(1000), new Date(1000))
+    const f = join(dir, 'questions.json')
+    assert.deepEqual(readQuestions(f).questions.map((q) => q.id), ['q4'])
+    assert.equal(ask(f, { text: 'next' }), 'q5')
+    assert.ok(existsSync(join(dir, 'questions.drafts.json')))
+    assert.ok(existsSync(join(dir, 'old.json')))
+  })
 })
