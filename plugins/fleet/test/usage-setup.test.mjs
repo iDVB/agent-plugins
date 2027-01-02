@@ -51,6 +51,9 @@ import {
 
 import { HOUR, MIN, USAGE_DIR, sandbox } from './usage-fixtures.mjs'
 
+/** The line without its reset times (`(4h8m)`), which move with the clock. */
+const noLeft = (s) => s.replace(/ ?\(\d+[dhm](?:\d+[hm])?\)/g, "")
+
 const SETUP = join(USAGE_DIR, 'setup.mjs')
 const OURS = '/bin/sh "$HOME/.local/share/fleet/usage/statusline.sh"'
 
@@ -469,7 +472,7 @@ describe('usage setup: apply, and what it leaves running', () => {
       encoding: 'utf8',
       env: { FLEET_HERDR_TIMEOUT_MS: '10000' },
     })
-    assert.equal(footer.stdout, 'W 5h 37% · wk 12%')
+    assert.equal(noLeft(footer.stdout), 'work 5h 37% · wk 12%')
     assert.equal(footer.stderr, 'via=session account=work\n')
   })
 
@@ -616,7 +619,7 @@ describe('usage setup: apply, and what it leaves running', () => {
       encoding: 'utf8',
       env: { HOME: box.home },
     })
-    assert.equal(res.stdout.replace(/ {2}\x1b\[90mv[\d.]+\x1b\[0m$/, ''), 'P 5h 9% · wk --')
+    assert.equal(noLeft(res.stdout.replace(/ {2}\x1b\[90mv[\d.]+\x1b\[0m$/, '')), 'P 5h 9% · wk --')
     remove({ env })
     assert.equal(readFileSync(personalSettings, 'utf8'), '{\n  "model": "x"\n}\n')
   })
@@ -702,10 +705,10 @@ describe('usage setup: doctor and status', () => {
       [],
     )
     const text = checks.map((c) => c.what).join('\n')
-    assert.match(text, /footer with an empty environment: "W 5h 37% · wk --" in \d+ ms/)
+    assert.match(text, /footer with an empty environment: "work 5h 37%(?: \(\w+\))? · wk --" in \d+ ms/)
     assert.match(
       text,
-      /work \(~\/\.claude-work\): W 5h 37% · wk --  \(last session seen just now; has 5h\/weekly numbers\)/,
+      /work \(~\/\.claude-work\): W 5h 37%(?: \(\w+\))? · wk --  \(last session seen just now; has 5h\/weekly numbers\)/,
     )
     assert.match(
       text,
@@ -724,7 +727,7 @@ describe('usage setup: doctor and status', () => {
     )
     assert.match(
       status({ env }).join('\n'),
-      /footer now: {3}W 5h 37% · wk --    \(account work, found by: session\)\nall accounts: P --  W 37%·--  WE --/,
+      /footer now: {3}W 5h 37%(?: \(\w+\))? · wk --    \(account work, found by: session\)\nall accounts: P --  W 37%·--  WE --/,
     )
   })
 

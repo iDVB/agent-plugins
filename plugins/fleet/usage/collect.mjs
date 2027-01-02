@@ -21,7 +21,7 @@
  * It reads no credential and makes no network call, and it only ever writes under its own account's key.
  * A failure to record never costs the status line a paint.
  */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -104,6 +104,71 @@ export function loadoutSegment(env = process.env) {
 
 const GREY = '\x1b[90m'
 const YELLOW = '\x1b[33m'
+const RED = '\x1b[31m'
+const GREEN = '\x1b[32m'
+const CYAN = '\x1b[36m'
+
+/** Branch and change counts from one `git status`: { branch, changed, untracked }, or null outside a repo. */
+export function gitState(cwd, run = (args) => execFileSync('git', args, { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] })) {
+  if (!cwd) return null
+  let out
+  try {
+    out = run(['-C', cwd, 'status', '--porcelain=v1', '--branch'])
+  } catch {
+    return null
+  }
+  let branch = null
+  let changed = 0
+  let untracked = 0
+  for (const line of out.split('\n')) {
+    if (line.startsWith('## ')) branch = line.slice(3).replace(/^No commits yet on /, '').split('...')[0].trim()
+    else if (line.startsWith('??')) untracked++
+    else if (line.trim()) changed++
+  }
+  return branch ? { branch, changed, untracked } : null
+}
+
+const ctxColor = (pct) => (pct >= 80 ? RED : pct >= 50 ? YELLOW : GREEN)
+
+/**
+ * fleet's own status line (`"statusLine": { "wrap": false }`): what belongs to this session only, since the
+ * Herdr tab bar already carries the account's usage.
+ *   branch:<b> | !N ?N                 (the loadout goes on the end of this line)
+ *   [account | ]<model> ·<effort> | ctx:[██░░░░░░░░]NN%
+ * The account is named only when it is not the default one, as in the tab bar.
+ */
+export function sessionLine(input, { account = null, defaultId = null, git = gitState } = {}) {
+  const rows = []
+  const cwd = input?.workspace?.current_dir || input?.cwd || null
+  const g = git(cwd)
+  if (g) {
+    let row = `${DIM}branch:${RESET}${CYAN}${g.branch}${RESET}`
+    const marks = []
+    if (g.changed) marks.push(`${RED}!${RESET}${g.changed}`)
+    if (g.untracked) marks.push(`${CYAN}?${RESET}${g.untracked}`)
+    if (marks.length) row += `${DIM} | ${RESET}${marks.join(' ')}`
+    rows.push(row)
+  }
+  const parts = []
+  if (account && account.id !== defaultId) parts.push(`${YELLOW}${account.id}${RESET}`)
+  const model = input?.model?.display_name || input?.model?.id || null
+  const effort = typeof input?.effort?.level === 'string' ? input.effort.level : null
+  if (model || effort) parts.push([model && `${MAGENTA}${model}${RESET}`, effort && `${DIM}·${RESET}${effort}`].filter(Boolean).join(' '))
+  const cw = input?.context_window
+  let pct = Number(cw?.used_percentage)
+  if (!Number.isFinite(pct)) {
+    const size = Number(cw?.context_window_size)
+    const used = Number(cw?.current_usage ?? cw?.total_input_tokens)
+    pct = size > 0 && used >= 0 ? (used / size) * 100 : NaN
+  }
+  if (Number.isFinite(pct)) {
+    const p = Math.max(0, Math.min(100, Math.round(pct)))
+    const full = Math.round(p / 10)
+    parts.push(`${DIM}ctx:${RESET}[${ctxColor(p)}${'█'.repeat(full)}${DIM}${'░'.repeat(10 - full)}${RESET}]${ctxColor(p)}${p}%${RESET}`)
+  }
+  if (parts.length) rows.push(parts.join(`${DIM} | ${RESET}`))
+  return rows.length ? `${rows.join('\n')}\n` : ''
+}
 
 const newer = (a, b) => {
   const pa = String(a).split('.').map(Number)
@@ -242,7 +307,13 @@ export async function main(env = process.env) {
   const p = paths(env)
   const key = accountKey(configDirOf(env), p.home)
   const manifest = readJson(manifestFile(p.runtime))
-  const wrapped = manifest?.wrapped?.[key]
+  let own = false
+  try {
+    own = loadConfig(env).statusLine.wrap === false
+  } catch {
+    // wrap as before
+  }
+  const wrapped = own ? null : manifest?.wrapped?.[key]
   let segment = ''
   try {
     if (loadConfig(env).statusLine.loadout) segment = loadoutSegment(env)
@@ -270,7 +341,11 @@ export async function main(env = process.env) {
   const code = running ? await running : null
   if (code !== null) return code
   try {
-    if (mine) process.stdout.write(withTail(withSegment(defaultLine(mine, { env }), segment), version))
+    if (own) {
+      const config = loadConfig(env)
+      const account = mine ? (config.accounts.find((a) => a.key === mine.key) ?? null) : null
+      process.stdout.write(withTail(withSegment(sessionLine(input, { account, defaultId: config.default }), segment), version))
+    } else if (mine) process.stdout.write(withTail(withSegment(defaultLine(mine, { env }), segment), version))
   } catch {
     // an empty status line is better than an error in it
   }

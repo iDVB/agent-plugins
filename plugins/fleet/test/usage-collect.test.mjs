@@ -8,6 +8,9 @@ import { loadoutSegment, record, reportPane, versionSegment, withSegment, withTa
 import { PANE_ACCOUNT_TTL_MS, acctFile, paneReports, readJson, readSession, seenFile, writeJson, writeSession } from '../usage/lib.mjs'
 import { HOUR, MIN, USAGE_DIR, call, sandbox, settle } from './usage-fixtures.mjs'
 
+/** The line without its reset times (`(4h8m)`), which move with the clock. */
+const noLeft = (s) => s.replace(/ ?\(\d+[dhm](?:\d+[hm])?\)/g, "")
+
 const COLLECT = join(USAGE_DIR, 'collect.mjs')
 
 /** Run the collector as Claude Code runs a status line: JSON on stdin, the session's environment. */
@@ -34,7 +37,7 @@ describe('usage collector', () => {
 
     const res = collect(box, work, { session_id: 'sess-w', workspace: { current_dir: '/code/b' }, cwd: '/code', rate_limits: { five_hour: live(40, HOUR), seven_day: live(60, 50 * HOUR) } }, { HERDR_PANE_ID: 'w3:p4' })
     assert.equal(res.code, 0)
-    assert.equal(res.out, 'W 5h 40% · wk 60%')
+    assert.equal(noLeft(res.out), 'W 5h 40% · wk 60%')
     assert.deepEqual(readdirSync(join(box.state, 'acct')).sort(), [`${personal.key}.json`, `${work.key}.json`].sort())
     assert.equal(readFileSync(acctFile(box.state, personal.key), 'utf8'), before)
     const rec = readSession(box.state, 'sess-w')
@@ -100,7 +103,7 @@ describe('usage collector', () => {
     assert.deepEqual(JSON.parse(readFileSync(seen, 'utf8')), input)
     assert.equal(readJson(acctFile(box.state, work.key)).limits.five_hour.used_percentage, 40)
     // the manifest holds nothing for the other account, so it gets the default line
-    assert.equal(collect(box, other, { session_id: 'sess-p' }).out, '5h -- · wk --')
+    assert.equal(noLeft(collect(box, other, { session_id: 'sess-p' }).out), '5h -- · wk --')
     await settle(box)
   })
 
@@ -140,7 +143,7 @@ describe('usage collector', () => {
     box.writeManifest({ wrapped: { [work.key]: `'${process.execPath}' '${COLLECT}'` } })
     const res = collect(box, work, { session_id: 'sess-w', rate_limits: { five_hour: live(40, HOUR) } })
     assert.equal(res.code, 0)
-    assert.equal(res.out, 'work 5h 40% · wk --')
+    assert.equal(noLeft(res.out), 'work 5h 40% · wk --')
 
     box.writeManifest({ wrapped: { [work.key]: '/nonexistent/statusline' } })
     assert.equal(collect(box, work, { session_id: 'sess-w' }).code, 127)
@@ -181,7 +184,7 @@ describe('usage collector: the pane tells Herdr its account', () => {
 
   it('reports the label and the numbers once, then only what changes', async () => {
     const { box, work, env, input } = setup()
-    assert.equal(collect(box, work, input(40), env).out, 'W 5h 40% · wk 60%')
+    assert.equal(noLeft(collect(box, work, input(40), env).out), 'W 5h 40% · wk 60%')
     const first = await calls(box, 2)
     assert.equal(first.length, 2)
     assert.match(first.find((c) => c.includes('account=')), new RegExp(`^pane report-metadata w3:p4 --source fleet-usage-account --seq \\d+ --ttl-ms ${PANE_ACCOUNT_TTL_MS} --token account=W$`))

@@ -60,7 +60,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** The scripts the status line and Herdr run, copied to the runtime dir. */
-export const RUNTIME_SCRIPTS = ['lib.mjs', 'collect.mjs', 'footer.mjs', 'tokens.mjs']
+export const RUNTIME_SCRIPTS = ['lib.mjs', 'collect.mjs', 'footer.mjs', 'tokens.mjs', 'api.mjs']
 export const MARK = '# fleet-usage'
 export const REPLACED = '# fleet-usage-replaced: '
 const HOUR = 3_600_000

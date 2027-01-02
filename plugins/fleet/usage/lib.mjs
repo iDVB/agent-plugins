@@ -176,7 +176,10 @@ export function normalizeConfig(raw, home = homedir()) {
       staleAfterMinutes: Number.isFinite(stale) && stale > 0 ? stale : DEFAULT_FOOTER.staleAfterMinutes,
     },
     // the Claude Code status line: `loadout: false` leaves the session's loadout off its first line
-    statusLine: { loadout: raw?.statusLine?.loadout !== false, version: raw?.statusLine?.version !== false },
+    // `wrap: false`: print fleet's own status line instead of the one setup found and wrapped
+    statusLine: { loadout: raw?.statusLine?.loadout !== false, version: raw?.statusLine?.version !== false, wrap: raw?.statusLine?.wrap !== false },
+    // the usage API (the Fable cap) is read only for accounts opted in: true, or a list of account ids (usage/api.mjs)
+    usageApi: raw?.usageApi === true ? true : Array.isArray(raw?.usageApi) ? raw.usageApi.filter((x) => typeof x === 'string') : false,
   }
 }
 
@@ -306,7 +309,21 @@ export function accountView(state, key, now = Date.now(), staleMs = DEFAULT_FOOT
     const c = pickWindow([candOf(limits?.[name], limits?.[name]?.at)], now)
     return c ? { pct: c.pct, reset: c.reset, stale: now - c.at > staleMs } : null
   }
-  return { five: win('five_hour'), week: win('seven_day'), tokens: tokensView(readJson(tokensFile(state, key)), now) }
+  return { five: win('five_hour'), week: win('seven_day'), fable: fableView(state, key, now), tokens: tokensView(readJson(tokensFile(state, key)), now) }
+}
+
+/**
+ * The Fable weekly cap from the usage API reading (usage/api.mjs), or null: no reading, a window already over,
+ * or a cap listed but unused (a plan lists it whether or not Fable is ever invoked).
+ */
+function fableView(state, key, now) {
+  const rec = readJson(join(state, 'acct', `${key}.api.json`))
+  const f = rec?.fable
+  if (!f || !Number.isFinite(Number(f.pct))) return null
+  const reset = resetMsOf(f.reset)
+  if (reset !== null && reset <= now) return null
+  if (f.active === false && !(Number(f.pct) > 0)) return null
+  return { pct: Number(f.pct), reset, stale: false }
 }
 
 /**
@@ -567,9 +584,29 @@ export function fmtTokens(n) {
 }
 
 /** One account, spelled out: `P 5h 27% · wk 14%`, or `W day 15M · wk 293M` for a seat with no windows. */
-export function formatFocused(label, view) {
+/** Time until a reset, as the Claude Code status line writes it: `42m`, `4h8m`, `3d0h`; '' without one. */
+export function fmtLeft(reset, now = Date.now()) {
+  if (!Number.isFinite(reset)) return ''
+  const m = Math.max(0, Math.floor((reset - now) / 60_000))
+  if (m < 60) return `${m}m`
+  if (m < 1440) return `${Math.floor(m / 60)}h${m % 60}m`
+  return `${Math.floor(m / 1440)}d${Math.floor((m % 1440) / 60)}h`
+}
+
+/** At or above this, a window's percent gets a `!`: Herdr's tab bar drops colour, so a mark stands in for red. */
+export const HIGH_PCT = 80
+
+/** A window's percent, `!` when high, then its time to reset in brackets: `9% (4h8m)`, `89%! (3d0h)`. */
+const pctLeft = (w, now) => {
+  const left = w ? fmtLeft(w.reset, now) : ''
+  const high = w && Math.round(w.pct) >= HIGH_PCT ? '!' : ''
+  return fmtPct(w) + high + (left ? ` (${left})` : '')
+}
+
+export function formatFocused(label, view, now = Date.now()) {
   const pre = label ? `${label} ` : ''
-  if (view.five || view.week) return `${pre}5h ${fmtPct(view.five)} · wk ${fmtPct(view.week)}`
+  const fable = view.fable ? ` · fable ${pctLeft(view.fable, now)}` : ''
+  if (view.five || view.week) return `${pre}5h ${pctLeft(view.five, now)} · wk ${pctLeft(view.week, now)}${fable}`
   if (view.tokens) return `${pre}day ${fmtTokens(view.tokens.day)} · wk ${fmtTokens(view.tokens.week)}`
   return `${pre}5h -- · wk --`
 }
@@ -593,8 +630,10 @@ export function orgChanged(state, account) {
 const labelOf = (state, account, fallback = '') => (account.label || fallback) + (orgChanged(state, account) ? '?' : '')
 
 /** The footer line for one account. */
-export function accountLine(account, { state, now = Date.now(), staleMs }) {
-  return formatFocused(labelOf(state, account), accountView(state, account.key, now, staleMs))
+export function accountLine(account, { state, now = Date.now(), staleMs, defaultId }) {
+  // the default account needs no name (it is the usual case); any other is named in full, never a letter
+  const label = defaultId === undefined ? labelOf(state, account) : account.id === defaultId ? (orgChanged(state, account) ? '?' : '') : labelOf(state, { ...account, label: account.id })
+  return formatFocused(label, accountView(state, account.key, now, staleMs), now)
 }
 
 /** The footer line for every configured account. */

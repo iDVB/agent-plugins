@@ -16,6 +16,9 @@ import {
 
 import { HOUR, MIN, USAGE_DIR, sandbox } from './usage-fixtures.mjs'
 
+/** The line without its reset times (`(4h8m)`), which move with the clock. */
+const noLeft = (s) => s.replace(/ ?\(\d+[dhm](?:\d+[hm])?\)/g, "")
+
 const FOOTER = join(USAGE_DIR, 'footer.mjs')
 
 /**
@@ -92,7 +95,7 @@ describe('usage footer', () => {
       cwd: box.home,
     })
     const res = footer(box, { args: ['--why'] })
-    assert.equal(res.out, 'W 5h 81% · wk 45%')
+    assert.equal(noLeft(res.out), 'work 5h 81%! · wk 45%')
     assert.equal(res.err, 'via=session account=work\n')
     assert.equal(res.code, 0)
     focus({
@@ -101,8 +104,8 @@ describe('usage footer', () => {
       agent_session: { value: 'sess-p' },
       cwd: box.home,
     })
-    assert.equal(footer(box).out, 'P 5h 27% · wk 14%')
-    assert.equal(readFileSync(lastLineFile(box.state), 'utf8'), 'P 5h 27% · wk 14%\n')
+    assert.equal(noLeft(footer(box).out), '5h 27% · wk 14%')
+    assert.equal(noLeft(readFileSync(lastLineFile(box.state), 'utf8')), '5h 27% · wk 14%\n')
   })
 
   it('asks Herdr for the focused pane even when run from inside a pane', () => {
@@ -117,13 +120,13 @@ describe('usage footer', () => {
         HERDR_WORKSPACE_ID: 'w',
       },
     })
-    assert.equal(res.out, 'W 5h 81% · wk 45%')
+    assert.equal(noLeft(res.out), 'work 5h 81%! · wk 45%')
   })
 
   it("shows -- for an account with no state of its own, and never a neighbour's numbers", () => {
     const { box, ent, focus } = machine()
     focus({ pane_id: 'pane-sess-e', agent: 'claude', agent_session: { value: 'sess-e' } })
-    assert.equal(footer(box).out, 'WE 5h -- · wk --')
+    assert.equal(noLeft(footer(box).out), 'ent 5h -- · wk --')
     assert.equal(existsSync(acctFile(box.state, ent.key)), false)
     assert.equal(readdirSync(join(box.state, 'acct')).length, 2)
     // once it has token counts of its own, those are shown
@@ -133,7 +136,7 @@ describe('usage footer', () => {
       week: 293_000_000,
       at: Date.now(),
     })
-    assert.equal(footer(box).out, 'WE day 15M · wk 293M')
+    assert.equal(footer(box).out, 'ent day 15M · wk 293M')
   })
 
   it('guesses for a pane with no session: last account used in the folder, else the default', () => {
@@ -145,7 +148,7 @@ describe('usage footer', () => {
     focus({ pane_id: 'shell', cwd: join(box.home, 'elsewhere') })
     const res = footer(box, { args: ['--why'] })
     assert.equal(res.err, 'via=default account=personal\n')
-    assert.equal(res.out, 'P 5h 27% · wk 14%')
+    assert.equal(noLeft(res.out), '5h 27% · wk 14%')
   })
 
   it('lists every account with "show": "all" or --all, without asking Herdr', () => {
@@ -163,11 +166,11 @@ describe('usage footer', () => {
     const { box, focus } = machine()
     focus({ pane_id: 'pane-sess-w', agent: 'claude', agent_session: { value: 'sess-w' } })
     const quick = footer(box)
-    assert.equal(quick.out, 'W 5h 81% · wk 45%')
+    assert.equal(noLeft(quick.out), 'work 5h 81%! · wk 45%')
 
     box.writeManifest({ herdr: box.herdr({ hang: true }) })
     const hung = footer(box, { args: ['--why'] })
-    assert.equal(hung.out, 'W 5h 81% · wk 45%')
+    assert.equal(noLeft(hung.out), 'work 5h 81%! · wk 45%')
     assert.equal(hung.err, 'via=last-line\n')
     assert.equal(hung.code, 0)
     // it gave up on Herdr (the stand-in sleeps 20 s) instead of waiting it out; how long it may wait is a
@@ -190,5 +193,18 @@ describe('usage footer', () => {
     assert.equal(res.code, 0)
     assert.equal(res.err, '')
     assert.match(res.out, /^5h -- · wk --$/)
+  })
+})
+
+describe('reset times in the top bar', () => {
+  it('writes the time left as the status line does', async () => {
+    const { fmtLeft, formatFocused } = await import('../usage/lib.mjs')
+    const now = 1_000_000_000_000
+    assert.equal(fmtLeft(now + 42 * 60_000, now), '42m')
+    assert.equal(fmtLeft(now + (4 * 60 + 8) * 60_000, now), '4h8m')
+    assert.equal(fmtLeft(now + 3 * 86_400_000 + 30 * 60_000, now), '3d0h')
+    assert.equal(fmtLeft(null, now), '')
+    const view = { five: { pct: 9, reset: now + 248 * 60_000 }, week: { pct: 89, reset: null } }
+    assert.equal(formatFocused('P', view, now), 'P 5h 9% (4h8m) · wk 89%!')
   })
 })

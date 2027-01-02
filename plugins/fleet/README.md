@@ -278,10 +278,12 @@ For people with more than one Claude account on a machine (one config dir each).
 the account of the pane that has focus:
 
 ```
-P 5h 27% · wk 14%       account P: 27% of the 5-hour limit used, 14% of the weekly one
-W day 15M · wk 293M     a seat with no such limits: tokens today and in the last 7 days
-P 5h ~27% · wk ~14%     an old reading (no session of P has drawn a status line for 30 minutes)
-P 5h -- · wk --         no reading yet; one account's numbers are never shown for another
+5h 27% (3h4m) · wk 14% (5d2h)   the default account: 27% of the 5-hour limit used, resets in 3h4m
+work 5h 81%! · wk 45%           another account, named; `!` at 80% or more (Herdr's tab bar shows no colour)
+… · fable 100%! (3d0h)          the Fable weekly cap, for an account opted in to `usageApi`
+work day 15M · wk 293M          a seat with no such limits: tokens today and in the last 7 days
+5h ~27% · wk ~14%               an old reading (no session of the account drew a status line for 30 minutes)
+5h -- · wk --                   no reading yet; one account's numbers are never shown for another
 ```
 
 Set it up with `/fleet:usage setup` in a session. It finds the config dirs (`~/.claude`, `~/.claude-*`,
@@ -298,7 +300,8 @@ How it works:
 - **A Herdr command segment** asks Herdr which pane has focus and prints that account's line. A pane
   with no Claude session is guessed: a rule, then the account last used in that folder, then the default.
 - **Nothing is predicted.** No shell function, alias or wrapper is parsed to learn how you switch
-  accounts. There is no network call, and the login token is never read.
+  accounts. By default there is no network call and the login token is never read; `usageApi` below is
+  the one opt-in exception.
 - **A session-start hook** keeps the installed copies current with the plugin and says when a new
   config dir appears or a status line stops running the collector.
 
@@ -314,7 +317,9 @@ hand and take effect at once):
   ],
   "default": "personal",
   "rules": [{ "match": "~/work/**", "account": "work" }],
-  "footer": { "show": "focused", "staleAfterMinutes": 30 }
+  "footer": { "show": "focused", "staleAfterMinutes": 30 },
+  "statusLine": { "wrap": false },
+  "usageApi": ["personal"]
 }
 ```
 
@@ -326,6 +331,8 @@ hand and take effect at once):
 | `rules`                    | Folder → account, for panes with no session. First match wins; `*` and `?` stay inside one folder name, `**` crosses them |
 | `footer.show`              | `focused` (the focused pane's account) or `all` (`P 27%·14%  W 3%·8%`)                                                    |
 | `footer.staleAfterMinutes` | After this long without a reading, numbers get a `~`                                                                      |
+| `statusLine.wrap`          | `false`: print fleet's own status line (branch, changes, loadout, account when not the default, model, effort, context) instead of the one it wrapped, so usage shows only in the tab bar |
+| `usageApi`                 | Off by default. `true` or a list of account ids: read that account's own login token (its `.credentials.json` or Keychain entry, read-only) to fetch the Fable cap from Claude's usage API, at most every 5 minutes with back-off. The token goes in the request header only; just the Fable window is kept |
 
 | What                                          | Where                           | Override                  |
 | --------------------------------------------- | ------------------------------- | ------------------------- |

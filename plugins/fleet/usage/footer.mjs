@@ -28,6 +28,7 @@ import {
   resolveAccount,
   writeText,
 } from './lib.mjs'
+import { apiEnabled, maybeRefresh as maybeRefreshApi } from './api.mjs'
 
 /** How long the last printed line may stand in for a pane lookup that failed. */
 const LAST_LINE_MAX_AGE_MS = 10 * 60_000
@@ -81,7 +82,9 @@ export function render({
     if (last) return { line: last, via: 'last-line' }
   }
   const { account, via } = resolveAccount({ pane, config, state: p.state, home: p.home })
-  const line = accountLine(account, opts)
+  // the Fable cap: only for an account the person opted in, fetched in the background, never waited for
+  if (apiEnabled(config, account) && account.configDir) maybeRefreshApi({ env, state: p.state, key: account.key, configDir: account.configDir, now })
+  const line = accountLine(account, { ...opts, defaultId: config.default })
   if (pane) remember(p.state, line, now)
   return { line, via: pane ? via : 'no-herdr', account: account.id }
 }

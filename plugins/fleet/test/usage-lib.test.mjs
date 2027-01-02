@@ -165,7 +165,7 @@ describe('usage: account state', () => {
     const b = box.account('work')
     publishLimits({ state: box.state, key: a.key, configDir: a.dir, rateLimits: { five_hour: win(71, HOUR), seven_day: win(33, 40 * HOUR) }, now: NOW })
     writeJson(tokensFile(box.state, a.key), { v: 1, day: 5e6, week: 9e7, at: NOW })
-    assert.deepEqual(accountView(box.state, b.key, NOW), { five: null, week: null, tokens: null })
+    assert.deepEqual(accountView(box.state, b.key, NOW), { five: null, week: null, fable: null, tokens: null })
     assert.equal(formatFocused('W', accountView(box.state, b.key, NOW)), 'W 5h -- · wk --')
     assert.deepEqual(readdirSync(join(box.state, 'acct')).sort(), [`${a.key}.json`, `${a.key}.tokens.json`])
   })
@@ -175,9 +175,9 @@ describe('usage: account state', () => {
     const { dir, key } = box.account('')
     publishLimits({ state: box.state, key, configDir: dir, rateLimits: { five_hour: win(71, HOUR), seven_day: win(33, 40 * HOUR) }, at: NOW, now: NOW })
     const stale = 30 * MIN
-    assert.equal(formatFocused('P', accountView(box.state, key, NOW + 10 * MIN, stale)), 'P 5h 71% · wk 33%')
-    assert.equal(formatFocused('P', accountView(box.state, key, NOW + 45 * MIN, stale)), 'P 5h ~71% · wk ~33%')
-    assert.equal(formatFocused('P', accountView(box.state, key, NOW + 2 * HOUR, stale)), 'P 5h -- · wk ~33%')
+    assert.equal(formatFocused('P', accountView(box.state, key, NOW + 10 * MIN, stale), NOW + 10 * MIN), 'P 5h 71% (50m) · wk 33% (1d15h)')
+    assert.equal(formatFocused('P', accountView(box.state, key, NOW + 45 * MIN, stale), NOW + 45 * MIN), 'P 5h ~71% (15m) · wk ~33% (1d15h)')
+    assert.equal(formatFocused('P', accountView(box.state, key, NOW + 2 * HOUR, stale), NOW + 2 * HOUR), 'P 5h -- · wk ~33% (1d14h)')
   })
 })
 
@@ -387,7 +387,7 @@ describe('usage: formatting and lookup', () => {
     assert.equal(formatFocused('WE', { five: null, week: null, tokens }), 'WE day 15M · wk 293M')
     assert.equal(formatCompact('P', { five, week, tokens: null }), 'P 27%·14%')
     assert.equal(formatCompact('WE', { five: null, week: null, tokens }), 'WE day 15M')
-    assert.equal(formatCompact('X', { five: null, week: null, tokens: null }), 'X --')
+    assert.equal(formatCompact('X', { five: null, week: null, fable: null, tokens: null }), 'X --')
   })
 
   it('lists every configured account on one line', () => {
